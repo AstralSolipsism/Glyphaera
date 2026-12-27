@@ -28,6 +28,20 @@ const SEALS: [&str; 10] = [
 const CRESTS: [&str; 4] = ["hound", "owl", "nest", "sphere"];
 const FLARE: f32 = 6.;
 
+fn lace_sectors(span: f32) -> Option<u32> {
+    [4, 6]
+        .into_iter()
+        .find(|&n| (span - TAU / n as f32).abs() <= 1e-6)
+}
+
+#[test]
+fn lace_tiles_a_full_turn() {
+    assert_eq!(lace_sectors(60_f32.to_radians() + f32::EPSILON), Some(6));
+    assert_eq!(lace_sectors(90_f32.to_radians()), Some(4));
+    assert_eq!(lace_sectors(56_f32.to_radians()), None);
+    assert_eq!(lace_sectors(94_f32.to_radians()), None);
+}
+
 pub fn validate(sprites: &Sprites) -> Result<()> {
     for key in LETTERS.into_iter().chain(RUNES) {
         ensure!(
@@ -43,8 +57,9 @@ pub fn validate(sprites: &Sprites) -> Result<()> {
                 .get(key)
                 .filter(|s| s.kind == Kind::Msdf)
                 .and_then(|s| s.slice.as_ref())
-                .is_some_and(|s| matches!((TAU / s.span).round() as i32, 4 | 6)),
-            "missing slice {key}"
+                .and_then(|s| lace_sectors(s.span))
+                .is_some(),
+            "missing or invalid slice {key}"
         );
     }
     for key in ["chart", "hatch"] {
@@ -294,11 +309,12 @@ impl Pen<'_> {
     fn lace(&mut self, d: Disc, s: &Sprite, weight: f32) {
         let slice = s.slice.as_ref().unwrap();
         let [u, v, x, y] = s.uv;
-        let sectors = (TAU / slice.span).round() as i32;
+        let sectors = lace_sectors(slice.span).unwrap();
+        let span = TAU / sectors as f32;
         for k in 0..sectors {
             for j in 0..32 {
                 let unit = |n| n as f32 / 32.;
-                let a = |n| d.spin + slice.span * (k as f32 + unit(n) - slice.axis);
+                let a = |n| d.spin + span * (k as f32 + unit(n) - slice.axis);
                 let tex = |n| u + (x - u) * if k % 2 == 0 { unit(n) } else { 1. - unit(n) };
                 let at = |n, r| d.point(polar(a(n), d.radius * r));
                 self.quad(

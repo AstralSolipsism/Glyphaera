@@ -156,7 +156,8 @@ impl Pen<'_> {
                 let phase = t * TAU + layer as f32 * 1.9;
                 let a = start + t * span + d.spin * 0.32 + layer as f32 * 0.085;
                 let r = 1.061 + scale * (0.085 * side + 0.045 * phase.sin());
-                let z = pose.extrude * (0.12 * layer as f32 + 0.095 * phase.cos());
+                // Normal offsets project downwards as the furnace base tilts.
+                let z = pose.extrude * 0.04 * (layer as f32 + phase.cos());
                 d.point(polar(a, r * d.radius)) + d.rotation * Vec3::Z * z
             };
             for i in 0..40 {
@@ -236,10 +237,12 @@ impl Pen<'_> {
     }
 
     fn chain(&mut self, d: Disc, i: usize, bearing: f32, extrude: f32) {
-        let mut anchor = polar(bearing - 1.28, d.radius);
-        let mut radius = d.radius * 0.4;
+        // Start along the orbit tangent so the tail curls back inside the frame.
+        let tangent = bearing - TAU * 0.25;
+        let mut anchor = polar(tangent, d.radius);
+        let mut radius = d.radius * 0.32;
         for j in 0..5 {
-            let a = bearing - 1.18 - j as f32 * 0.43 + d.spin.sin() * 0.16;
+            let a = tangent - j as f32 * 0.43 + d.spin.sin() * 0.16;
             let center = anchor + polar(a, radius * 1.18);
             let opacity = d.opacity * (extrude * 5. - j as f32).clamp(0., 1.);
             let bead = Disc {

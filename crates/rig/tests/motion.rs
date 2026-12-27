@@ -52,6 +52,16 @@ fn redirect_at_same_time() {
 }
 
 #[test]
+fn foreground_disc_mask() {
+    for id in Phase::ALL {
+        let pose = Rig::new(id).pose(2.75);
+        for disc in pose.satellites {
+            assert!((0.75..=0.85).contains(&(disc.opacity * pose.mask)));
+        }
+    }
+}
+
+#[test]
 fn shell_and_inverted_crown() {
     let globe = Rig::new(Phase::Gibbous).pose(0.);
     let equator = globe.rings[0];

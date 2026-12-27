@@ -214,7 +214,7 @@ impl Rig {
                 ),
                 radius: radius * mix(0.54, 1., 0.72, 0.76),
                 spin: a - time * (0.12 + i as f32 * 0.02),
-                opacity: mix([0.88, 0.65, 1., 0.82, 0.92][i], 1., 1., 0.95).clamp(0., 1.),
+                opacity: mix(1., 1., 1., 0.95).clamp(0., 1.),
             }
         });
         let silver = (Vec3::new(174., 184., 204.) * light.x

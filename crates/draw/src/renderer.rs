@@ -92,7 +92,7 @@ impl Renderer {
         let texture = device.create_texture_with_data(
             &queue,
             &gpu::TextureDescriptor {
-                label: Some("linear atlas"),
+                label: Some("linear MSDF"),
                 size: gpu::Extent3d {
                     width: pixels.width(),
                     height: pixels.height(),
