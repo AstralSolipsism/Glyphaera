@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill-rule="evenodd">
+  <path d="M4 50a46 46 0 1 0 92 0a46 46 0 1 0 -92 0Z M8 50a42 42 0 1 0 84 0a42 42 0 1 0 -84 0Z"/>
+  <path d="M18 22H38V40H31V74H40V82H23V40H18Z
+    M24 28V34H32V28Z
+    M62 60H68V26H58V18H76V60H82V78H62Z
+    M68 66V72H76V66Z
+    M49 28 59 50 49 72 39 50Z
+    M49 41 53 50 49 59 45 50Z"/>
+</svg>

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 100 100" fill-rule="evenodd">
+  <defs>
+    <path id="cut" d="M-105 0H-102L-2 100H-5Z M-80 0H-77L23 100H20Z M-55 0H-52L48 100H45Z M-30 0H-27L73 100H70Z
+      M-5 0H-2L98 100H95Z M20 0H23L123 100H120Z M45 0H48L148 100H145Z M70 0H73L173 100H170Z M95 0H98L198 100H195Z"/>
+  </defs>
+  <use xlink:href="#cut"/>
+  <use xlink:href="#cut" transform="translate(100 0) scale(-1 1)"/>
+</svg>

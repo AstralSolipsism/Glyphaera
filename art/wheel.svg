@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 100 100" fill-rule="evenodd">
+  <path id="spoke" d="M50 43Q35 31 44 8L51 17 60 8Q54 32 62 39L56 44Z M50 35 51 22 46 19Z M61 25Q72 12 79 25Q75 20 65 33Z"/>
+  <use xlink:href="#spoke" transform="rotate(72 50 50)"/>
+  <use xlink:href="#spoke" transform="rotate(144 50 50)"/>
+  <use xlink:href="#spoke" transform="rotate(216 50 50)"/>
+  <use xlink:href="#spoke" transform="rotate(288 50 50)"/>
+  <path d="M39 50a11 11 0 1 0 22 0a11 11 0 1 0 -22 0Z M45 50a5 5 0 1 0 10 0a5 5 0 1 0 -10 0Z"/>
+</svg>

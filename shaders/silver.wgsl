@@ -47,11 +47,32 @@ fn ticks(angle: f32,r: f32,n: f32,pixels: f32,unit: f32) -> f32 {
     return stroke(d,pixels,unit);
 }
 
+// Signed distance to the union of a circular rim and its rectangular teeth.
+// Express tangential distances in the same units as radial distances.
+fn gear(a: f32, r: f32, count: f32, height: f32, unit: f32, tangent: f32) -> f32 {
+    let tooth = (abs(fract(a*count)-0.5)-0.23)*TAU*r/count;
+    let edge = min((r-1.)/unit, max(tooth/tangent,(r-1.-height)/unit));
+    return stroke(edge,1.1,1.);
+}
+
+fn weave(a: f32, r: f32, unit: f32) -> f32 {
+    let phase = a * 12. * TAU;
+    let delta = 0.042 * sin(phase);
+    let over = select(-delta,delta,cos(phase)>0.);
+    let top = abs(r-0.804-over);
+    let under = abs(r-0.804+over);
+    // Only the underpass loses coverage. No dark matte at intersections.
+    let gap = smoothstep(0.012+unit,0.012+3.*unit,top);
+    return max(stroke(top-0.009,1.25,unit),gap*stroke(under-0.009,0.8,unit));
+}
+
 @fragment
 fn fragment(in:Fragment) -> @location(0) vec4f {
     let p = in.uv;
     let r = length(p);
     let unit = max(length(vec2f(dpdx(r),dpdy(r))),0.00001);
+    let tangent_dir = vec2f(-p.y,p.x)/max(r,0.0001);
+    let tangent = max(length(vec2f(dot(dpdx(p),tangent_dir),dot(dpdy(p),tangent_dir))),0.00001);
     let uv_size = max(fwidth(p),vec2f(0.000001));
     let silver = in.ink.rgb;
     let q = in.params;
@@ -63,12 +84,12 @@ fn fragment(in:Fragment) -> @location(0) vec4f {
     }
     if q.x < 2.5 {
         let a = (atan2(p.y,p.x)-q.y)/TAU;
-        let rim = stroke(r-1.,1.6,unit)+stroke(r-0.985,0.6,unit);
+        let rim = max(stroke(r-1.,1.7,unit),stroke(r-0.985,0.6,unit));
         if q.x < 1.5 {
             let count = select(144.,72.,q.w>3.);
             let opening = smoothstep(0.,unit, q.z/TAU-fract(a*3.));
-            let notch = ticks(a,r,count,0.8,unit)*step(0.949,r)*step(r,0.985);
-            let division = ticks(a,r,24.,1.3,unit)*step(0.939,r)*step(r,1.015);
+            let notch = ticks(a,r,count,0.8,tangent)*step(0.949,r)*step(r,0.985);
+            let division = ticks(a,r,24.,1.3,tangent)*step(0.939,r)*step(r,1.015);
             var detail = notch+division+0.6*stroke(r-0.947,0.65,unit);
             if q.w==1. {
                 detail += stroke(r-0.89,1.,unit);
@@ -76,11 +97,30 @@ fn fragment(in:Fragment) -> @location(0) vec4f {
                 detail += opening*(stroke(r-0.908,1.2,unit)+stroke(r-0.895,0.7,unit));
                 detail += 0.28*step(abs(r-0.967),0.016)*step(fract(a*12.),0.19);
             }
+            if q.w==0. {
+                detail += gear(a,r,96.,0.024,unit,tangent);
+                let band = 1.-smoothstep(0.025,0.025+unit,abs(r-0.968));
+                let cell = max(ticks(a,r,72.,1.,tangent),stroke(r-0.962,0.7,unit));
+                let inverse = step(fract(a*9.),0.25);
+                let grid = mix(cell,1.-cell,inverse);
+                detail = mix(detail,grid,band);
+            } else if q.w==3. {
+                detail += weave(a,r,unit);
+            } else if q.w==4. {
+                let axis = vec2f(cos(q.y),sin(q.y))*0.244;
+                detail += stroke(length(p-axis)-0.53,0.85,unit)
+                        + stroke(length(p+axis)-0.53,0.85,unit);
+            }
             return vec4f(silver,weight*clamp(rim+detail,0.,1.));
         }
-        let marks = ticks(a,r,48.,0.9,unit)*step(0.77,r)*step(r,0.92);
+        if q.w==0. {
+            let rim_only = stroke(r-0.96,1.,unit);
+            let backing = q.z*(1.-smoothstep(0.85,0.96,r));
+            return vec4f(mix(DARK,silver,rim_only),weight*max(backing,rim_only));
+        }
+        let marks = ticks(a,r,48.,0.9,tangent)*step(0.77,r)*step(r,0.92);
         let seats = stroke(abs(r-1.)-q.w,0.8,unit);
-        let line = clamp(seats+rim+marks+stroke(r-0.92,0.8,unit)+stroke(r-0.74,1.,unit)+stroke(r-0.45,0.7,unit),0.,1.);
+        let line = clamp(gear(a,r,32.,0.052,unit,tangent)+seats+rim+marks+stroke(r-0.92,0.8,unit)+stroke(r-0.74,1.,unit)+stroke(r-0.45,0.7,unit),0.,1.);
         let mask = q.z*fade*(1.-smoothstep(0.98,1.,r));
         let alpha = mix(mask,1.,line);
         return vec4f(mix(DARK,silver*fade,line/max(alpha,0.001)),in.ink.a*alpha);
@@ -95,12 +135,22 @@ fn fragment(in:Fragment) -> @location(0) vec4f {
         let rim = stroke(r-1.,1.65,unit);
         return vec4f(mix(moon,silver,rim),1.-smoothstep(1.,1.+unit,r));
     }
-    if q.x < 5.5 {
+    if q.x == 7. {
+        let local = in.local;
+        let angle = (atan2(local.y,local.x)-q.z)/TAU;
+        let annulus = smoothstep(0.39,0.45,length(local))*(1.-smoothstep(0.72,0.76,length(local)));
+        let sector = smoothstep(0.,0.025,0.32-abs(fract(angle*3.)-0.5));
+        let center = p-local*vec2f(0.5,-0.5)*q.w;
+        let texel = center + (fract(local*q.y)-0.5)*q.w;
+        let alpha = textureSampleLevel(page,linear_sampler,texel,0.).a;
+        return vec4f(silver,weight*alpha*annulus*sector);
+    }
+    if q.x != 6. {
         let rgb = textureSampleLevel(page,linear_sampler,p,0.).rgb;
         let median = max(min(rgb.r,rgb.g), min(max(rgb.r,rgb.g),rgb.b));
         let pixel_range = vec2f(q.y)/vec2f(textureDimensions(page));
         let screen_range = max(1.,dot(pixel_range/uv_size,vec2f(0.5)));
-        let dist = (median-0.5)*screen_range;
+        let dist = (select(median,rgb.r,q.x==8.)-0.5)*screen_range;
         let coverage = clamp(dist+0.5,0.,1.);
         if q.x > 4.5 {
             return vec4f(silver,weight*coverage);
@@ -114,6 +164,8 @@ fn fragment(in:Fragment) -> @location(0) vec4f {
         let intensity = mix(mix(silver,DARK,on_light),vec3f(1.),shine);
         return vec4f(intensity,coverage*smoothstep(-0.06,0.04,d));
     }
-    let flare = max(0.,1.-abs(p.x*p.y)*26.)*(1.-smoothstep(0.02,1.,r));
-    return vec4f(silver,weight*flare);
+    let diamond = max(abs(p.x),abs(p.y)) + 8.*min(abs(p.x),abs(p.y));
+    let ray = 1.-smoothstep(0.8,1.+unit,diamond);
+    let halo = 0.6*max(0.,1.-abs(p.x*p.y)*26.)*(1.-smoothstep(0.02,1.,r));
+    return vec4f(silver,weight*max(ray,halo));
 }

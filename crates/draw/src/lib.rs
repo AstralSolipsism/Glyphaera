@@ -34,6 +34,7 @@ impl Pack {
             include_bytes!("lib.rs"),
             include_bytes!("geometry.rs"),
             include_bytes!("mesh.rs"),
+            include_bytes!("mesh/ornaments.rs"),
             include_bytes!("renderer.rs"),
         ] {
             hash.update(bytes);
@@ -103,11 +104,7 @@ impl Scene {
             id: pose.target,
             seconds: self.frame().seconds,
             moon: pose.moon,
-            // Keep the two original v1 entries readable by two-crest hosts.
-            crests: match pose.target {
-                Phase::New | Phase::Quarter => pose.crests[..2].to_vec(),
-                _ => pose.crests.to_vec(),
-            },
+            crests: pose.crests,
             noise: pose.noise,
             spin: pose.rings.map(|r| r.spin),
             view: [pose.tilt, pose.yaw],
@@ -124,7 +121,7 @@ pub struct Poster {
     pub id: Phase,
     pub seconds: f64,
     pub moon: f32,
-    pub crests: Vec<f32>,
+    pub crests: [f32; 4],
     pub noise: f32,
     pub spin: [f32; 6],
     pub view: [f32; 2],
