@@ -235,8 +235,7 @@ impl Batch {
         let mut pen = self.pen(pose, size);
         pen.vine(pose, 0);
         for (i, d) in pose.rings.iter().copied().enumerate() {
-            let detail = if i == 1 { pose.mask } else { pose.arc };
-            pen.dial(d, [1., d.spin, detail, i as f32]);
+            pen.ring_face(d, i, pose);
             match i {
                 0 => pen.spokes(d),
                 1 => pen.inscription(d, LETTERS, 12),
@@ -307,11 +306,11 @@ fn polar(a: f32, r: f32) -> Vec2 {
 }
 
 #[cfg(test)]
-fn lunar_layers(pose: &Pose, paint: impl FnOnce(&mut Pen)) -> [Vec<Vertex>; 3] {
+fn layers_at(pose: &Pose, plane: usize, paint: impl FnOnce(&mut Pen)) -> [Vec<Vertex>; 3] {
     let mut batch = Batch::new(Sprites::new());
     let mut pen = batch.pen(pose, crate::POSTER_SIZE);
-    // Isolate the lunar plane so each half can be checked independently.
-    pen.planes = &mut pen.planes[5..6];
+    // Isolate the chosen disc's back, coplanar and front layers.
+    pen.planes = &mut pen.planes[plane..=plane];
     paint(&mut pen);
     std::array::from_fn(|i| std::mem::take(&mut batch.layers[i]))
 }
@@ -323,8 +322,8 @@ fn meridian_splits_around_the_lunar_plane() {
     for yaw in [pose.yaw, 38_f32.to_radians(), 142_f32.to_radians()] {
         pose.yaw = yaw;
         let camera = Camera::new(&pose, crate::POSTER_SIZE);
-        let [back, moon, front] = lunar_layers(&pose, |pen| {
-            pen.dial(ring, [1., ring.spin, pose.mask, 1.]);
+        let [back, moon, front] = layers_at(&pose, 5, |pen| {
+            pen.ring_face(ring, 1, &pose);
             pen.dial(pose.rings[5], [3., pose.moon, 0., 0.]);
         });
         assert_eq!(moon.len(), 6);
@@ -332,6 +331,7 @@ fn meridian_splits_around_the_lunar_plane() {
         for (side, vertices) in [(-1., back), (1., front)] {
             assert!(vertices.len() >= 6);
             for v in vertices {
+                assert_eq!(v.params[2], pose.mask);
                 // The moon is at world Z=0. New cut vertices must still
                 // sample the same local point on the original textured disc.
                 let p = ring.point(Vec2::from(v.uv) * ring.radius);
@@ -344,10 +344,46 @@ fn meridian_splits_around_the_lunar_plane() {
 }
 
 #[test]
+fn satellite_changes_sides_when_viewed_from_behind() {
+    let mut pose = rig::Rig::new(rig::Phase::Quarter).pose(5.25);
+    let glass = pose.satellites[4];
+    for (yaw, expected) in [(0., [0, 0, 6]), (TAU * 0.5, [6, 0, 0])] {
+        pose.yaw = yaw;
+        let layers = layers_at(&pose, 5, |pen| {
+            pen.dial(glass, [2., glass.spin, pose.mask, 0.])
+        });
+        assert_eq!(layers.each_ref().map(Vec::len), expected);
+    }
+}
+
+#[test]
+fn flare_stays_on_its_tilted_satellite() {
+    let pose = rig::Rig::new(rig::Phase::Gibbous).pose(7.75);
+    for (i, d) in pose.satellites.iter().enumerate() {
+        let layers = layers_at(&pose, pose.rings.len() + i, |pen| {
+            pen.flare(d.center, d.radius * 0.17, d.opacity);
+        });
+        assert_eq!(layers.each_ref().map(Vec::len), [0, 6, 0]);
+    }
+}
+
+#[test]
+fn diagonal_cut_keeps_both_corners_on_each_half() {
+    let mut pose = rig::Rig::new(rig::Phase::Gibbous).pose(7.75);
+    pose.tilt = 0.;
+    pose.yaw = 0.;
+    let layers = layers_at(&pose, 5, |pen| {
+        let points = unit_square().map(|p| p.extend((p.x + p.y) * 0.25));
+        pen.quad(points, [-1., 1., 1., -1.], 1., [0.; 4]);
+    });
+    assert_eq!(layers.each_ref().map(Vec::len), [3, 0, 3]);
+}
+
+#[test]
 fn wide_stroke_reaches_zero_coverage_inside_quad() {
     let pose = rig::Rig::new(rig::Phase::Quarter).pose(0.);
     let center = pose.rings[5].center;
-    let [back, vertices, front] = lunar_layers(&pose, |pen| {
+    let [back, vertices, front] = layers_at(&pose, 5, |pen| {
         pen.line(center, center + Vec3::X, 1., 2.4);
     });
     assert!(back.is_empty() && front.is_empty());
@@ -408,9 +444,16 @@ impl Pen<'_> {
         );
     }
 
+    fn ring_face(&mut self, d: Disc, i: usize, pose: &Pose) {
+        let detail = if i == 1 { pose.mask } else { pose.arc };
+        self.dial(d, [1., d.spin, detail, i as f32]);
+    }
+
     fn flare(&mut self, p: Vec3, r: f32, alpha: f32) {
-        self.quad(
-            unit_square().map(|xy| p + xy.extend(0.) * r),
+        // The glow spreads in world XY, but only its center sits on the disc.
+        self.emit(
+            [self.camera.clip(p); 4],
+            unit_square().map(|xy| self.camera.clip(p + xy.extend(0.) * r)),
             [-1., 1., 1., -1.],
             alpha,
             [FLARE, 0., 0., 0.],
