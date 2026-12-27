@@ -1,0 +1,14 @@
+[package]
+name = "draw"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+atlas.workspace = true
+rig.workspace = true
+anyhow.workspace = true
+bevy.workspace = true
+wgpu.workspace = true
+serde.workspace = true
+blake3.workspace = true
+bytemuck = { version = "1", features = ["derive"] }

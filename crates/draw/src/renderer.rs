@@ -1,0 +1,201 @@
+use crate::{
+    Pack, Pose, SHADER,
+    mesh::{Batch, Vertex},
+};
+use anyhow::{Context, Result, bail};
+use wgpu::{self as gpu, util::DeviceExt};
+
+pub struct Renderer {
+    pub device: gpu::Device,
+    pub queue: gpu::Queue,
+    pipeline: gpu::RenderPipeline,
+    bind: gpu::BindGroup,
+    batch: Batch,
+    vertices: gpu::Buffer,
+    screen: Option<(gpu::Surface<'static>, gpu::SurfaceConfiguration)>,
+}
+
+impl Renderer {
+    pub async fn new(
+        pack: Pack,
+        target: Option<gpu::SurfaceTarget<'static>>,
+        [w, h]: [u32; 2],
+    ) -> Result<Self> {
+        let instance = gpu::Instance::default();
+        let surface = target.map(|t| instance.create_surface(t)).transpose()?;
+        let adapter = instance
+            .request_adapter(&gpu::RequestAdapterOptions {
+                compatible_surface: surface.as_ref(),
+                ..Default::default()
+            })
+            .await?;
+        let (device, queue) = adapter
+            .request_device(&gpu::DeviceDescriptor {
+                required_limits: gpu::Limits::downlevel_webgl2_defaults()
+                    .using_resolution(adapter.limits()),
+                ..Default::default()
+            })
+            .await?;
+        let mut format = gpu::TextureFormat::Rgba8Unorm;
+        let screen = if let Some(surface) = surface {
+            let mut config = surface
+                .get_default_config(&adapter, w, h)
+                .context("unsupported surface")?;
+            config.format = surface
+                .get_capabilities(&adapter)
+                .formats
+                .into_iter()
+                .find(|f| !f.is_srgb())
+                .context("unorm surface required")?;
+            format = config.format;
+            surface.configure(&device, &config);
+            Some((surface, config))
+        } else {
+            None
+        };
+        let shader = device.create_shader_module(gpu::ShaderModuleDescriptor {
+            label: Some("silver"),
+            source: gpu::ShaderSource::Wgsl(SHADER.into()),
+        });
+        let attributes =
+            gpu::vertex_attr_array![0 => Float32x4, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4];
+        let pipeline = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+            label: None,
+            layout: None,
+            vertex: gpu::VertexState {
+                module: &shader,
+                entry_point: None,
+                compilation_options: Default::default(),
+                buffers: &[Some(gpu::VertexBufferLayout {
+                    array_stride: size_of::<Vertex>() as u64,
+                    step_mode: gpu::VertexStepMode::Vertex,
+                    attributes: &attributes,
+                })],
+            },
+            fragment: Some(gpu::FragmentState {
+                module: &shader,
+                entry_point: None,
+                compilation_options: Default::default(),
+                targets: &[Some(gpu::ColorTargetState {
+                    format,
+                    blend: Some(gpu::BlendState::ALPHA_BLENDING),
+                    write_mask: gpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let pixels = pack.atlas.pixels;
+        let texture = device.create_texture_with_data(
+            &queue,
+            &gpu::TextureDescriptor {
+                label: Some("linear MSDF"),
+                size: gpu::Extent3d {
+                    width: pixels.width(),
+                    height: pixels.height(),
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: gpu::TextureDimension::D2,
+                format: gpu::TextureFormat::Rgba8Unorm,
+                usage: gpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            gpu::util::TextureDataOrder::LayerMajor,
+            &pixels,
+        );
+        let sampler = device.create_sampler(&gpu::SamplerDescriptor {
+            mag_filter: gpu::FilterMode::Linear,
+            min_filter: gpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let bind = device.create_bind_group(&gpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                gpu::BindGroupEntry {
+                    binding: 0,
+                    resource: gpu::BindingResource::TextureView(
+                        &texture.create_view(&Default::default()),
+                    ),
+                },
+                gpu::BindGroupEntry {
+                    binding: 1,
+                    resource: gpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
+        let vertices = buffer(&device, 65536);
+        Ok(Self {
+            device,
+            queue,
+            pipeline,
+            bind,
+            batch: Batch::new(pack.atlas.sprites),
+            vertices,
+            screen,
+        })
+    }
+
+    pub fn present(&mut self, pose: &Pose, size: [u32; 2]) -> Result<()> {
+        let (surface, config) = self.screen.as_mut().context("no surface")?;
+        if [config.width, config.height] != size {
+            [config.width, config.height] = size;
+            surface.configure(&self.device, config);
+        }
+        let frame = match surface.get_current_texture() {
+            gpu::CurrentSurfaceTexture::Success(f) | gpu::CurrentSurfaceTexture::Suboptimal(f) => f,
+            error => bail!("surface: {error:?}"),
+        };
+        self.paint(pose, size, &frame.texture.create_view(&Default::default()));
+        self.queue.present(frame);
+        Ok(())
+    }
+
+    pub fn paint(&mut self, pose: &Pose, size: [u32; 2], view: &gpu::TextureView) {
+        let vertices = self.batch.build(pose, size);
+        let bytes = bytemuck::cast_slice(vertices);
+        if self.vertices.size() < bytes.len() as u64 {
+            self.vertices = buffer(&self.device, bytes.len().next_power_of_two() as u64);
+        }
+        self.queue.write_buffer(&self.vertices, 0, bytes);
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+                color_attachments: &[Some(gpu::RenderPassColorAttachment {
+                    view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: gpu::Operations {
+                        load: gpu::LoadOp::Clear(gpu::Color {
+                            r: 4. / 255.,
+                            g: 6. / 255.,
+                            b: 11. / 255.,
+                            a: 1.,
+                        }),
+                        store: gpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.bind, &[]);
+            pass.set_vertex_buffer(0, self.vertices.slice(..));
+            pass.draw(0..vertices.len() as u32, 0..1);
+        }
+        self.queue.submit([encoder.finish()]);
+    }
+}
+
+fn buffer(device: &gpu::Device, size: u64) -> gpu::Buffer {
+    device.create_buffer(&gpu::BufferDescriptor {
+        label: None,
+        size,
+        usage: gpu::BufferUsages::VERTEX | gpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}

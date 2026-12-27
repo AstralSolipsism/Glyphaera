@@ -1,0 +1,7 @@
+{
+  "prepare": { "type": "Prepare", "v": 1, "attempt": "A", "releaseId": "r", "frameKey": "quarter", "view": "desktop" },
+  "first": { "type": "FirstFrame", "attempt": "A", "releaseId": "r", "frameKey": "quarter", "view": "desktop" },
+  "take": { "type": "TakeOver", "attempt": "A", "frameKey": "quarter", "view": "desktop", "seq": 3, "id": "01" },
+  "select": { "type": "Select", "attempt": "A", "seq": 4, "id": "02" },
+  "failed": { "type": "Failed", "attempt": "A", "phase": "startup", "reason": "context lost" }
+}

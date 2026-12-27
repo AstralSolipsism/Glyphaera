@@ -1,0 +1,11 @@
+[package]
+name = "atlas"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+image = { workspace = true, features = ["png"] }
+blake3.workspace = true

@@ -1,0 +1,35 @@
+name: Slice
+on:
+  pull_request:
+    paths-ignore: ['README.md']
+  push:
+    branches: [main]
+    paths-ignore: ['README.md']
+
+permissions:
+  contents: read
+
+jobs:
+  native-and-webgl2:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain and software Vulkan
+        run: |
+          rustup update stable
+          rustup target add wasm32-unknown-unknown
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers
+          cargo install wasm-bindgen-cli --version 0.2.130 --locked
+      - name: Contracts
+        run: |
+          cargo test --locked
+          node --test web/tests/handoff.test.mjs
+      - name: Bake and render both poses, build WebGL2
+        run: |
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP"
+          node web/build.mjs
+          cd target/glyphaera
+          for asset in new.webp quarter.webp posters.json atlas.json atlas.png gl/wasm.js gl/wasm_bg.wasm; do
+            test -s "$asset"
+          done

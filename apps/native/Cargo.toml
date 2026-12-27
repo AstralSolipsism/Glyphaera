@@ -1,0 +1,14 @@
+[package]
+name = "native"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+draw.workspace = true
+wgpu = { workspace = true, features = ["vulkan", "metal", "dx12", "gles"] }
+winit = { version = "0.30", default-features = false, features = ["x11", "rwh_06"] }
+pollster = "1"
+anyhow.workspace = true
+image = { workspace = true, features = ["png"] }
+serde_json.workspace = true
+webp = { version = "0.3.1", default-features = false }

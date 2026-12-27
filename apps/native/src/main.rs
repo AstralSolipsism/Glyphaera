@@ -1,0 +1,91 @@
+use anyhow::Result;
+use draw::{Phase, Renderer, Scene};
+use std::{path::PathBuf, sync::Arc, time::Instant};
+use winit::{
+    application::ApplicationHandler,
+    event::{ElementState, WindowEvent},
+    event_loop::{ActiveEventLoop, EventLoop},
+    keyboard::{KeyCode, PhysicalKey},
+    window::{Window, WindowId},
+};
+
+struct Viewer {
+    root: PathBuf,
+    scene: Scene,
+    screen: Option<(Arc<Window>, Renderer)>,
+    last: Instant,
+}
+
+impl ApplicationHandler for Viewer {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.screen.is_some() {
+            return;
+        }
+        let attrs = Window::default_attributes()
+            .with_title("Glyphaera   ·   1 / 2")
+            .with_inner_size(winit::dpi::LogicalSize::new(1120, 800));
+        let window = Arc::new(event_loop.create_window(attrs).expect("window"));
+        let pack = native::load(&self.root).expect("atlas");
+        let renderer = pollster::block_on(Renderer::new(
+            pack,
+            Some(window.clone().into()),
+            window.inner_size().into(),
+        ))
+        .expect("GPU");
+        self.last = Instant::now();
+        self.screen = Some((window, renderer));
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        let Some((window, renderer)) = &mut self.screen else {
+            return;
+        };
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                match event.physical_key {
+                    PhysicalKey::Code(KeyCode::Digit1 | KeyCode::ArrowLeft) => {
+                        self.scene.select(Phase::New)
+                    }
+                    PhysicalKey::Code(KeyCode::Digit2 | KeyCode::ArrowRight) => {
+                        self.scene.select(Phase::Quarter)
+                    }
+                    PhysicalKey::Code(KeyCode::Escape) => event_loop.exit(),
+                    _ => (),
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                let now = Instant::now();
+                self.scene.advance((now - self.last).as_secs_f64());
+                self.last = now;
+                let size = window.inner_size();
+                if size.width > 0 && size.height > 0 {
+                    renderer
+                        .present(self.scene.pose(), size.into())
+                        .expect("present");
+                }
+                window.request_redraw();
+            }
+            _ => (),
+        }
+    }
+}
+
+fn main() -> Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    let root = PathBuf::from(args.next().unwrap_or_else(|| "target/glyphaera".into()));
+    match args.next().as_deref().and_then(|arg| arg.to_str()) {
+        Some("--export") => pollster::block_on(native::export(&root, false)),
+        Some("--frames") => pollster::block_on(native::export(&root, true)),
+        Some(_) => anyhow::bail!("native [pack-directory] [--export | --frames]"),
+        None => {
+            EventLoop::new()?.run_app(&mut Viewer {
+                root,
+                scene: native::still(Phase::New),
+                screen: None,
+                last: Instant::now(),
+            })?;
+            Ok(())
+        }
+    }
+}

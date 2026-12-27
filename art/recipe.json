@@ -1,0 +1,18 @@
+{
+  "seed": 37,
+  "side": 1024,
+  "padding": 4,
+  "range": 8,
+  "masters": [
+    { "id": "hound", "family": "F6", "size": 400 },
+    { "id": "owl", "family": "F6", "size": 400 },
+    { "id": "arch", "family": "F1", "size": 320, "slice": { "span": 1.0471976, "axis": 0.5 } },
+    { "id": "A", "family": "F4", "size": 96, "advance": 0.79 },
+    { "id": "L", "family": "F4", "size": 96, "advance": 0.70 },
+    { "id": "N", "family": "F4", "size": 96, "advance": 0.78 },
+    { "id": "R", "family": "F4", "size": 96, "advance": 0.75 },
+    { "id": "S", "family": "F4", "size": 96, "advance": 0.65 },
+    { "id": "T", "family": "F4", "size": 96, "advance": 0.73 },
+    { "id": "U", "family": "F4", "size": 96, "advance": 0.78 }
+  ]
+}

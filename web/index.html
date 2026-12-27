@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#04060b">
+  <meta name="description" content="朔望视界的实时星盘。选择朔或弦，观察星犬与林鸮之间的法阵重组。">
+  <title>Outlune · 朔望视界 — Glyphaera</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="main.mjs"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <a class="brand" href="./" aria-label="Outlune 首页">
+        <svg viewBox="0 0 44 44" width="40" height="40" aria-hidden="true" fill="none" stroke="currentColor">
+          <path d="M27 3A19 19 0 1 0 40 26 16 16 0 0 1 27 3Z"/>
+          <path d="M29 5 31 14 40 16 31 18 29 27 27 18 18 16 27 14Z" fill="currentColor" stroke="none"/>
+          <path d="M5 35 38 6M4 28 11 40"/>
+        </svg> OUTLUNE
+      </a>
+      <a class="source" href="https://github.com/AstralSolipsism/Glyphaera">GLYPHAERA <span>↗</span></a>
+    </header>
+    <figure aria-label="月相与纹章星盘">
+      <img id="still" alt="法阵定帧" width="1344" height="960" fetchpriority="high">
+      <script>
+        document.getElementById('still').src = new URLSearchParams(location.search).get('phase') === '02' ? 'quarter.webp' : 'new.webp'
+      </script>
+      <noscript><img src="new.webp" alt="朔 · 星犬法阵"></noscript>
+    </figure>
+    <section>
+      <div class="kicker">FORGING INSTRUMENTS · AWAKENING WORLDS</div>
+      <h1>OUTLUNE</h1>
+      <div class="zh">朔望视界</div>
+      <p>以工具锻造想象，让世界随月相生长。</p>
+      <button id="next">切换月相 <span>⟶</span></button>
+      <div class="now" aria-live="polite">
+        <small>NOW SHOWING · <b id="phase">NEW MOON</b></small>
+        <h2 id="name">01 · 朔　LABRASTRO</h2>
+        <div id="caption">同轴纵深展开　/　黑曜暗月与星犬</div>
+      </div>
+    </section>
+    <output id="mode">STILL · WEBP</output>
+    <nav aria-label="月相选择">
+      <button data-id="01" aria-pressed="true"><i></i><em>01</em>LABRASTRO <span>朔</span></button>
+      <button data-id="02" aria-pressed="false"><i></i><em>02</em>STRIXNOVA <span>弦</span></button>
+    </nav>
+  </main>
+</body>
+</html>
