@@ -36,12 +36,12 @@ jobs:
         run: |
           cargo test --locked
           node --test web/tests/handoff.test.mjs
-      - name: Bake and render both poses
+      - name: Bake and render all four poses
         run: |
           export XDG_RUNTIME_DIR="$RUNNER_TEMP"
           node web/build.mjs native
           cd target/glyphaera
-          for asset in new.webp quarter.webp posters.json atlas.json atlas.png; do
+          for asset in new.webp quarter.webp gibbous.webp full.webp posters.json atlas.json atlas.png atlas.png.br index.html.br; do
             test -s "$asset"
           done
 
@@ -62,6 +62,8 @@ jobs:
         run: |
           rustup update stable
           rustup target add wasm32-unknown-unknown
+          npm install --prefix "$RUNNER_TEMP" --ignore-scripts --no-save binaryen@134.0.0
+          echo "$RUNNER_TEMP/node_modules/.bin" >> "$GITHUB_PATH"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: bindgen
         with:

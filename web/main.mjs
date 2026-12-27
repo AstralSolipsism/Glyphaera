@@ -15,6 +15,9 @@ for (const { dataset: { id, frame } } of tabs) {
   Object.assign(catalog.get(id), { id, frameKey: frame })
 }
 const handoff = new Handoff(still.dataset.initial, catalog)
+handoff.visible.releaseId = still.dataset.release
+// Opt-in, bounded trace for device runs. Time is relative to navigation.
+const trace = new URLSearchParams(location.search).has('profile') && { frames: [], failures: [] }
 let active, intent
 
 function reflect() {
@@ -46,6 +49,7 @@ function choose(id) {
   if (handoff.choice.id === id) return
   const message = handoff.choose(id)
   reflect()
+  if (trace) trace.selected ??= performance.now()
   if (message) active.select(message)
   else if (handoff.mode === 'static') showStill()
 }
@@ -111,10 +115,44 @@ async function loadPack() {
   const [json, png, index] = await Promise.all([
     bytes('atlas.json'), bytes('atlas.png'), resource('posters.json', signal).then(r => r.json())
   ])
-  const { frameKey, id } = handoff.visible
-  const poster = index.find(p => p.frameKey === frameKey && p.id === id)
-  if (!poster) throw new Error('poster not in release')
+  const { releaseId, id } = handoff.visible
+  if (index.length !== catalog.size || ![...catalog.values()].every(entry =>
+    index.some(p => p.id === entry.id && p.frameKey === entry.frameKey && p.releaseId === releaseId))) {
+    throw new Error('incompatible poster set')
+  }
+  const poster = index.find(p => p.id === id)
   return { json, png, poster }
+}
+
+function sampleFrame(engine, now, last) {
+  // First callback after the visibility swap. Keep real intervals before the clock cap.
+  if (last === undefined) trace.live = performance.now()
+  else if (trace.frames.length < 3600) trace.frames.push([now, now - last, engine.beat()])
+}
+
+async function prime(engine, poster, { gl, attempt, signal, stop }) {
+  const device = engine.device
+  // Repaint the frozen pose if the viewport changed while work was in flight.
+  while (!signal.aborted) {
+    await new Promise(requestAnimationFrame)
+    if (signal.aborted) return
+    const message = handoff.prepare(attempt, view())
+    const error = engine.prepare(JSON.stringify(message), poster)
+    if (error) return stop(JSON.parse(error))
+    if (device) await device.queue.onSubmittedWorkDone()
+    else {
+      gl.finish()
+      if (gl.isContextLost()) throw new Error('context lost')
+    }
+    if (signal.aborted) return
+    const current = view()
+    if (current !== message.view) continue
+    const take = handoff.firstFrame(JSON.parse(engine.firstFrame()), current)
+    if (!take || !engine.receive(JSON.stringify(take))) {
+      return stop({ type: 'Failed', attempt, phase: 'startup', reason: 'incompatible first frame' })
+    }
+    return true
+  }
 }
 
 async function start(backend, pack) {
@@ -149,6 +187,7 @@ async function start(backend, pack) {
     release()
     gl?.getExtension('WEBGL_lose_context')?.loseContext()
     active = undefined
+    if (trace) trace.failures.push({ ...message, at: performance.now() })
     console.warn(message)
     if (next === 'WebGL2') return start(next, pack)
     packRequest.abort()
@@ -160,6 +199,7 @@ async function start(backend, pack) {
     try {
       const error = engine.tick(last === undefined ? 0 : Math.min((now - last) / 1000, 0.1))
       if (error) return stop(JSON.parse(error))
+      if (trace) sampleFrame(engine, now, last)
       last = now
       raf = requestAnimationFrame(render)
     } catch (reason) { fail(reason) }
@@ -189,7 +229,6 @@ async function start(backend, pack) {
       loadModule(gpu ? 'gpu' : 'gl', signal), pack, still.decode()
     ])
     if (signal.aborted) return
-    handoff.visible.releaseId = assets.poster.releaseId
     canvas.width = assets.poster.size[0]
     canvas.height = assets.poster.size[1]
     figure.append(canvas)
@@ -202,35 +241,20 @@ async function start(backend, pack) {
       device.addEventListener('uncapturederror', event => fail(event.error.message), { signal })
     }
 
-    // Repaint the frozen pose if the viewport changed while work was in flight.
-    for (;;) {
-      await new Promise(resolve => { raf = requestAnimationFrame(resolve) })
-      if (signal.aborted) return
-      const message = handoff.prepare(attempt, view())
-      const error = engine.prepare(JSON.stringify(message), poster)
-      if (error) return stop(JSON.parse(error))
-      if (gpu) await device.queue.onSubmittedWorkDone()
-      else {
-        gl.finish()
-        if (gl.isContextLost()) throw new Error('context lost')
-      }
-      if (signal.aborted) return
-      const current = view()
-      if (current !== message.view) continue
-      const take = handoff.firstFrame(JSON.parse(engine.firstFrame()), current)
-      if (!take || !engine.receive(JSON.stringify(take))) {
-        return stop({ type: 'Failed', attempt, phase: 'startup', reason: 'incompatible first frame' })
-      }
-      clearTimeout(timer)
-      pack = undefined
-      figure.classList.add('live')
-      mode.textContent = 'LIVE · ' + backend
-      raf = requestAnimationFrame(render)
-      return
-    }
+    const ready = await prime(engine, poster, { gl, attempt, signal, stop })
+    if (!ready || signal.aborted) return
+    clearTimeout(timer)
+    pack = undefined
+    figure.classList.add('live')
+    mode.textContent = 'LIVE · ' + backend
+    raf = requestAnimationFrame(render)
   } catch (reason) { fail(reason) }
 }
 
+if (trace) {
+  trace.ready = performance.now()
+  window.glyphaera = trace
+}
 if (!reduced.matches) start('WebGPU')
 reduced.onchange = () => {
   if (reduced.matches) active?.fail('reduced motion')

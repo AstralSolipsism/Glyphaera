@@ -83,7 +83,8 @@ fn main() -> Result<()> {
     match args.next().as_deref().and_then(|arg| arg.to_str()) {
         Some("--export") => pollster::block_on(native::export(&root, false)),
         Some("--frames") => pollster::block_on(native::export(&root, true)),
-        Some(_) => anyhow::bail!("native [pack-directory] [--export | --frames]"),
+        Some("--replay") => pollster::block_on(native::replay_pack(&root)),
+        Some(_) => anyhow::bail!("native [pack-directory] [--export | --frames | --replay]"),
         None => {
             EventLoop::new()?.run_app(&mut Viewer {
                 root,
