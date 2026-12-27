@@ -63,7 +63,17 @@ fn rails_follow_discs() {
         assert!((bridge.rails(0.0005)[0] - bridge.rails(0.)[0]).x > 0.00025);
     }
 
-    // The five moving joints, plus both uprights where the crown unfolds.
+    // Equal radii and a half-circle sweep put both anchors on the X axis.
+    let b = Disc {
+        center: Vec3::X,
+        ..a
+    };
+    let arc = Bridge::arc(a, b, std::f32::consts::FRAC_PI_2);
+    check_seats(a, b, &arc);
+    let [l, r] = arc.rails(0.5);
+    assert!(((l + r) * 0.5).distance(Vec3::new(0.5, 0.5 + a.radius, 0.)) < 1e-6);
+
+    // Sample the actual routed links, including the shared arc and uprights.
     for from in Phase::ALL {
         for to in Phase::ALL.into_iter().filter(|&id| id != from) {
             let mut rig = Rig::new(from);
@@ -71,12 +81,12 @@ fn rails_follow_discs() {
             let mut prior = [Vec3::ZERO; 7];
             for frame in 0..=108 {
                 let pose = rig.pose(frame as f64 / 30.);
-                for ((a, b, weight), side) in pose.connections().zip(&mut prior) {
-                    if weight == 0. {
+                for (link, side) in pose.links().into_iter().zip(&mut prior) {
+                    if link.weight == 0. {
                         continue;
                     }
-                    let bridge = Bridge::new(a, b);
-                    check_seats(a, b, &bridge);
+                    let bridge = Bridge::arc(link.start, link.end, link.bend);
+                    check_seats(link.start, link.end, &bridge);
                     let [l, r] = bridge.rails(0.5);
                     assert!(((r - l).length() - GAUGE).abs() < 1e-6);
                     assert!((r - l).dot(*side) >= 0.);

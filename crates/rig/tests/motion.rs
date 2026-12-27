@@ -62,6 +62,39 @@ fn foreground_disc_mask() {
 }
 
 #[test]
+fn quarter_groups_reconnect_in_plane() {
+    let mut rig = Rig::new(Phase::Quarter);
+    let quarter = rig.pose(0.);
+    let [tip, large, west, island, lower] = quarter.satellites;
+    assert!(large.radius > 3. * island.radius);
+    assert!(large.center.length() < quarter.rings[0].radius);
+    assert!(tip.center.length() > quarter.rings[0].radius + tip.radius);
+    let linked = |pose: &Pose, i: usize, j: usize| {
+        pose.connections()
+            .find(|&(a, b, _)| a == pose.satellites[i] && b == pose.satellites[j])
+            .map_or(0., |link| link.2)
+    };
+    let edges: Vec<_> = quarter.connections().filter(|link| link.2 > 0.).collect();
+    assert!(edges.iter().all(|&(a, b, _)| a != island && b != island));
+    assert!(edges.contains(&(west, tip, 1.)));
+    assert!(edges.contains(&(tip, lower, 1.)));
+    assert!(edges.contains(&(tip, quarter.rings[5], 1.)));
+    assert!(quarter.links().iter().any(|link| link.start == lower
+        && link.end == large
+        && link.bend > 0.
+        && link.weight > 0.));
+
+    rig.select(Phase::New, 0.);
+    let halfway = rig.pose(1.6);
+    assert_eq!(halfway.beat, Beat::Arrange);
+    assert_eq!(linked(&halfway, 2, 0), 1.);
+    assert!((linked(&halfway, 0, 4) - 0.5).abs() < 1e-5);
+    assert_eq!(linked(&rig.pose(2.25), 0, 4), 0.);
+    rig.select(Phase::Gibbous, 1.6);
+    assert_eq!(linked(&rig.pose(1.6), 0, 4), linked(&halfway, 0, 4));
+}
+
+#[test]
 fn shell_and_inverted_crown() {
     let globe = Rig::new(Phase::Gibbous).pose(0.);
     let equator = globe.rings[0];

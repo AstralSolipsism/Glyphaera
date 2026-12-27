@@ -2,7 +2,7 @@ use crate::{Bridge, Camera, GAUGE};
 use anyhow::{Result, ensure};
 use atlas::{Kind, Sprite};
 use bevy::math::{Vec2, Vec3, Vec4, Vec4Swizzles};
-use rig::{Disc, Pose};
+use rig::{Disc, Link, Pose};
 use std::{collections::BTreeMap, f32::consts::TAU};
 
 mod ornaments;
@@ -27,6 +27,7 @@ const SEALS: [&str; 10] = [
 ];
 const CRESTS: [&str; 4] = ["hound", "owl", "nest", "sphere"];
 const FLARE: f32 = 6.;
+const WATCH: f32 = 9.;
 
 fn lace_sectors(span: f32) -> Option<u32> {
     [4, 6]
@@ -127,7 +128,7 @@ impl Batch {
             pen.dial(d, [1., d.spin, pose.arc, i as f32]);
             match i {
                 0 => pen.spokes(d),
-                1 => pen.inscription(d),
+                1 => pen.inscription(d, LETTERS, 12),
                 2 => {
                     for (key, weight) in LACE.into_iter().zip(pose.lace) {
                         if weight > 0. {
@@ -142,8 +143,8 @@ impl Batch {
             }
         }
         pen.vine(pose, 2);
-        for (a, b, weight) in pose.connections() {
-            pen.bridge(a, b, weight);
+        for link in pose.links() {
+            pen.bridge(link);
         }
         for (i, &d) in pose.satellites.iter().enumerate() {
             pen.satellite(d, i, pose);
@@ -212,7 +213,12 @@ impl Pen<'_> {
     }
 
     fn dial(&mut self, d: Disc, params: [f32; 4]) {
-        let extent = 1.06 + if params[0] == 2. { params[3] } else { 0. };
+        let extent = 1.06
+            + if matches!(params[0], 2. | WATCH) {
+                params[3]
+            } else {
+                0.
+            };
         self.quad(
             unit_square().map(|xy| d.point(xy * d.radius * extent)),
             [-extent, extent, extent, -extent],
@@ -249,24 +255,22 @@ impl Pen<'_> {
         );
     }
 
-    fn bridge(&mut self, a: Disc, b: Disc, weight: f32) {
+    fn bridge(&mut self, link: Link) {
+        let weight = link.weight;
         if weight <= 0. {
             return;
         }
-        let bridge = Bridge::new(a, b);
+        let bridge = Bridge::arc(link.start, link.end, link.bend);
+        let width = if link.bend > 0. { 2.4 } else { 1.35 };
         let mut pair = bridge.rails(0.);
-        self.cap(a, pair, weight);
+        self.cap(link.start, pair, weight);
         for n in 1..=40 {
             let next = bridge.rails(n as f32 / 40.);
-            for j in 0..2 {
-                self.line(pair[j], next[j], weight, 1.25);
-            }
-            if n % 2 == 0 {
-                self.line(next[0], next[1], weight * 0.65, 0.65);
-            }
+            self.line(pair[0], next[0], weight * 0.85, 0.85);
+            self.line(pair[1], next[1], weight, width);
             pair = next;
         }
-        self.cap(b, pair, weight);
+        self.cap(link.end, pair, weight);
     }
 
     fn spokes(&mut self, d: Disc) {

@@ -161,7 +161,7 @@ impl Rig {
         let light = sample.light.position;
         let time = now as f32;
         let rings = std::array::from_fn(|i| {
-            let (radius, depth, fold, speed) = RINGS[i];
+            let (radius, depth, fold, speed, offset) = RINGS[i];
             let (shell_radius, axis, shell_fold, shell_z) = SHELL[i];
             let (full_radius, level, full_fold) = FURNACE[i];
             let meridian = Vec2::from_angle(axis.to_radians()).extend(0.);
@@ -171,7 +171,7 @@ impl Rig {
             // for vertical separation in the fixed poster projection.
             let height = level * layout.w * (0.24 + 0.76 * extrude);
             Disc {
-                center: Vec3::Y * height
+                center: Vec3::new(offset * layout.y, height, 0.)
                     + Vec3::Z * mix(depth, depth * 0.24, shell_z, -level * 0.36) * extrude,
                 rotation: Quat::from_scaled_axis(turn * extrude),
                 // Keep the bezel outside the fixed lunar disc in every layout.
@@ -186,13 +186,14 @@ impl Rig {
             }
         });
         let satellites = std::array::from_fn(|i| {
-            let (azimuth, orbit, z, angle, radius) = WINGS[i];
+            let (azimuth, radius) = MOUNTS[i];
+            let (wing, orbit, z, angle, wing_radius) = WINGS[i];
             let (longitude, polar) = GLOBE[i];
             let (sin, cos) = polar.to_radians().sin_cos();
-            let (bearing, distance) = OUTRIGGERS[i];
+            let (bearing, distance, full_z) = OUTRIGGERS[i];
             let a = mix(
                 azimuth + 0.28,
-                azimuth,
+                wing,
                 longitude.to_radians(),
                 bearing.to_radians(),
             );
@@ -204,7 +205,7 @@ impl Rig {
                     SHELL_RADIUS * sin,
                     distance,
                 );
-            let depth = mix(0.12, z, SHELL_RADIUS * cos, z * 0.6);
+            let depth = mix(0.12, z, SHELL_RADIUS * cos, full_z);
             let fold = mix(0., angle, polar, 18.);
             Disc {
                 center: xy.extend(depth * extrude),
@@ -212,7 +213,7 @@ impl Rig {
                     radial.perp().extend(0.),
                     fold.to_radians() * extrude,
                 ),
-                radius: radius * mix(0.54, 1., 0.72, 0.76),
+                radius: mix(radius * 0.54, wing_radius, radius * 0.72, radius * 0.76),
                 spin: a - time * (0.12 + i as f32 * 0.02),
                 opacity: mix(1., 1., 1., 0.95).clamp(0., 1.),
             }
@@ -243,22 +244,30 @@ impl Rig {
 }
 
 // Stable mounting order from the rear dial to the lunar bezel.
-// Radius, axial offset, quarter fold (degrees), spin (rad/s).
-const RINGS: [(f32, f32, f32, f32); 6] = [
-    (1., -0.46, 8., 0.042),
-    (0.92, -0.29, -9., -0.056),
-    (0.80, -0.12, 6., 0.065),
-    (0.69, 0.08, -7., -0.092),
-    (0.53, 0.23, 8., 0.115),
-    (0.36, 0.38, 0., -0.12),
+// Radius, axial offset, quarter fold (degrees), spin (rad/s), quarter offset.
+const RINGS: [(f32, f32, f32, f32, f32); 6] = [
+    (1., -0.46, 8., 0.042, -0.085),
+    (0.92, -0.29, -9., -0.056, -0.085),
+    (0.80, -0.12, 6., 0.065, 0.12),
+    (0.69, 0.08, -7., -0.092, 0.12),
+    (0.53, 0.23, 8., 0.115, 0.),
+    (0.36, 0.38, 0., -0.12, 0.),
+];
+// Rest azimuth and size. Quarter can move and resize a seal independently.
+const MOUNTS: [(f32, f32); 5] = [
+    (0.32, 0.246),
+    (1.62, 0.208),
+    (2.98, 0.262),
+    (4.12, 0.165),
+    (5.55, 0.228),
 ];
 // Azimuth (rad), orbit, axial offset, fold (degrees), radius.
 const WINGS: [(f32, f32, f32, f32, f32); 5] = [
-    (0.32, 1.04, 0.15, 35., 0.246),
-    (1.62, 0.98, -0.19, 49., 0.208),
-    (2.98, 1.11, 0.26, 25., 0.262),
-    (4.12, 0.99, -0.13, 54., 0.165),
-    (5.55, 1.07, 0.16, 40., 0.228),
+    (0.43, 1.22, 0.19, 25., 0.176),
+    (2.20, 0.76, 0.24, 19., 0.406),
+    (3.38, 1.08, 0.18, 24., 0.235),
+    (4.06, 1.12, 0.16, 15., 0.111),
+    (5.57, 0.84, 0.31, 15., 0.296),
 ];
 
 // Radius, axis azimuth, fold (degrees), depth. Three great circles
@@ -291,13 +300,13 @@ const FURNACE: [(f32, f32, f32); 6] = [
     (0.56, -0.63, 39.),
     (0.38, 0., 0.),
 ];
-// Bearing (degrees), distance. Keep the lower seals clear of the glyphs.
-const OUTRIGGERS: [(f32, f32); 5] = [
-    (12., 1.12),
-    (90., 1.03),
-    (168., 1.12),
-    (217., 1.23),
-    (323., 1.23),
+// Bearing (degrees), distance, depth. Keep the lower seals clear of the glyphs.
+const OUTRIGGERS: [(f32, f32, f32); 5] = [
+    (12., 1.12, 0.09),
+    (90., 1.03, -0.114),
+    (168., 1.12, 0.156),
+    (217., 1.23, -0.078),
+    (323., 1.23, 0.096),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -334,19 +343,42 @@ pub struct Pose {
     pub noise: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Link {
+    pub start: Disc,
+    pub end: Disc,
+    /// Half the sweep of the flat arc in radians. Zero gives a straight tangent.
+    pub bend: f32,
+    pub weight: f32,
+}
+
 impl Pose {
-    /// Five persistent links. The two external tangents between base and
-    /// crown appear as the furnace opens and retire before planar rearrangement.
-    pub fn connections(&self) -> impl Iterator<Item = (Disc, Disc, f32)> {
-        let [base, _, crown, ..] = self.rings;
+    /// Fixed slots keep their endpoints through redirects. The chord and arc
+    /// persist, spurs follow the same planar weights as the lace, and only
+    /// the two uprights wait for the crown to lift. The fourth seal floats.
+    pub fn links(&self) -> [Link; 7] {
+        let [base, _, crown, _, _, bezel] = self.rings;
+        let [tip, iris, west, _, glass] = self.satellites;
+        let [new, quarter, gibbous, full] = self.lace;
         let power = self.crests[Phase::Full as usize];
-        self.satellites
-            .iter()
-            .enumerate()
-            .map(|(i, &a)| {
-                let b = self.satellites[(i + 1) % self.satellites.len()];
-                (a, b, a.opacity.min(b.opacity))
-            })
-            .chain([(base, crown, power), (crown, base, power)])
+        let link = |start: Disc, end: Disc, bend, strength: f32| Link {
+            start,
+            end,
+            bend,
+            weight: strength.min(1.) * start.opacity.min(end.opacity),
+        };
+        [
+            link(west, tip, 0., 1.),
+            link(glass, iris, 0.88, 1.),
+            link(tip, glass, 0., quarter + full),
+            link(bezel, west, 0., new + full),
+            link(tip, bezel, 0., quarter + gibbous + full),
+            link(base, crown, 0., power),
+            link(crown, base, 0., power),
+        ]
+    }
+
+    pub fn connections(&self) -> impl Iterator<Item = (Disc, Disc, f32)> {
+        self.links().into_iter().map(|l| (l.start, l.end, l.weight))
     }
 }

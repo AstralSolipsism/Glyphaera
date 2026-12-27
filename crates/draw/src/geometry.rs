@@ -1,7 +1,7 @@
 use bevy::math::{Quat, Vec2, Vec3, Vec3Swizzles, Vec4};
 use rig::{Disc, Pose};
 
-pub const GAUGE: f32 = 0.023;
+pub const GAUGE: f32 = 0.013;
 
 pub struct Bridge {
     a: Vec3,
@@ -9,29 +9,38 @@ pub struct Bridge {
     first: Vec3,
     last: Vec3,
     radial: Vec3,
+    bend: f32,
     start_fold: Vec3,
     end_fold: Vec3,
 }
 
 impl Bridge {
     pub fn new(a: Disc, b: Disc) -> Self {
-        // Choose a single external tangent branch in the unfolded plane. For
-        // nested circles, retain a pair of distinct anchors on the curved route.
+        Self::arc(a, b, 0.)
+    }
+
+    /// Bend is half the sweep, from zero (straight) to π/2 (semicircle).
+    pub fn arc(a: Disc, b: Disc, bend: f32) -> Self {
+        // Rotate the seat normals oppositely about the chord normal. Only
+        // the projected radii enter the common tangent in the flat frame.
         let offset = (b.center - a.center).xy();
         let dir = offset.try_normalize().unwrap_or(Vec2::X);
-        let k = ((a.radius - b.radius) / offset.length().max(f32::EPSILON)).clamp(-1., 1.);
+        let k =
+            ((a.radius - b.radius) * bend.cos() / offset.length().max(f32::EPSILON)).clamp(-1., 1.);
         let radial = dir * k + dir.perp() * (1. - k * k).sqrt();
-        let along = -radial.perp().extend(0.);
-        let radial = radial.extend(0.);
-        let start = a.center + a.rotation * radial * a.radius;
-        let end = b.center + b.rotation * radial * b.radius;
-        let span = start.distance(end);
+        let left = Vec2::from_angle(bend).rotate(radial);
+        let right = Vec2::from_angle(-bend).rotate(radial);
+        let start = a.point(left * a.radius);
+        let end = b.point(right * b.radius);
+        // Hermite derivative for a circular arc of sweep 2 * bend.
+        let span = start.distance(end) * 2. / (1. + bend.cos());
         Self {
             a: start,
             b: end,
-            first: a.rotation * along * span,
-            last: b.rotation * along * span,
-            radial,
+            first: a.rotation * -left.perp().extend(0.) * span,
+            last: b.rotation * -right.perp().extend(0.) * span,
+            radial: radial.extend(0.),
+            bend,
             start_fold: a.rotation.to_scaled_axis(),
             end_fold: b.rotation.to_scaled_axis(),
         }
@@ -47,7 +56,8 @@ impl Bridge {
         // radii cancel in a vector lerp, and shortest-arc selection swaps
         // branches at 180°. Rotation keeps the rail spacing constant.
         let turn = Quat::from_scaled_axis(self.start_fold.lerp(self.end_fold, blend));
-        let offset = turn * self.radial * (GAUGE * 0.5);
+        let sweep = Quat::from_rotation_z(self.bend * (1. - 2. * blend));
+        let offset = turn * (sweep * self.radial) * (GAUGE * 0.5);
         [center - offset, center + offset]
     }
 }
