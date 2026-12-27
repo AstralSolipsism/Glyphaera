@@ -10,7 +10,7 @@ const catalog = new Map([
 ])
 for (const [id, entry] of catalog) entry.id = id
 const handoff = new Handoff(still.src.endsWith('/quarter.webp') ? '02' : '01', catalog)
-let engine, canvas, timer, raf
+let engine, canvas, timer, raf, intent
 
 function reflect() {
   const id = handoff.choice.id
@@ -36,6 +36,7 @@ async function showStill() {
 }
 
 function choose(id) {
+  clearTimeout(intent)
   if (handoff.choice.id === id) return
   const message = handoff.choose(id)
   reflect()
@@ -45,7 +46,6 @@ function choose(id) {
   } else if (handoff.mode === 'static') showStill()
 }
 
-let intent
 for (const tab of tabs) {
   tab.onclick = () => choose(tab.dataset.id)
   tab.onpointerenter = event => {

@@ -27,6 +27,11 @@ fn reject_mixed_pack() {
     };
     let active = load(valid.clone(), &png).unwrap();
     assert!(load(valid.clone(), &encode(171)).is_err());
+    // Keep UVs consistent so only the zero width invalidates this region.
+    let mut empty = valid.clone();
+    empty["sprites"][0]["rectPx"][2] = json!(0);
+    empty["sprites"][0]["uv"][2] = json!(0.25);
+    assert!(load(empty, &png).is_err());
     for (path, value) in [
         ("/version", json!(2)),
         ("/pages/0/sampling", json!("sRGB")),
