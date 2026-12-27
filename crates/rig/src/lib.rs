@@ -188,7 +188,7 @@ impl Rig {
         let mut satellites = std::array::from_fn(|i| {
             let (azimuth, radius) = MOUNTS[i];
             let (wing, orbit, z, angle, wing_radius) = WINGS[i];
-            let (longitude, polar) = GLOBE[i];
+            let (longitude, polar, globe_radius) = GLOBE[i];
             let (sin, cos) = polar.to_radians().sin_cos();
             let (bearing, distance, full_z) = OUTRIGGERS[i];
             let a = mix(
@@ -198,13 +198,11 @@ impl Rig {
                 bearing.to_radians(),
             );
             let radial = Vec2::from_angle(a);
-            let xy = radial
-                * mix(
-                    0.92 + 0.11 * azimuth.cos(),
-                    orbit,
-                    SHELL_RADIUS * sin,
-                    distance,
-                );
+            // Unwrap the polar caps toward the equator as the shell closes.
+            // Their XY projection alone would bury the watch in the moon.
+            let flat = SHELL_RADIUS - 0.5 * globe_radius;
+            let shell_orbit = flat + (SHELL_RADIUS * sin - flat) * extrude;
+            let xy = radial * mix(0.92 + 0.11 * azimuth.cos(), orbit, shell_orbit, distance);
             let depth = mix(0.12, z, SHELL_RADIUS * cos, full_z);
             let fold = mix(0., angle, polar, 18.);
             Disc {
@@ -213,7 +211,7 @@ impl Rig {
                     radial.perp().extend(0.),
                     fold.to_radians() * extrude,
                 ),
-                radius: mix(radius * 0.54, wing_radius, radius * 0.72, radius * 0.76),
+                radius: mix(radius * 0.54, wing_radius, globe_radius, radius * 0.76),
                 spin: a - time * (0.12 + i as f32 * 0.02),
                 opacity: mix(1., 1., 1., 0.95).clamp(0., 1.),
             }
@@ -291,14 +289,14 @@ const SHELL: [(f32, f32, f32, f32); 6] = [
     (0.768, 0., 0., -0.576),
     (0.37, 0., 0., 0.),
 ];
-// Longitude and polar angle (degrees). Each satellite normal points
-// along its radius on the same sphere as the great circles.
-const GLOBE: [(f32, f32); 5] = [
-    (34., 91.),
-    (88., 49.),
-    (184., 69.),
-    (320., 32.),
-    (330., 78.),
+// Longitude, polar angle (degrees), seal radius. The iris and glass
+// share the near hemisphere, leaving the meridian free between them.
+const GLOBE: [(f32, f32, f32); 5] = [
+    (25., 93., 0.225),
+    (79., 46., 0.393),
+    (186., 4., 0.212),
+    (299., 38., 0.103),
+    (332., 79., 0.32),
 ];
 // Radius, height, fold (degrees). The top assembly faces the lower
 // one across the moon, a half turn from the base in its local frame.

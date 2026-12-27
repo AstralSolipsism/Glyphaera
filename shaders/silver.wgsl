@@ -19,6 +19,8 @@ fn vertex(@location(0) clip: vec4f, @location(1) uv: vec2f,
 const DARK = vec3f(4.,6.,11.) / 255.;
 const TAU = 6.283185307;
 const WATCH = 9.;
+const LUNATION = 10.;
+const INTAGLIO = 11.;
 
 fn hash(p: vec3f) -> f32 {
     var h = fract(p*vec3f(0.1031,0.1030,0.0973));
@@ -86,6 +88,26 @@ fn fragment(in:Fragment) -> @location(0) vec4f {
 
     if q.x < 0.5 {
         return vec4f(silver,weight*stroke(p.y,q.y,1.));
+    }
+    if q.x == LUNATION {
+        // Complete eight-phase cycles meet across the atan2 seam.
+        let turns = (atan2(p.y,p.x)-q.y)/TAU;
+        let cell = turns*q.z;
+        let size = 1./q.z;
+        let offset = r-0.945;
+        let pos = vec2f((fract(cell+0.5)-0.5)*TAU*r*size,offset);
+        let edge = max(unit,tangent);
+        let phase = round(cell)*TAU/8.;
+        let radius = min(0.037,size*0.78);
+        let coin = length(pos)-radius;
+        let limb = cos(phase)*sqrt(max(0.,radius*radius-pos.y*pos.y));
+        let cut = limb-select(-pos.x,pos.x,sin(phase)>0.);
+        let moon = max(stroke(coin,0.8,edge),1.-smoothstep(-0.5*edge,0.5*edge,max(coin,cut)));
+        let gap = length(vec2f(abs(pos.x)-TAU*0.5*r*size,offset));
+        let bead = 1.-smoothstep(0.,edge,gap-size*0.13);
+        let rim = max(stroke(r-1.,3.8,unit),stroke(r-0.89,1.7,unit));
+        let backing = 1.-smoothstep(0.06,0.06+unit,abs(r-0.95));
+        return engraved(silver*fade,max(rim,max(moon,bead)),backing,in.ink.a);
     }
     if q.x < 2.5 || q.x == WATCH {
         let a = (atan2(p.y,p.x)-q.y)/TAU;
@@ -162,6 +184,10 @@ fn fragment(in:Fragment) -> @location(0) vec4f {
         let screen_range = max(1.,dot(pixel_range/uv_size,vec2f(0.5)));
         let dist = (select(median,rgb.r,q.x==8.)-0.5)*screen_range;
         let coverage = clamp(dist+0.5,0.,1.);
+        if q.x == INTAGLIO {
+            let disk = 1.-smoothstep(0.95,1.,length(in.local));
+            return vec4f(mix(silver*fade,DARK,coverage),disk*in.ink.a);
+        }
         if q.x > 4.5 {
             return vec4f(silver,weight*coverage);
         }

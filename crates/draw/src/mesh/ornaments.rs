@@ -1,11 +1,29 @@
-use super::{GAUGE, LETTERS, Pen, RUNES, SEALS, VINES, WATCH, polar, unit_square};
+use super::{
+    GAUGE, INTAGLIO, LETTERS, LUNATION, Pen, RUNES, SEALS, VINES, WATCH, polar, unit_square,
+};
 use atlas::Kind;
 use bevy::math::{Vec2, Vec3};
-use rig::{Disc, Pose};
+use rig::{Disc, Link, Pose};
 use std::f32::consts::TAU;
 
+// Local +Y points to the tip of the engraving.
+fn stamp_points(d: Disc, center: Vec2, angle: f32, size: Vec2) -> [Vec3; 4] {
+    let up = Vec2::from_angle(angle);
+    unit_square().map(|p| {
+        let offset = p * size * 0.5;
+        d.point(center + up * offset.y - up.perp() * offset.x)
+    })
+}
+
+fn concentric(parent: Disc, scale: f32, weight: f32) -> Disc {
+    Disc {
+        radius: parent.radius * scale,
+        opacity: parent.opacity * weight,
+        ..parent
+    }
+}
+
 impl Pen<'_> {
-    // Local +Y points to the tip of the engraving.
     pub(super) fn stamp(
         &mut self,
         key: &str,
@@ -16,11 +34,7 @@ impl Pen<'_> {
         alpha: f32,
     ) {
         let s = &self.sprites[key];
-        let up = Vec2::from_angle(angle);
-        let points = unit_square().map(|p| {
-            let offset = p * size * 0.5;
-            d.point(center + up * offset.y - up.perp() * offset.x)
-        });
+        let points = stamp_points(d, center, angle, size);
         self.quad(points, s.uv, d.opacity * alpha, [5., s.px_range, 0., 0.]);
     }
 
@@ -85,7 +99,79 @@ impl Pen<'_> {
         );
     }
 
-    pub(super) fn bezel(&mut self, d: Disc, opening: f32) {
+    fn lunation(&mut self, d: Disc, count: f32) {
+        self.dial(d, [LUNATION, d.spin, count, 0.]);
+    }
+
+    // The cutout uses the same seal as a positive stamp, turned with its seat.
+    fn intaglio(&mut self, d: Disc, key: &str) {
+        let s = &self.sprites[key];
+        let points = stamp_points(d, Vec2::ZERO, d.spin, Vec2::splat(2. * d.radius));
+        self.quad(points, s.uv, d.opacity, [INTAGLIO, s.px_range, 0., 0.]);
+    }
+
+    // These ornaments and their tangent arcs stay in the bezel plane. Only
+    // the outer ends extend as the shell opens. The two roots hug the rim.
+    fn signet_pair(&mut self, bezel: Disc, pose: &Pose) {
+        for (bearing, radius, key, azimuth, size, glyph) in [
+            (1.3, 0.142, "oracle", 0.20, 0.176, "gate"),
+            (3.98, 0.20, "lyre", 3.70, 0.12, "eclipse"),
+        ] {
+            let a = bearing + 0.09 * bezel.spin.sin();
+            let rim = Disc {
+                center: bezel.point(polar(a, bezel.radius + radius * 0.78)),
+                radius,
+                spin: -bezel.spin,
+                opacity: self.globe,
+                ..bezel
+            };
+            let b = azimuth + 0.12 * bezel.spin.cos();
+            let outer = Disc {
+                center: bezel.point(polar(b, 0.92 + 0.30 * pose.extrude)),
+                radius: size,
+                spin: b,
+                ..rim
+            };
+            self.bridge(Link {
+                start: rim,
+                end: outer,
+                bend: 0.48,
+                weight: self.globe,
+            });
+            self.dial(outer, [2., outer.spin, pose.mask, GAUGE * 0.5 / size]);
+            self.lunation(outer, 16.);
+            self.inscription(concentric(outer, 0.82, 1.), RUNES, 5);
+            self.intaglio(concentric(outer, 0.60, 1.), glyph);
+            self.stamp(
+                "cipher",
+                outer,
+                polar(b + 0.74, 1.55 * size),
+                b + 0.74,
+                Vec2::new(1.1, 0.7) * size,
+                0.84,
+            );
+            self.dial(rim, [2., rim.spin, pose.mask, GAUGE * 0.5 / radius]);
+            self.inscription(rim, RUNES, 7);
+            let inset = Disc {
+                center: rim.point(polar(a + 0.7, 0.19 * radius)),
+                radius: 0.63 * radius,
+                ..rim
+            };
+            self.dial(inset, [2., a, pose.mask, 0.]);
+            self.star(inset, 8);
+            self.stamp(key, inset, Vec2::ZERO, a, Vec2::splat(inset.radius), 1.);
+            self.stamp(
+                "cipher",
+                rim,
+                polar(a + 3.84, 0.56 * radius),
+                a,
+                Vec2::new(0.39, 0.31) * radius,
+                0.85,
+            );
+        }
+    }
+
+    pub(super) fn bezel(&mut self, d: Disc, pose: &Pose) {
         let r = (0.285 + d.radius * 0.89) * 0.5 - 0.011;
         let length = TAU * r;
         self.ribbon(
@@ -97,11 +183,14 @@ impl Pen<'_> {
                 let angle = -s / r;
                 let up = Vec2::from_angle(angle);
                 let arc = ((angle - d.spin) * 3.).rem_euclid(TAU);
-                let alpha = (arc.min(opening - arc) / 0.23).clamp(0., 1.);
+                let alpha = (arc.min(pose.arc - arc) / 0.23).clamp(0., 1.);
                 (up * r, -up.perp(), alpha)
             },
             length,
         );
+        if self.globe > 0. {
+            self.signet_pair(d, pose);
+        }
     }
 
     pub(super) fn knot(&mut self, d: Disc) {
@@ -142,6 +231,15 @@ impl Pen<'_> {
                 0.9,
             );
         }
+        if self.globe > 0. {
+            let border = concentric(d, 1., self.globe);
+            self.lunation(border, 32.);
+            self.inscription(
+                concentric(border, 1.165, 1.),
+                ["quill", "S", "quill", "blackletter", "venus", "quill"],
+                22,
+            );
+        }
     }
 
     // The three strips wind through the gaps at different depths. Grow
@@ -164,7 +262,8 @@ impl Pen<'_> {
                 let l = i as f32 / 40.;
                 let r = (i + 1) as f32 / 40.;
                 let tex = |t| u + (x - u) * t;
-                let growth = ((pose.extrude * 1.18 - l) / 0.18).clamp(0., 1.);
+                let growth =
+                    ((pose.extrude * 1.18 - l) / 0.18).clamp(0., 1.) * (1. - 0.72 * self.globe);
                 self.quad(
                     [point(l, 1.), point(r, 1.), point(r, -1.), point(l, -1.)],
                     [tex(l), v, tex(r), y],
@@ -189,6 +288,7 @@ impl Pen<'_> {
     // The iris turns inside its parent. Leave the wide side of the
     // crescent for divisions and seat a small seal on the inner rim.
     fn iris(&mut self, d: Disc, mask: f32) -> Disc {
+        let globe = self.globe;
         let r = d.radius;
         let axis = polar(d.spin, r);
         let inner = Disc {
@@ -197,19 +297,25 @@ impl Pen<'_> {
             ..d
         };
         self.inscription(d, LETTERS, 6);
+        if globe > 0. {
+            self.inscription(concentric(d, 0.84, globe), RUNES, 10);
+        }
         for n in -8..=8 {
             let a = d.spin + n as f32 * 0.14;
             let start = if n % 4 == 0 { 0.39 } else { 0.68 };
             self.line(
                 d.point(polar(a, start * r)),
                 d.point(polar(a, 0.84 * r)),
-                d.opacity,
+                d.opacity * (1. - globe * 0.72),
                 0.75,
             );
         }
         self.dial(inner, [2., d.spin, mask, 0.]);
         self.tile(inner, "chart");
         self.star(inner, 6);
+        if globe > 0. {
+            self.lunation(concentric(inner, 1., globe), 16.);
+        }
         let lock = Disc {
             center: inner.point(axis * 0.60),
             radius: 0.132 * r,
@@ -228,6 +334,7 @@ impl Pen<'_> {
     }
 
     pub(super) fn satellite(&mut self, d: Disc, i: usize, pose: &Pose) {
+        let globe = self.globe;
         let r = d.radius;
         let face = if i == 2 { WATCH } else { 2. };
         self.dial(d, [face, d.spin, pose.mask, GAUGE * 0.5 / r]);
@@ -265,15 +372,32 @@ impl Pen<'_> {
             3 => self.star(d, 5),
             _ => {
                 self.inscription(d, RUNES, 10);
-                for k in 0..3 {
+                for (k, key) in ["eclipse", "lyre", "gate"].into_iter().enumerate() {
                     let a = d.spin + k as f32 * TAU / 3.;
                     let petal = Disc {
-                        center: d.point(polar(a, 0.31 * r)),
-                        radius: 0.54 * r,
+                        // Leave a clear central field for the hourglass as the
+                        // inner inscriptions roll into the three petals.
+                        center: d.point(polar(a, (0.31 - 0.055 * globe) * r)),
+                        radius: (0.54 + 0.03 * globe) * r,
                         ..d
                     };
                     self.dial(petal, [2., d.spin, 0., 0.]);
-                    self.flare(d.point(polar(a, 0.65 * r)), r * 0.12, d.opacity);
+                    if globe > 0. {
+                        self.inscription(concentric(petal, 1., globe * 0.72), RUNES, 7);
+                        let seal = Disc {
+                            center: d.point(polar(a, 0.63 * r)),
+                            radius: 0.155 * r,
+                            opacity: d.opacity * globe,
+                            spin: a,
+                            ..d
+                        };
+                        self.intaglio(seal, key);
+                    }
+                    self.flare(
+                        d.point(polar(a, 0.65 * r)),
+                        r * 0.12,
+                        d.opacity * (1. - globe),
+                    );
                 }
             }
         }
@@ -296,7 +420,7 @@ impl Pen<'_> {
                 polar(a, 1.63 * r),
                 a,
                 Vec2::new(1.15, 0.74) * r,
-                0.89,
+                0.89 - 0.52 * globe,
             );
         }
         self.chain(d, i, bearing, pose.extrude);
