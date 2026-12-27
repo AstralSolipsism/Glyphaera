@@ -66,7 +66,9 @@ impl Bridge {
     }
 
     pub fn first_frame(&mut self) -> String {
-        self.state = State::Ready;
+        if matches!(self.state, State::Priming) {
+            self.state = State::Ready;
+        }
         let mut frame = serde_json::to_value(&self.identity).unwrap();
         frame["type"] = "FirstFrame".into();
         frame.to_string()

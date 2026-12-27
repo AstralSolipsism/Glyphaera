@@ -26,12 +26,21 @@ fn selection_while_priming() {
         serde_json::from_str::<Value>(&bridge.first_frame()).unwrap(),
         messages["first"]
     );
+    for (field, stale) in [("view", "narrow"), ("attempt", "retired")] {
+        let mut take = messages["take"].clone();
+        take[field] = stale.into();
+        assert!(!bridge.receive(&take.to_string()));
+    }
+    bridge.advance(5.);
+    assert_eq!(bridge.scene.pose(), &visible);
     assert!(bridge.receive(&messages["take"].to_string()));
     assert_eq!(bridge.scene.pose().target, Phase::New);
     assert_eq!(bridge.scene.pose().rings, visible.rings);
     bridge.advance(2.8);
     assert_eq!(bridge.scene.pose().beat, Beat::Open);
     assert!(bridge.receive(&messages["select"].to_string()));
+    bridge.first_frame();
+    assert!(!bridge.receive(&messages["take"].to_string()));
     let current = bridge.scene.pose().clone();
     for seq in [4_u64, 2, 9_007_199_254_740_992] {
         select["seq"] = seq.into();
