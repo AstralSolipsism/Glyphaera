@@ -126,7 +126,7 @@ fn fragment(in:Fragment) -> @location(0) vec4f {
             detail = gear(a,r,32.,0.052,unit,tangent)+marks+stroke(r-0.92,0.8,unit)+stroke(r-0.74,1.,unit);
         }
         let line = clamp(seats+rim+detail,0.,1.);
-        let mask = q.z*(1.-smoothstep(0.98,1.,r));
+        let mask = q.z*fade*(1.-smoothstep(0.98,1.,r));
         let alpha = mix(mask,1.,line);
         return vec4f(mix(DARK,silver*fade,line/max(alpha,0.001)),in.ink.a*alpha);
     }

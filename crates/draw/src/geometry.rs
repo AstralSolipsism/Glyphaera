@@ -21,6 +21,7 @@ impl Bridge {
 
     /// Bend is half the sweep, from zero (straight) to π/2 (semicircle).
     pub fn arc(a: Disc, b: Disc, bend: f32) -> Self {
+        debug_assert!((0.0..=std::f32::consts::FRAC_PI_2).contains(&bend));
         // Rotate the seat normals oppositely about the chord normal. Only
         // the projected radii enter the common tangent in the flat frame.
         let offset = (b.center - a.center).xy();

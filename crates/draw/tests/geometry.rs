@@ -82,12 +82,19 @@ fn rails_follow_discs() {
             for frame in 0..=108 {
                 let pose = rig.pose(frame as f64 / 30.);
                 for (link, side) in pose.links().into_iter().zip(&mut prior) {
+                    assert!((0.0..=1.0).contains(&link.weight));
                     if link.weight == 0. {
                         continue;
                     }
                     let bridge = Bridge::arc(link.start, link.end, link.bend);
                     check_seats(link.start, link.end, &bridge);
                     let [l, r] = bridge.rails(0.5);
+                    // Even with unequal radii, the flat chord is perpendicular
+                    // to the radial direction halfway around the shared arc.
+                    if pose.extrude == 0. && link.bend > 0. {
+                        let chord = bridge.rails(1.)[0] - bridge.rails(0.)[0];
+                        assert!(chord.dot((r - l) / GAUGE).abs() < 1e-5);
+                    }
                     assert!(((r - l).length() - GAUGE).abs() < 1e-6);
                     assert!((r - l).dot(*side) >= 0.);
                     *side = r - l;

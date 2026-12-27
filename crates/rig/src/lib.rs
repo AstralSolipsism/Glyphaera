@@ -377,8 +377,4 @@ impl Pose {
             link(crown, base, 0., power),
         ]
     }
-
-    pub fn connections(&self) -> impl Iterator<Item = (Disc, Disc, f32)> {
-        self.links().into_iter().map(|l| (l.start, l.end, l.weight))
-    }
 }

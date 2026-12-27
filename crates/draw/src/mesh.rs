@@ -190,6 +190,26 @@ fn polar(a: f32, r: f32) -> Vec2 {
     Vec2::from_angle(a) * r
 }
 
+#[test]
+fn wide_stroke_reaches_zero_coverage_inside_quad() {
+    let pose = rig::Rig::new(rig::Phase::Quarter).pose(0.);
+    let mut vertices = Vec::new();
+    let mut pen = Pen {
+        camera: Camera::new(&pose, crate::POSTER_SIZE),
+        silver: pose.silver,
+        accent: pose.accent,
+        size: Vec2::new(crate::POSTER_SIZE[0] as f32, crate::POSTER_SIZE[1] as f32),
+        vertices: &mut vertices,
+        sprites: &Sprites::new(),
+    };
+    pen.line(Vec3::ZERO, Vec3::X, 1., 2.4);
+    let top = vertices[0];
+    let bottom = vertices[5];
+    let pixels = (top.clip[1] - bottom.clip[1]) * crate::POSTER_SIZE[1] as f32 * 0.5;
+    assert!(top.uv[1] <= -1.7 && bottom.uv[1] >= 1.7);
+    assert!((pixels - (bottom.uv[1] - top.uv[1])).abs() < 1e-5);
+}
+
 impl Pen<'_> {
     fn emit(&mut self, points: [Vec4; 4], [u, v, s, t]: [f32; 4], alpha: f32, params: [f32; 4]) {
         let uv = [[u, v], [s, v], [s, t], [u, t]];
@@ -239,7 +259,9 @@ impl Pen<'_> {
     fn line(&mut self, a: Vec3, b: Vec3, alpha: f32, width: f32) {
         let (a, b) = (self.camera.clip(a), self.camera.clip(b));
         let delta = (b.xy() / b.w - a.xy() / a.w) * self.size;
-        let side = (delta.normalize_or_zero().perp() * 3. / self.size)
+        // stroke() fades to zero half a pixel beyond each edge.
+        let half = (0.5 * width + 0.5).max(1.5);
+        let side = (delta.normalize_or_zero().perp() * (2. * half) / self.size)
             .extend(0.)
             .extend(0.);
         self.emit(
@@ -249,7 +271,7 @@ impl Pen<'_> {
                 b - side * b.w,
                 a - side * a.w,
             ],
-            [0., -1.5, 1., 1.5],
+            [0., -half, 1., half],
             alpha,
             [0., width, 0., 0.],
         );
