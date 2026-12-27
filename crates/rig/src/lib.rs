@@ -38,7 +38,7 @@ const OPEN: f64 = 1.35;
 
 // Blend directly between destinations, even when skipping phases.
 // A redirect inherits the current weights and their Hermite derivatives.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Track {
     position: Vec4,
     velocity: Vec4,
@@ -66,6 +66,7 @@ impl Track {
 #[derive(Clone, Copy)]
 struct Sample {
     layout: Track,
+    topology: Track,
     light: Track,
     crests: Track,
     beat: Beat,
@@ -76,6 +77,7 @@ impl Sample {
         let track = Track::at(id.weights());
         Self {
             layout: track,
+            topology: track,
             light: track,
             crests: track,
             beat: Beat::Still,
@@ -87,6 +89,7 @@ impl Sample {
 pub struct Rig {
     target: Phase,
     start: f64,
+    close: f64,
     from: Sample,
 }
 
@@ -95,6 +98,7 @@ impl Rig {
         Self {
             target: id,
             start: 0.,
+            close: 0.,
             from: Sample::still(id),
         }
     }
@@ -104,52 +108,59 @@ impl Rig {
             return;
         }
         let mut sample = self.sample(now);
-        self.target = id;
-        if sample.beat == Beat::Close {
-            return;
-        }
-        sample.beat = if sample.crests.position == Vec4::ZERO {
-            Beat::Arrange
+        // Keep the original flattening deadline when changing course.
+        // A return to the mounted seals can unfold immediately.
+        (self.close, sample.beat) = if sample.topology == Track::at(id.weights()) {
+            (0., Beat::Open)
+        } else if sample.crests.position == Vec4::ZERO {
+            (0., Beat::Arrange)
+        } else if sample.beat == Beat::Close {
+            (self.close - (now - self.start), Beat::Close)
         } else {
-            Beat::Close
+            (CLOSE, Beat::Close)
         };
         self.from = sample;
+        self.target = id;
         self.start = now;
     }
 
     fn sample(&self, now: f64) -> Sample {
         let mut s = self.from;
-        let mut t = now - self.start;
-        if s.beat == Beat::Still {
-            return s;
+        let t = now - self.start;
+        // A reversal uses the closing time scale: carrying a late, downward
+        // velocity across the longer opening would overshoot the plane.
+        let (open, duration) = if s.beat == Beat::Open {
+            (0., CLOSE)
+        } else {
+            (self.close + ARRANGE, OPEN)
+        };
+        if s.beat == Beat::Still || t >= open + duration {
+            return Sample::still(self.target);
         }
-        if s.beat == Beat::Close {
-            let light = s.light.position;
-            if t < CLOSE {
-                s.crests = s.crests.towards(Vec4::ZERO, t, CLOSE);
-                s.light = s.light.towards(light, t, CLOSE);
-                return s;
-            }
-            s.crests = Track::at(Vec4::ZERO);
-            s.light = Track::at(light);
-            s.beat = Beat::Arrange;
-            t -= CLOSE;
-        }
+
+        // Mounts travel in one stroke. Only the lace and the incident
+        // branches wait for the common plane to change their weights.
         let target = self.target.weights();
-        if t < ARRANGE {
-            s.layout = s.layout.towards(target, t, ARRANGE);
+        s.layout = s.layout.towards(target, t, open + duration);
+        if t < self.close {
+            s.crests = s.crests.towards(Vec4::ZERO, t, self.close);
+            s.light = s.light.towards(s.light.position, t, self.close);
             return s;
         }
-        t -= ARRANGE;
-        if t < OPEN {
-            return Sample {
-                layout: Track::at(target),
-                light: s.light.towards(target, t, OPEN),
-                crests: s.crests.towards(target, t, OPEN),
-                beat: Beat::Open,
-            };
+        if self.close > 0. {
+            s.crests = Track::at(Vec4::ZERO);
+            s.light = Track::at(s.light.position);
         }
-        Sample::still(self.target)
+        if t < open {
+            s.beat = Beat::Arrange;
+            s.topology = s.topology.towards(target, t - self.close, ARRANGE);
+        } else {
+            s.beat = Beat::Open;
+            s.topology = Track::at(target);
+            s.light = s.light.towards(target, t - open, duration);
+            s.crests = s.crests.towards(target, t - open, duration);
+        }
+        s
     }
 
     pub fn pose(&self, now: f64) -> Pose {
@@ -200,7 +211,7 @@ impl Rig {
             let radial = Vec2::from_angle(a);
             // Unwrap the polar caps toward the equator as the shell closes.
             // Their XY projection alone would bury the watch in the moon.
-            let flat = SHELL_RADIUS - 0.5 * globe_radius;
+            let flat = SHELL_RADIUS - 0.4 * globe_radius;
             let shell_orbit = flat + (SHELL_RADIUS * sin - flat) * extrude;
             let xy = radial * mix(0.92 + 0.11 * azimuth.cos(), orbit, shell_orbit, distance);
             let depth = mix(0.12, z, SHELL_RADIUS * cos, full_z);
@@ -242,7 +253,11 @@ impl Rig {
             arc: mix(0.82, 0.59, 0.72, 0.93) * TAU,
             moon: light.dot(Vec4::new(0., 0.5, 0.75, 1.)).clamp(0., 1.),
             crests: crests.to_array(),
-            lace: layout.clamp(Vec4::ZERO, Vec4::ONE).to_array(),
+            lace: sample
+                .topology
+                .position
+                .clamp(Vec4::ZERO, Vec4::ONE)
+                .to_array(),
             silver,
             accent: silver.lerp(Vec3::new(214., 182., 118.) / 255., crests.w),
             noise: time * 0.25,
@@ -292,11 +307,11 @@ const SHELL: [(f32, f32, f32, f32); 6] = [
 // Longitude, polar angle (degrees), seal radius. The iris and glass
 // share the near hemisphere, leaving the meridian free between them.
 const GLOBE: [(f32, f32, f32); 5] = [
-    (25., 93., 0.225),
-    (79., 46., 0.393),
-    (186., 4., 0.212),
+    (25., 96., 0.246),
+    (75., 50., 0.46),
+    (186., 4., 0.232),
     (299., 38., 0.103),
-    (332., 79., 0.32),
+    (336., 76., 0.38),
 ];
 // Radius, height, fold (degrees). The top assembly faces the lower
 // one across the moon, a half turn from the base in its local frame.

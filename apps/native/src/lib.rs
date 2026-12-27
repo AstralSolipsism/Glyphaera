@@ -115,7 +115,7 @@ pub async fn export(root: &Path, frames: bool) -> Result<()> {
         let quality = match id {
             Phase::New => 83.,
             Phase::Quarter => 75.,
-            Phase::Gibbous => 77.,
+            Phase::Gibbous => 52.,
             Phase::Full => 80.,
         };
         let encoded =
