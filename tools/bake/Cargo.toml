@@ -1,0 +1,13 @@
+[package]
+name = "bake"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+atlas.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+image = { workspace = true, features = ["png"] }
+msdfgen = { version = "0.2.1", default-features = false }
+usvg = { version = "0.50", default-features = false }

@@ -1,0 +1,120 @@
+use anyhow::Result;
+use draw::{POSTER_SIZE, Pack, Phase, Poster, Renderer, Scene};
+use image::RgbaImage;
+use std::{fs, path::Path, sync::mpsc};
+
+pub fn load(root: &Path) -> Result<Pack> {
+    Pack::open(
+        &fs::read(root.join("atlas.json"))?,
+        &fs::read(root.join("atlas.png"))?,
+    )
+}
+
+pub fn still(id: Phase) -> Scene {
+    Scene::new(
+        id,
+        match id {
+            Phase::New => 2.75,
+            Phase::Quarter => 5.25,
+        },
+    )
+}
+
+pub fn replay(index: &[u8], release: &str) -> Result<Vec<Scene>> {
+    let posters: Vec<Poster> = serde_json::from_slice(index)?;
+    posters.iter().map(|p| p.restore(release)).collect()
+}
+
+fn capture(renderer: &mut Renderer, scene: &Scene, size: [u32; 2]) -> Result<RgbaImage> {
+    let [width, height] = size;
+    let extent = wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    };
+    let texture = renderer.device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    renderer.paint(
+        scene.pose(),
+        size,
+        &texture.create_view(&Default::default()),
+    );
+    let pitch = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: u64::from(pitch * height),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = renderer.device.create_command_encoder(&Default::default());
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(pitch),
+                rows_per_image: None,
+            },
+        },
+        extent,
+    );
+    renderer.queue.submit([encoder.finish()]);
+    let (tx, rx) = mpsc::channel();
+    buffer.map_async(wgpu::MapMode::Read, .., move |status| {
+        tx.send(status).unwrap()
+    });
+    renderer.device.poll(wgpu::PollType::wait_indefinitely())?;
+    rx.recv()??;
+    let data = buffer.slice(..).get_mapped_range()?;
+    let mut pixels = RgbaImage::new(width, height);
+    for (src, dst) in data
+        .chunks_exact(pitch as usize)
+        .zip(pixels.chunks_exact_mut((width * 4) as usize))
+    {
+        dst.copy_from_slice(&src[..dst.len()]);
+    }
+    Ok(pixels)
+}
+
+pub async fn export(root: &Path, frames: bool) -> Result<()> {
+    let pack = load(root)?;
+    let release = pack.release_id.clone();
+    let mut renderer = Renderer::new(pack, None, POSTER_SIZE).await?;
+    let mut posters = Vec::new();
+    for id in [Phase::New, Phase::Quarter] {
+        let scene = still(id);
+        let poster = scene.poster(&release);
+        let pixels = capture(&mut renderer, &scene, poster.size)?;
+        let encoded =
+            webp::Encoder::from_rgba(&pixels, pixels.width(), pixels.height()).encode(88.);
+        fs::write(root.join(format!("{}.webp", poster.frame_key)), &*encoded)?;
+        posters.push(poster);
+    }
+    let index = serde_json::to_vec_pretty(&posters)?;
+    replay(&index, &release)?;
+    fs::write(root.join("posters.json"), index)?;
+    if frames {
+        let dir = root.join("frames");
+        fs::create_dir_all(&dir)?;
+        let mut scene = still(Phase::New);
+        for n in 0..=140 {
+            match n {
+                0 | 76 => scene.select(Phase::Quarter),
+                38 | 104 => scene.select(Phase::New),
+                _ => (),
+            }
+            capture(&mut renderer, &scene, [896, 640])?.save(dir.join(format!("{n:03}.png")))?;
+            scene.advance(0.1);
+        }
+    }
+    Ok(())
+}
