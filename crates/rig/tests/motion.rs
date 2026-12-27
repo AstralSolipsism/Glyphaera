@@ -129,3 +129,47 @@ fn shell_and_inverted_crown() {
     assert_eq!(full.accent * 255., Vec3::new(214., 182., 118.));
     assert_eq!(globe.accent, globe.silver);
 }
+
+#[test]
+fn keep_moving_through_flattening_and_redirects() {
+    let mut rig = Rig::new(Phase::Gibbous);
+    rig.select(Phase::Quarter, 0.);
+    // Use physical mounts, independent of spin, camera drift and beat labels.
+    let anchors = |p: Pose| {
+        [
+            p.rings[2].point([0., p.rings[2].radius].into()),
+            p.satellites[1].center,
+        ]
+    };
+    let moving = |a: Pose, b: Pose, c: Pose| {
+        for ((x, y), z) in anchors(a).into_iter().zip(anchors(b)).zip(anchors(c)) {
+            let incoming = (y - x) / 0.001;
+            let outgoing = (z - y) / 0.001;
+            assert!(
+                incoming.length() > 0.05 && incoming.distance(outgoing) < 0.02,
+                "{incoming:?} -> {outgoing:?}"
+            );
+        }
+    };
+    for t in [0.95, 2.25] {
+        moving(rig.pose(t - 0.001), rig.pose(t), rig.pose(t + 0.001));
+    }
+    for t in [0.36, 0.90] {
+        let mut rig = Rig::new(Phase::Gibbous);
+        rig.select(Phase::Quarter, 0.);
+        let before = rig.pose(t - 0.001);
+        rig.select(Phase::Gibbous, t);
+        moving(before, rig.pose(t), rig.pose(t + 0.001));
+        for i in 0..=60 {
+            assert!(rig.pose(t + i as f64 / 60.).extrude > 0.);
+        }
+        assert_eq!(rig.pose(t + 1.), Rig::new(Phase::Gibbous).pose(t + 1.));
+    }
+
+    let mut rig = Rig::new(Phase::Quarter);
+    rig.select(Phase::New, 0.);
+    let before = rig.pose(1.599);
+    rig.select(Phase::Gibbous, 1.60);
+    moving(before, rig.pose(1.6), rig.pose(1.601));
+    assert_eq!(rig.pose(4.26), Rig::new(Phase::Gibbous).pose(4.26));
+}
