@@ -30,6 +30,7 @@ const FLARE: f32 = 6.;
 const WATCH: f32 = 9.;
 const LUNATION: f32 = 10.;
 const INTAGLIO: f32 = 11.;
+const CORONA: f32 = 12.;
 
 fn lace_sectors(span: f32) -> Option<u32> {
     [4, 6]
@@ -240,6 +241,8 @@ impl Batch {
             globe: pose.layout.z.clamp(0., 1.),
             silver: pose.silver,
             accent: pose.accent,
+            sweep: pose.sweep,
+            turns: pose.light_turn,
             size: Vec2::new(size[0] as f32, size[1] as f32),
             planes: &mut self.planes,
             layers: &mut self.layers,
@@ -253,6 +256,11 @@ impl Batch {
         for (i, d) in pose.rings.iter().copied().enumerate() {
             pen.bias = pen.planes[i].bias;
             pen.ring_face(d, i, pose);
+            // Stay on the ring's plane before the vine switches to the rear dial.
+            if i == 0 || i == 2 {
+                let opening = pose.extrude * (1. - pose.extrude);
+                pen.corona(d, 0.45 * pen.sweep + 2.6 * opening);
+            }
             match i {
                 0 => pen.spokes(d),
                 1 => pen.inscription(d, LETTERS, 12),
@@ -309,6 +317,8 @@ struct Pen<'a> {
     sprites: &'a Sprites,
     silver: Vec3,
     accent: Vec3,
+    sweep: f32,
+    turns: f32,
     size: Vec2,
     planes: &'a mut [Splitter],
     layers: &'a mut [Vec<Vertex>],
@@ -430,6 +440,32 @@ fn flare_stays_on_its_tilted_satellite() {
 }
 
 #[test]
+fn travelling_light_follows_the_gate_and_recedes_at_rest() {
+    let mut rig = rig::Rig::new(rig::Phase::New);
+    rig.select(rig::Phase::Gibbous, 0.);
+    for t in [0., 0.95, 1.3, 1.8, 2.25, 3.6] {
+        let pose = rig.pose(t);
+        let gate = pose.signets()[0].2;
+        let [back, face, front] = layers_at(&pose, None, 5, |pen| pen.corona(gate, pen.sweep));
+        assert!(back.is_empty() && front.is_empty());
+        if t == 0. || t == 3.6 {
+            assert!(face.is_empty());
+            continue;
+        }
+        let [kind, x, y, _] = face[0].params;
+        assert_eq!(kind, CORONA);
+        assert!(face[0].ink[3] > 0.5);
+        let head = Vec2::new(x, y);
+        assert!(head.abs_diff_eq(Vec2::from_angle(gate.spin + TAU * t as f32 / 1.3), 1e-5));
+        let clip = Camera::new(&pose, crate::POSTER_SIZE).clip(gate.point(head * gate.radius));
+        let spark = &face[6..];
+        assert!(spark.iter().all(|v| v.params[0] == FLARE));
+        let center = (Vec4::from(spark[0].clip) + Vec4::from(spark[2].clip)) * 0.5;
+        assert!(center.abs_diff_eq(clip, 1e-5));
+    }
+}
+
+#[test]
 fn diagonal_cut_keeps_both_corners_on_each_half() {
     let mut pose = rig::Rig::new(rig::Phase::Gibbous).pose(7.75);
     pose.tilt = 0.;
@@ -466,7 +502,7 @@ impl Pen<'_> {
         params: [f32; 4],
     ) {
         let uv = [[u, v], [s, v], [s, t], [u, t]];
-        let ink = if params[0] == FLARE {
+        let ink = if matches!(params[0], FLARE | CORONA) {
             self.accent
         } else {
             self.silver
@@ -522,6 +558,22 @@ impl Pen<'_> {
         );
     }
 
+    fn corona(&mut self, d: Disc, power: f32) {
+        if power > 0. {
+            let angle = d.spin + self.turns * TAU;
+            let head = Vec2::from_angle(angle);
+            let width = 0.074 / d.radius;
+            let extent = 1. + width * 2.;
+            self.quad(
+                unit_square().map(|xy| d.point(xy * d.radius * extent)),
+                [-extent, extent, extent, -extent],
+                d.opacity * power,
+                [CORONA, head.x, head.y, width],
+            );
+            self.flare(d.point(head * d.radius), 0.098, d.opacity * power);
+        }
+    }
+
     fn line(&mut self, a: Vec3, b: Vec3, alpha: f32, width: f32) {
         let (a, b) = (self.camera.clip(a), self.camera.clip(b));
         let delta = (b.xy() / b.w - a.xy() / a.w) * self.size;
@@ -553,15 +605,22 @@ impl Pen<'_> {
         }
         let bridge = Bridge::arc(link.start, link.end, link.bend);
         let width = if link.bend > 0. { 2.4 } else { 1.35 };
+        let progress = (self.turns + link.start.spin / TAU).rem_euclid(1.);
+        let power = self.sweep * weight * (4. * progress * (1. - progress)).powi(2);
         let mut pair = bridge.rails(0.);
         self.cap(link.start, pair, weight);
         for n in 1..=40 {
             let next = bridge.rails(n as f32 / 40.);
             self.line(pair[0], next[0], weight * 0.85, 0.85);
-            self.line(pair[1], next[1], weight, width);
+            let trail = (1. - (n as f32 / 40. - progress).abs() * 4.).max(0.);
+            self.line(pair[1], next[1], weight, width + 3. * power * trail);
             pair = next;
         }
         self.cap(link.end, pair, weight);
+        if power > 0. {
+            let [l, r] = bridge.rails(progress);
+            self.flare((l + r) * 0.5, 0.12, power);
+        }
     }
 
     fn spokes(&mut self, d: Disc) {

@@ -131,14 +131,46 @@ fn shell_and_inverted_crown() {
 }
 
 #[test]
+fn outer_seals_sweep_past_their_resting_positions() {
+    let seals = |pose: &Pose| {
+        let [(_, _, gate), (_, _, eclipse)] = pose.signets();
+        let [(_, wing), (_, chalice)] = pose.orbits();
+        [gate, eclipse, wing, chalice]
+    };
+    for from in Phase::ALL {
+        for to in Phase::ALL.into_iter().filter(|&id| id != from) {
+            let mut rig = Rig::new(from);
+            rig.select(to, 0.);
+            let flat = rig.pose(1.8);
+            for (i, disc) in seals(&flat).into_iter().enumerate() {
+                // Pass both resting bearings, even when the two coincide.
+                for t in [0., 3.6] {
+                    let rest = seals(&rig.pose(t))[i];
+                    let direction = if i % 2 == 0 { -1. } else { 1. };
+                    let radial = rest.center.truncate().normalize();
+                    let distance = radial.perp_dot(disc.center.truncate()) * direction;
+                    assert!(distance > 2. * disc.radius, "{from:?} -> {to:?}, seal {i}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn keep_moving_through_flattening_and_redirects() {
     let mut rig = Rig::new(Phase::Gibbous);
     rig.select(Phase::Quarter, 0.);
     // Use physical mounts, independent of spin, camera drift and beat labels.
     let anchors = |p: Pose| {
+        let [(_, _, gate), (_, _, eclipse)] = p.signets();
+        let [(_, wing), (_, chalice)] = p.orbits();
         [
             p.rings[2].point([0., p.rings[2].radius].into()),
             p.satellites[1].center,
+            gate.center,
+            eclipse.center,
+            wing.center,
+            chalice.center,
         ]
     };
     let moving = |a: Pose, b: Pose, c: Pose| {

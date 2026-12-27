@@ -134,82 +134,29 @@ impl Pen<'_> {
         self.quad(points, s.uv, d.opacity, [INTAGLIO, s.px_range, 0., 0.]);
     }
 
-    // Two displaced centres carry open sweeps of script behind the
-    // moon. Set the end seals on the same arc as the outermost line.
-    fn orbits(&mut self, bezel: Disc, pose: &Pose) {
-        let mix = |values: [f32; 4]| pose.layout.dot(values.into());
-        for (axis, radius, angle, key) in [
-            (
-                mix([3.53, 2.69, 2.52, 3.27]),
-                mix([0.74, 0.89, 0.94, 0.88]),
-                0.84,
-                "wing",
-            ),
-            (
-                mix([5.25, 5.42, 5.73, 6.13]),
-                mix([0.693, 0.82, 0.87, 0.84]),
-                0.33,
-                "chalice",
-            ),
-        ] {
-            let a = axis + 0.10 * bezel.spin.sin();
-            let track = Disc {
-                center: bezel.point(polar(a, 0.31)),
-                radius,
-                ..bezel
-            };
+    fn orbits(&mut self, pose: &Pose) {
+        for ((track, pivot), key) in pose.orbits().into_iter().zip(["wing", "chalice"]) {
+            let a = track.spin;
             for (scale, span, count) in [(1., 3.10, 10), (0.91, 2.48, 10), (0.72, 1.83, 6)] {
                 let line = concentric(track, scale, 1.);
                 self.dial(line, [2., a, 0., 0.]);
                 self.verse(concentric(line, 0.902, 1.), a, span, count);
             }
-            let pivot = inset(track, a + angle, 0.96, 0.147);
             self.dial(pivot, [2., a, pose.mask, GAUGE * 0.5 / pivot.radius]);
             self.inscription(concentric(pivot, 0.88, 1.), RUNES, 4);
             self.lunation(concentric(pivot, 0.66, 1.), 16.);
             self.stamp(key, pivot, Vec2::ZERO, a, Vec2::splat(pivot.radius), 1.);
+            self.corona(pivot, self.sweep);
         }
     }
 
-    // These ornaments and their tangent arcs stay in the bezel plane. Only
-    // the outer ends extend as the shell opens. The two roots hug the rim.
-    fn signet_pair(&mut self, bezel: Disc, pose: &Pose) {
-        let mix = |values: [f32; 4]| pose.layout.dot(values.into());
-        for (bearing, radius, key, azimuth, size, glyph) in [
-            (
-                mix([0.34, 1.20, 1.25, 0.55]),
-                mix([0.212, 0.243, 0.268, 0.275]),
-                "oracle",
-                mix([0.18, 0.63, 0.19, 0.67]),
-                0.214,
-                "gate",
-            ),
-            (
-                mix([3.38, 4.32, 4.26, 3.62]),
-                mix([0.246, 0.27, 0.30, 0.247]),
-                "lyre",
-                mix([3.61, 3.79, 3.60, 3.45]),
-                0.175,
-                "eclipse",
-            ),
-        ] {
-            let a = bearing + 0.09 * bezel.spin.sin();
-            let rim = Disc {
-                center: bezel.point(polar(a, bezel.radius + radius * 0.78)),
-                radius,
-                spin: -bezel.spin,
-                ..bezel
-            };
-            let b = azimuth + 0.12 * bezel.spin.cos();
-            let outer = Disc {
-                center: bezel.point(polar(
-                    b,
-                    0.94 + mix([0.098, 0.26, 0.24, 0.29]) * pose.extrude,
-                )),
-                radius: size,
-                spin: b,
-                ..rim
-            };
+    fn signet_pair(&mut self, pose: &Pose) {
+        // Swing the lower inscription alongside the eclipse on its low pass.
+        let lower = 0.74 + 1.55 * pose.sweep + 0.92 * pose.layout.y;
+        let stamps = [("oracle", "gate", 0.74), ("lyre", "eclipse", lower)];
+        for ((a, rim, outer), (key, glyph, offset)) in pose.signets().into_iter().zip(stamps) {
+            let b = outer.spin;
+            let size = outer.radius;
             self.bridge(Link {
                 start: rim,
                 end: outer,
@@ -220,15 +167,16 @@ impl Pen<'_> {
             self.lunation(outer, 16.);
             self.inscription(concentric(outer, 0.82, 1.), RUNES, 5);
             self.intaglio(concentric(outer, 0.60, 1.), glyph);
+            self.corona(outer, self.sweep);
             self.stamp(
                 "cipher",
                 outer,
-                polar(b + 0.74, 1.55 * size),
-                b + 0.74,
+                polar(b + offset, 1.55 * size),
+                b + offset,
                 Vec2::new(1.1, 0.7) * size,
                 0.84,
             );
-            self.dial(rim, [2., rim.spin, pose.mask, GAUGE * 0.5 / radius]);
+            self.dial(rim, [2., rim.spin, pose.mask, GAUGE * 0.5 / rim.radius]);
             self.inscription(rim, RUNES, 9);
             let axis = a + 1.28;
             let field = inset(rim, axis, 0.30, 0.55);
@@ -261,8 +209,8 @@ impl Pen<'_> {
             },
             length,
         );
-        self.orbits(d, pose);
-        self.signet_pair(d, pose);
+        self.orbits(pose);
+        self.signet_pair(pose);
     }
 
     pub(super) fn knot(&mut self, d: Disc) {

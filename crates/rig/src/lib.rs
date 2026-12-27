@@ -169,6 +169,11 @@ impl Rig {
         let extrude = crests.element_sum();
         let layout = sample.layout.position;
         let mix = |a, b, c, d| layout.dot(Vec4::new(a, b, c, d));
+        // On a two-pose path this is 4u(1-u). Ease the peak so a third
+        // destination can't throw the mounts out of frame. Both the
+        // excursion and its derivative follow the inherited layout track.
+        let spread = 2. * (1. - layout.length_squared());
+        let sweep = spread * (1.6 - 0.6 * spread);
         let light = sample.light.position;
         let time = now as f32;
         let mut rings = std::array::from_fn(|i| {
@@ -181,8 +186,9 @@ impl Rig {
             // Leave the two discs interleaved until their tilts make room
             // for vertical separation in the fixed poster projection.
             let height = level * layout.w * (0.24 + 0.76 * extrude);
+            let twist = [1.36, -1.9, -1.08, 1.65, -1.22, 0.][i] * sweep;
             Disc {
-                center: Vec3::new(offset * layout.y, height, 0.)
+                center: Vec3::new(offset * layout.y + twist * 0.14, height, 0.)
                     + Vec3::Z * mix(depth, depth * 0.24, shell_z, -level * 0.36) * extrude,
                 rotation: Quat::from_scaled_axis(turn * extrude),
                 // Keep the bezel outside the fixed lunar disc in every layout.
@@ -192,7 +198,7 @@ impl Rig {
                     shell_radius,
                     full_radius,
                 ),
-                spin: time * speed + i as f32 * 0.34,
+                spin: time * speed + i as f32 * 0.34 + twist,
                 opacity: 1.,
             }
         });
@@ -202,13 +208,16 @@ impl Rig {
             let (longitude, polar, globe_radius) = GLOBE[i];
             let (sin, cos) = polar.to_radians().sin_cos();
             let (bearing, distance, full_z, full_radius) = OUTRIGGERS[i];
-            let a = mix(azimuth, wing, longitude.to_radians(), bearing.to_radians());
+            let a = mix(azimuth, wing, longitude.to_radians(), bearing.to_radians())
+                + [0.82, 0.68, 0.69, -0.51, 0.88][i] * sweep;
             let radial = Vec2::from_angle(a);
             // Unwrap the polar caps toward the equator as the shell closes.
             // Their XY projection alone would bury the watch in the moon.
             let flat = SHELL_RADIUS - 0.4 * globe_radius;
             let shell_orbit = flat + (SHELL_RADIUS * sin - flat) * extrude;
-            let xy = radial * mix(step_orbit, orbit, shell_orbit, distance);
+            let xy = radial
+                * (mix(step_orbit, orbit, shell_orbit, distance)
+                    - [0.18, 0., 0.08, 0.26, 0.][i] * sweep);
             let depth = mix(0.43, z, SHELL_RADIUS * cos, full_z);
             let fold = mix(0., angle, polar, 18.);
             Disc {
@@ -242,6 +251,8 @@ impl Rig {
             beat: sample.beat,
             extrude,
             layout,
+            sweep,
+            light_turn: (now / ARRANGE).fract() as f32,
             rings,
             satellites,
             tilt: mix(24., 19., 17., 22.).to_radians(),
@@ -360,6 +371,10 @@ pub struct Pose {
     pub lace: [f32; 4],
     /// Continuous mount weights in phase order, independent of lace replacement.
     pub layout: Vec4,
+    /// In-plane excursion of the mounts, zero in every settled pose.
+    pub sweep: f32,
+    /// Phase of the travelling light, one turn per arrangement beat.
+    pub light_turn: f32,
     pub silver: Vec3,
     pub accent: Vec3,
     pub mask: f32,
@@ -376,6 +391,94 @@ pub struct Link {
 }
 
 impl Pose {
+    // Skew the outbound and return arcs in opposite directions. The
+    // offset depends on the moving mounts, never on a discrete target.
+    fn swing(&self, amplitude: f32) -> f32 {
+        let skew = self.layout.dot(Vec4::new(-0.46, -0.25, 0.46, 0.25));
+        self.sweep * (amplitude + skew)
+    }
+
+    /// Eccentric script circles and their seals share the bezel plane.
+    /// Each seal slides along its own outer arc as the circle turns.
+    pub fn orbits(&self) -> [(Disc, Disc); 2] {
+        let bezel = self.rings[5];
+        let mix = |a, b, c, d| self.layout.dot(Vec4::new(a, b, c, d));
+        [
+            (
+                mix(3.53, 2.69, 2.52, 3.27),
+                mix(0.74, 0.89, 0.94, 0.88),
+                0.84,
+                -1.85,
+            ),
+            (
+                mix(5.25, 5.42, 5.73, 6.13),
+                mix(0.693, 0.82, 0.87, 0.84),
+                0.33,
+                1.95,
+            ),
+        ]
+        .map(|(axis, radius, angle, travel)| {
+            let turn = self.swing(travel);
+            let a = axis + 0.10 * bezel.spin.sin() + turn * 0.72;
+            let track = Disc {
+                center: bezel.point(Vec2::from_angle(a) * 0.31),
+                radius: radius - 0.13 * self.sweep,
+                spin: a,
+                ..bezel
+            };
+            let tip = Disc {
+                center: track
+                    .point(Vec2::from_angle(a + angle + turn * 0.38) * (0.96 * track.radius)),
+                radius: track.radius * 0.147,
+                spin: bezel.spin + turn,
+                ..bezel
+            };
+            (track, tip)
+        })
+    }
+
+    /// The roots follow part of the sweep, stretching the tangent bridges
+    /// as the gate and eclipse counter-rotate around the moon.
+    pub fn signets(&self) -> [(f32, Disc, Disc); 2] {
+        let bezel = self.rings[5];
+        let mix = |a, b, c, d| self.layout.dot(Vec4::new(a, b, c, d));
+        let reach = 0.94 + (mix(0.098, 0.26, 0.24, 0.29) - 0.32 * self.sweep) * self.extrude;
+        [
+            (
+                mix(0.34, 1.20, 1.25, 0.55),
+                mix(0.212, 0.243, 0.268, 0.275),
+                mix(0.18, 0.63, 0.19, 0.67),
+                0.214,
+                -1.31,
+            ),
+            (
+                mix(3.38, 4.32, 4.26, 3.62),
+                mix(0.246, 0.27, 0.30, 0.247),
+                mix(3.61, 3.79, 3.60, 3.45),
+                0.175,
+                1.00,
+            ),
+        ]
+        .map(|(bearing, radius, azimuth, size, travel)| {
+            let turn = self.swing(travel);
+            let a = bearing + 0.09 * bezel.spin.sin() + turn * 0.32;
+            let rim = Disc {
+                center: bezel.point(Vec2::from_angle(a) * (bezel.radius + radius * 0.78)),
+                radius,
+                spin: -bezel.spin,
+                ..bezel
+            };
+            let b = azimuth + 0.12 * bezel.spin.cos() + turn;
+            let outer = Disc {
+                center: bezel.point(Vec2::from_angle(b) * reach),
+                radius: size,
+                spin: b,
+                ..bezel
+            };
+            (a, rim, outer)
+        })
+    }
+
     /// Fixed slots keep their endpoints through redirects. The chord and arc
     /// persist, spurs follow the same planar weights as the lace, and only
     /// the two uprights wait for the crown to lift. The fourth seal floats.
