@@ -36,6 +36,7 @@ fn reject_mixed_pack() {
         ("/version", json!(2)),
         ("/pages/0/sampling", json!("sRGB")),
         ("/sprites/0/channels", json!("A")),
+        ("/sprites/0/pxRange", json!(0)),
         ("/sprites/0/rectPx/0", json!(u32::MAX)),
         ("/sprites/0/pageId", json!("missing")),
         ("/sprites/0/uv/1", json!(0.5)),

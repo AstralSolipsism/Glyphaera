@@ -72,6 +72,11 @@ impl Engine {
         self.bridge.as_mut().is_some_and(|b| b.receive(message))
     }
 
+    // Attribute measured frame intervals to the actual score, including redirects.
+    pub fn beat(&self) -> Option<String> {
+        Some(format!("{:?}", self.bridge.as_ref()?.scene.pose().beat))
+    }
+
     pub fn tick(&mut self, delta: f64) -> Option<String> {
         let bridge = self.bridge.as_mut()?;
         bridge.advance(delta);

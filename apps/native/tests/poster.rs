@@ -34,6 +34,9 @@ fn poster_pose_roundtrip() {
         );
     }
     assert!(native::replay(&bytes, "other").is_err());
+    let mut mixed = posters;
+    mixed[3] = sources[0].poster("test");
+    assert!(native::replay(&serde_json::to_vec(&mixed).unwrap(), "test").is_err());
 }
 
 #[test]

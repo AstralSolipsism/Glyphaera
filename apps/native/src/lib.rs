@@ -24,6 +24,13 @@ pub fn still(id: Phase) -> Scene {
 
 pub fn replay(index: &[u8], release: &str) -> Result<Vec<Scene>> {
     let posters: Vec<Poster> = serde_json::from_slice(index)?;
+    anyhow::ensure!(
+        posters.len() == Phase::ALL.len()
+            && Phase::ALL
+                .iter()
+                .all(|id| posters.iter().any(|p| p.id == *id)),
+        "incomplete poster set"
+    );
     posters.iter().map(|p| p.restore(release)).collect()
 }
 
@@ -104,47 +111,71 @@ pub async fn export(root: &Path, frames: bool) -> Result<()> {
             capture(&mut renderer, &side, poster.size)?
                 .save(dir.join(format!("{}-side.png", poster.frame_key)))?;
         }
+        // Highest sampled qualities within the 150 kB landing budget per pose.
+        let quality = match id {
+            Phase::New => 83.,
+            Phase::Quarter => 75.,
+            Phase::Gibbous => 85.,
+            Phase::Full => 80.,
+        };
         let encoded =
-            webp::Encoder::from_rgba(&pixels, pixels.width(), pixels.height()).encode(88.);
+            webp::Encoder::from_rgba(&pixels, pixels.width(), pixels.height()).encode(quality);
         fs::write(root.join(format!("{}.webp", poster.frame_key)), &*encoded)?;
         posters.push(poster);
     }
     let index = serde_json::to_vec_pretty(&posters)?;
-    replay(&index, &release)?;
+    let scenes = replay(&index, &release)?;
     fs::write(root.join("posters.json"), index)?;
     if frames {
-        let mut scene = still(Phase::New);
-        let mut n = 0;
-        // Traverse every directed edge once in the same world. Then
-        // redirect twice during opening and repeat the last selection.
-        let tour = [
-            Phase::Quarter,
-            Phase::New,
-            Phase::Gibbous,
-            Phase::New,
-            Phase::Full,
-            Phase::Quarter,
-            Phase::Gibbous,
-            Phase::Quarter,
-            Phase::Full,
-            Phase::Gibbous,
-            Phase::Full,
-            Phase::New,
-        ];
-        let shots = tour.into_iter().map(|id| (id, 38)).chain([
-            (Phase::Gibbous, 28),
-            (Phase::Full, 28),
-            (Phase::New, 8),
-            (Phase::New, 30),
-        ]);
-        for (id, count) in shots {
-            scene.select(id);
-            for _ in 0..count {
-                capture(&mut renderer, scene.pose(), [896, 640])?
-                    .save(dir.join(format!("{n:03}.png")))?;
-                scene.advance(0.1);
-                n += 1;
-            }
+        tour(&mut renderer, &dir, scenes)?;
+    }
+    Ok(())
+}
+
+/// Use an existing release without regenerating any of its inputs.
+pub async fn replay_pack(root: &Path) -> Result<()> {
+    let pack = load(root)?;
+    let scenes = replay(&fs::read(root.join("posters.json"))?, &pack.release_id)?;
+    let mut renderer = Renderer::new(pack, None, POSTER_SIZE).await?;
+    let dir = root.join("frames");
+    fs::create_dir_all(&dir)?;
+    tour(&mut renderer, &dir, scenes)
+}
+
+fn tour(renderer: &mut Renderer, dir: &Path, scenes: Vec<Scene>) -> Result<()> {
+    let mut scene = scenes
+        .into_iter()
+        .find(|s| s.pose().target == Phase::New)
+        .unwrap();
+    let mut n = 0;
+    // Traverse every directed edge once in the same world. Then
+    // redirect twice during opening and repeat the last selection.
+    let tour = [
+        Phase::Quarter,
+        Phase::New,
+        Phase::Gibbous,
+        Phase::New,
+        Phase::Full,
+        Phase::Quarter,
+        Phase::Gibbous,
+        Phase::Quarter,
+        Phase::Full,
+        Phase::Gibbous,
+        Phase::Full,
+        Phase::New,
+    ];
+    let shots = tour.into_iter().map(|id| (id, 38)).chain([
+        (Phase::Gibbous, 28),
+        (Phase::Full, 28),
+        (Phase::New, 8),
+        (Phase::New, 30),
+    ]);
+    for (id, count) in shots {
+        scene.select(id);
+        for _ in 0..count {
+            capture(renderer, scene.pose(), [896, 640])?.save(dir.join(format!("{n:03}.png")))?;
+            scene.advance(0.1);
+            n += 1;
         }
     }
     Ok(())
