@@ -1,29 +1,68 @@
-use rig::{Beat, Phase::*, Rig};
+use bevy::math::Vec3;
+use rig::{Beat, Phase, Pose, Rig};
 
 #[test]
 fn redirect_at_same_time() {
-    for t in [0.31, 0.95, 1.63, 2.25, 2.91, 3.58] {
-        let mut rig = Rig::new(New);
-        rig.select(Quarter, 0.);
-        let before = rig.pose(t);
-        if t == 2.91 {
-            assert_eq!(before.beat, Beat::Open);
-            assert!(before.moon > 0. && before.moon < 0.5 && before.crests[1] > 0.);
+    for start in Phase::ALL {
+        for target in Phase::ALL.into_iter().filter(|&id| id != start) {
+            let mut rig = Rig::new(start);
+            rig.select(target, 0.);
+            let flat = rig.pose(1.63);
+            assert_eq!(flat.beat, Beat::Arrange);
+            assert_eq!(flat.crests, [0.; 4]);
+            for d in flat.rings.iter().chain(&flat.satellites) {
+                assert_eq!(d.center.z, 0.);
+                assert_eq!(d.rotation * Vec3::Z, Vec3::Z);
+            }
+            let open = rig.pose(2.91);
+            assert_eq!(open.beat, Beat::Open);
+            assert!(open.crests[target as usize] > 0.);
+            let (a, b) = (rig.pose(0.).moon, rig.pose(3.61).moon);
+            assert!(open.moon > a.min(b) && open.moon < a.max(b));
+            rig.select(target, 3.5);
+            assert_eq!(rig.pose(3.601), Rig::new(target).pose(3.601));
+
+            for next in Phase::ALL.into_iter().filter(|&id| id != target) {
+                for t in [0.31, 0.95, 1.63, 2.25, 2.91, 3.58] {
+                    let mut rig = Rig::new(start);
+                    rig.select(target, 0.);
+                    let before = rig.pose(t);
+                    rig.select(next, t);
+                    let after = rig.pose(t);
+                    assert_eq!(
+                        Pose {
+                            target: next,
+                            beat: after.beat,
+                            ..before
+                        },
+                        after
+                    );
+                    let end = match before.beat {
+                        Beat::Close => 3.601,
+                        Beat::Arrange => t + 2.651,
+                        _ if before.extrude == 0. => t + 2.651,
+                        _ => t + 3.601,
+                    };
+                    rig.select(next, t + 0.8);
+                    assert_eq!(rig.pose(end), Rig::new(next).pose(end));
+                }
+            }
         }
-        rig.select(New, t);
-        let after = rig.pose(t);
-        assert_eq!(
-            rig::Pose {
-                target: New,
-                beat: after.beat,
-                ..before
-            },
-            after
-        );
-        let deadline = t + 3.601;
-        let expected = rig.pose(deadline);
-        rig.select(New, t + 0.8);
-        assert_eq!(expected, rig.pose(deadline));
-        assert_eq!(expected, Rig::new(New).pose(deadline));
     }
+}
+
+#[test]
+fn shell_and_inverted_crown() {
+    let globe = Rig::new(Phase::Gibbous).pose(0.);
+    for disc in globe.satellites {
+        let normal = disc.rotation * Vec3::Z;
+        assert!(disc.center.distance(normal * globe.rings[0].radius) < 1e-6);
+    }
+    let full = Rig::new(Phase::Full).pose(0.);
+    let [base, _, crown, ..] = full.rings;
+    assert!(base.center.y < 0. && crown.center.y > 0.);
+    assert_eq!(full.connections().filter(|link| link.2 > 0.).count(), 7);
+    assert!((base.rotation * Vec3::Z).dot(crown.rotation * Vec3::Z) < -0.99999);
+    assert_eq!(full.accent * 255., Vec3::new(214., 182., 118.));
+    assert_eq!(globe.accent, globe.silver);
 }
