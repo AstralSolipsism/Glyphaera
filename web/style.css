@@ -64,8 +64,6 @@ canvas, .live img { visibility: hidden }
 output {
   z-index: 1;
   position: absolute;
-  right: 9.4cqw;
-  top: 6.2cqw;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -136,11 +134,14 @@ em { font-style: normal; color: var(--gold) }
   #phases span { display: none }
 }
 @container (min-width: 621px) {
+  /* Keep the backend indicator between the brand and navigation, clear of the moving seals. */
+  output { left: 0; top: -0.85cqw; transform: translate(-50%, -50%) }
   /* Reserve the bottom rail for the phase controls, including the longest chain. */
   figure img, canvas { height: calc(100% - max(4.5cqw, 52px)); object-fit: contain }
 }
 @container (min-width: 621px) and (max-width: 800px) {
   header { padding-block: 1.5cqw }
+  output { left: .7cqw; top: calc(12px - 3cqw); gap: 4px; letter-spacing: normal }
   section { margin-bottom: 1.6cqw }
   .kicker { letter-spacing: .14em }
   .zh, h2 { line-height: 1.2 }

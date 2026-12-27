@@ -197,24 +197,19 @@ impl Rig {
             }
         });
         let mut satellites = std::array::from_fn(|i| {
-            let (azimuth, radius) = MOUNTS[i];
+            let (azimuth, step_orbit, radius) = STEPS[i];
             let (wing, orbit, z, angle, wing_radius) = WINGS[i];
             let (longitude, polar, globe_radius) = GLOBE[i];
             let (sin, cos) = polar.to_radians().sin_cos();
-            let (bearing, distance, full_z) = OUTRIGGERS[i];
-            let a = mix(
-                azimuth + 0.28,
-                wing,
-                longitude.to_radians(),
-                bearing.to_radians(),
-            );
+            let (bearing, distance, full_z, full_radius) = OUTRIGGERS[i];
+            let a = mix(azimuth, wing, longitude.to_radians(), bearing.to_radians());
             let radial = Vec2::from_angle(a);
             // Unwrap the polar caps toward the equator as the shell closes.
             // Their XY projection alone would bury the watch in the moon.
             let flat = SHELL_RADIUS - 0.4 * globe_radius;
             let shell_orbit = flat + (SHELL_RADIUS * sin - flat) * extrude;
-            let xy = radial * mix(0.92 + 0.11 * azimuth.cos(), orbit, shell_orbit, distance);
-            let depth = mix(0.12, z, SHELL_RADIUS * cos, full_z);
+            let xy = radial * mix(step_orbit, orbit, shell_orbit, distance);
+            let depth = mix(0.43, z, SHELL_RADIUS * cos, full_z);
             let fold = mix(0., angle, polar, 18.);
             Disc {
                 center: xy.extend(depth * extrude),
@@ -222,7 +217,7 @@ impl Rig {
                     radial.perp().extend(0.),
                     fold.to_radians() * extrude,
                 ),
-                radius: mix(radius * 0.54, wing_radius, globe_radius, radius * 0.76),
+                radius: mix(radius, wing_radius, globe_radius, full_radius),
                 spin: a - time * (0.12 + i as f32 * 0.02),
                 opacity: mix(1., 1., 1., 0.95).clamp(0., 1.),
             }
@@ -246,6 +241,7 @@ impl Rig {
             target: self.target,
             beat: sample.beat,
             extrude,
+            layout,
             rings,
             satellites,
             tilt: mix(24., 19., 17., 22.).to_radians(),
@@ -276,17 +272,18 @@ const RINGS: [(f32, f32, f32, f32, f32); 6] = [
     (0.53, 0.23, 8., 0.115, 0.),
     (0.36, 0.38, 0., -0.12, 0.),
 ];
-// Rest azimuth and size. Quarter can move and resize a seal independently.
-const MOUNTS: [(f32, f32); 5] = [
-    (0.32, 0.246),
-    (1.62, 0.208),
-    (2.98, 0.262),
-    (4.12, 0.165),
-    (5.55, 0.228),
+// Azimuth (rad), orbit, radius. The eye cuts into the rear steps,
+// leaving the dark central axis open in front.
+const STEPS: [(f32, f32, f32); 5] = [
+    (0.54, 1.02, 0.185),
+    (1.81, 0.84, 0.276),
+    (3.02, 0.94, 0.229),
+    (4.76, 0.84, 0.085),
+    (5.75, 0.86, 0.344),
 ];
 // Azimuth (rad), orbit, axial offset, fold (degrees), radius.
 const WINGS: [(f32, f32, f32, f32, f32); 5] = [
-    (0.43, 1.22, 0.19, 25., 0.176),
+    (0.29, 1.26, 0.19, 25., 0.176),
     (2.20, 0.76, 0.24, 19., 0.406),
     (3.38, 1.08, 0.18, 24., 0.235),
     (4.06, 1.12, 0.16, 15., 0.111),
@@ -323,13 +320,14 @@ const FURNACE: [(f32, f32, f32); 6] = [
     (0.56, -0.63, 39.),
     (0.38, 0., 0.),
 ];
-// Bearing (degrees), distance, depth. Keep the lower seals clear of the glyphs.
-const OUTRIGGERS: [(f32, f32, f32); 5] = [
-    (12., 1.12, 0.09),
-    (90., 1.03, -0.114),
-    (168., 1.12, 0.156),
-    (217., 1.23, -0.078),
-    (323., 1.23, 0.096),
+// Bearing (degrees), distance, depth, radius. Hang the eye and
+// hourglass on opposite shoulders of the inverted crown and base.
+const OUTRIGGERS: [(f32, f32, f32, f32); 5] = [
+    (15., 1.16, 0.09, 0.202),
+    (133., 0.94, 0.102, 0.334),
+    (177., 1.13, 0.156, 0.181),
+    (216., 1.23, 0.13, 0.11),
+    (334., 1.11, 0.29, 0.308),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -360,6 +358,8 @@ pub struct Pose {
     pub moon: f32,
     pub crests: [f32; 4],
     pub lace: [f32; 4],
+    /// Continuous mount weights in phase order, independent of lace replacement.
+    pub layout: Vec4,
     pub silver: Vec3,
     pub accent: Vec3,
     pub mask: f32,
