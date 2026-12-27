@@ -1,5 +1,5 @@
 use bevy::math::Vec3;
-use rig::{Beat, Phase, Pose, Rig};
+use rig::{Beat, Disc, Link, Phase, Pose, Rig};
 
 #[test]
 fn redirect_at_same_time() {
@@ -61,9 +61,51 @@ fn foreground_disc_mask() {
     }
 }
 
+fn link(pose: &Pose, start: Disc, end: Disc) -> Link {
+    pose.links()
+        .into_iter()
+        .find(|l| l.start == start && l.end == end)
+        .unwrap()
+}
+
+#[test]
+fn quarter_groups_reconnect_in_plane() {
+    let mut rig = Rig::new(Phase::Quarter);
+    let quarter = rig.pose(0.);
+    let [tip, large, west, island, lower] = quarter.satellites;
+    assert!(large.radius > 3. * island.radius);
+    assert!(large.center.length() < quarter.rings[0].radius);
+    assert!(tip.center.length() > quarter.rings[0].radius + tip.radius);
+    assert!(
+        quarter
+            .links()
+            .iter()
+            .all(|l| l.start != island && l.end != island)
+    );
+    assert_eq!(link(&quarter, west, tip).weight, 1.);
+    assert_eq!(link(&quarter, tip, lower).weight, 1.);
+    assert_eq!(link(&quarter, tip, quarter.rings[5]).weight, 1.);
+    let arc = link(&quarter, lower, large);
+    assert!(arc.bend > 0. && arc.weight > 0.);
+
+    let branch = |p: &Pose| link(p, p.satellites[0], p.satellites[4]).weight;
+    rig.select(Phase::New, 0.);
+    let halfway = rig.pose(1.6);
+    assert_eq!(halfway.beat, Beat::Arrange);
+    assert_eq!(
+        link(&halfway, halfway.satellites[2], halfway.satellites[0]).weight,
+        1.
+    );
+    assert!((branch(&halfway) - 0.5).abs() < 1e-5);
+    assert_eq!(branch(&rig.pose(2.25)), 0.);
+    rig.select(Phase::Gibbous, 1.6);
+    assert_eq!(rig.pose(1.6).links(), halfway.links());
+}
+
 #[test]
 fn shell_and_inverted_crown() {
     let globe = Rig::new(Phase::Gibbous).pose(0.);
+    assert_eq!(link(&globe, globe.satellites[0], globe.rings[5]).weight, 1.);
     let equator = globe.rings[0];
     for (i, ring) in globe.rings[1..=3].iter().enumerate() {
         let normal = ring.rotation * Vec3::Z;
@@ -78,7 +120,11 @@ fn shell_and_inverted_crown() {
     let full = Rig::new(Phase::Full).pose(0.);
     let [base, _, crown, ..] = full.rings;
     assert!(base.center.y < 0. && crown.center.y > 0.);
-    assert_eq!(full.connections().filter(|link| link.2 > 0.).count(), 7);
+    assert_eq!(full.links().iter().filter(|l| l.weight > 0.).count(), 7);
+    assert_eq!(
+        link(&full, full.satellites[2], full.satellites[0]).weight,
+        0.95
+    );
     assert!((base.rotation * Vec3::Z).dot(crown.rotation * Vec3::Z) < -0.99999);
     assert_eq!(full.accent * 255., Vec3::new(214., 182., 118.));
     assert_eq!(globe.accent, globe.silver);

@@ -21,6 +21,7 @@ fn vertex(@builtin(vertex_index) index:u32, @location(0) clip: vec4f, @location(
 
 const DARK = vec3f(4.,6.,11.) / 255.;
 const TAU = 6.283185307;
+const WATCH = 9.;
 
 fn hash(p: vec3f) -> f32 {
     var h = fract(p*vec3f(0.1031,0.1030,0.0973));
@@ -82,7 +83,7 @@ fn fragment(in:Fragment) -> @location(0) vec4f {
     if q.x < 0.5 {
         return vec4f(silver,weight*stroke(p.y,q.y,1.));
     }
-    if q.x < 2.5 {
+    if q.x < 2.5 || q.x == WATCH {
         let a = (atan2(p.y,p.x)-q.y)/TAU;
         let rim = max(stroke(r-1.,1.7,unit),stroke(r-0.985,0.6,unit));
         if q.x < 1.5 {
@@ -118,9 +119,13 @@ fn fragment(in:Fragment) -> @location(0) vec4f {
             let backing = q.z*(1.-smoothstep(0.85,0.96,r));
             return vec4f(mix(DARK,silver,rim_only),weight*max(backing,rim_only));
         }
-        let marks = ticks(a,r,48.,0.9,tangent)*step(0.77,r)*step(r,0.92);
         let seats = stroke(abs(r-1.)-q.w,0.8,unit);
-        let line = clamp(gear(a,r,32.,0.052,unit,tangent)+seats+rim+marks+stroke(r-0.92,0.8,unit)+stroke(r-0.74,1.,unit)+stroke(r-0.45,0.7,unit),0.,1.);
+        var detail = stroke(r-0.86,0.9,unit);
+        if q.x == WATCH {
+            let marks = ticks(a,r,48.,0.9,tangent)*step(0.77,r)*step(r,0.92);
+            detail = gear(a,r,32.,0.052,unit,tangent)+marks+stroke(r-0.92,0.8,unit)+stroke(r-0.74,1.,unit);
+        }
+        let line = clamp(seats+rim+detail,0.,1.);
         let mask = q.z*fade*(1.-smoothstep(0.98,1.,r));
         let alpha = mix(mask,1.,line);
         return vec4f(mix(DARK,silver*fade,line/max(alpha,0.001)),in.ink.a*alpha);

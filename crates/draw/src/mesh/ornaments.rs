@@ -1,4 +1,4 @@
-use super::{GAUGE, LETTERS, Pen, RUNES, SEALS, VINES, polar, unit_square};
+use super::{GAUGE, LETTERS, Pen, RUNES, SEALS, VINES, WATCH, polar, unit_square};
 use atlas::Kind;
 use bevy::math::{Vec2, Vec3};
 use rig::{Disc, Pose};
@@ -28,7 +28,7 @@ impl Pen<'_> {
         let s = &self.sprites["cap"];
         let up = r - l;
         let right = up.cross(disc.rotation * Vec3::Z);
-        let points = unit_square().map(|p| (l + r) * 0.5 + (up * p.y + right * p.x) * 1.8);
+        let points = unit_square().map(|p| (l + r) * 0.5 + (up * p.y + right * p.x) * 2.8);
         self.quad(points, s.uv, weight, [5., s.px_range, 0., 0.]);
     }
 
@@ -64,19 +64,19 @@ impl Pen<'_> {
                 let center = origin + up * (g.baseline - 0.5) * em;
                 let points = unit_square()
                     .map(|p| d.point(center + (up * p.y + tangent * p.x) * (em * 0.5)));
-                self.quad(points, s.uv, alpha, [5., s.px_range, 0., 0.]);
+                self.quad(points, s.uv, d.opacity * alpha, [5., s.px_range, 0., 0.]);
                 cursor += advance(i) * em;
             }
         }
     }
 
-    pub(super) fn inscription(&mut self, d: Disc) {
+    pub(super) fn inscription<const N: usize>(&mut self, d: Disc, keys: [&str; N], repeats: usize) {
         let r = d.radius * 0.906;
         self.ribbon(
             d,
-            LETTERS,
-            12,
-            -d.spin * 12. / TAU,
+            keys,
+            repeats,
+            -d.spin * repeats as f32 / TAU,
             |s| {
                 let up = Vec2::from_angle(-s / r);
                 (up * r, -up.perp(), 1.)
@@ -175,55 +175,121 @@ impl Pen<'_> {
         }
     }
 
-    pub(super) fn satellite(&mut self, d: Disc, i: usize, pose: &Pose) {
+    fn tile(&mut self, d: Disc, key: &str) {
         let r = d.radius;
-        self.dial(d, [2., d.spin, pose.mask, GAUGE * 0.5 / r]);
-        let tile = &self.sprites[if i % 2 == 0 { "hatch" } else { "chart" }];
+        let tile = &self.sprites[key];
         self.quad(
             unit_square().map(|p| d.point(p * r)),
             tile.uv,
             d.opacity * 0.48,
             [7., r * 12., d.spin, tile.uv[2] - tile.uv[0]],
         );
-        self.star(
-            Disc {
-                opacity: d.opacity * if i == 2 { 0.28 } else { 0.62 },
-                ..d
-            },
-            [5, 6, 12, 7, 8][i],
-        );
-        if i == 2 {
-            self.stamp("wheel", d, Vec2::ZERO, -d.spin, Vec2::splat(1.42 * r), 0.46);
-            self.stamp(
-                "hand",
-                d,
-                polar(d.spin, 0.5 * r),
-                d.spin,
-                Vec2::new(0.28, 0.78) * r,
-                1.,
-            );
-            self.stamp(
-                "roman",
-                d,
-                Vec2::Y * (0.6 * r),
-                TAU * 0.25,
-                Vec2::new(0.47, 0.27) * r,
-                1.,
+    }
+
+    // The iris turns inside its parent. Leave the wide side of the
+    // crescent for divisions and seat a small seal on the inner rim.
+    fn iris(&mut self, d: Disc, mask: f32) -> Disc {
+        let r = d.radius;
+        let axis = polar(d.spin, r);
+        let inner = Disc {
+            center: d.point(-axis * 0.21),
+            radius: 0.62 * r,
+            ..d
+        };
+        self.inscription(d, LETTERS, 6);
+        for n in -8..=8 {
+            let a = d.spin + n as f32 * 0.14;
+            let start = if n % 4 == 0 { 0.39 } else { 0.68 };
+            self.line(
+                d.point(polar(a, start * r)),
+                d.point(polar(a, 0.84 * r)),
+                d.opacity,
+                0.75,
             );
         }
-        let seal_size = if i == 2 { 0.52 } else { 0.86 };
+        self.dial(inner, [2., d.spin, mask, 0.]);
+        self.tile(inner, "chart");
+        self.star(inner, 6);
+        let lock = Disc {
+            center: inner.point(axis * 0.60),
+            radius: 0.132 * r,
+            ..d
+        };
+        self.dial(lock, [2., d.spin, mask, 0.]);
         self.stamp(
-            SEALS[i],
-            d,
+            "trident",
+            lock,
             Vec2::ZERO,
             d.spin,
-            Vec2::splat(seal_size * r),
+            Vec2::splat(1.7 * lock.radius),
             1.,
         );
-        self.flare(d.center, r * 0.17, d.opacity);
+        inner
+    }
+
+    pub(super) fn satellite(&mut self, d: Disc, i: usize, pose: &Pose) {
+        let r = d.radius;
+        let face = if i == 2 { WATCH } else { 2. };
+        self.dial(d, [face, d.spin, pose.mask, GAUGE * 0.5 / r]);
+        let mut hub = d;
+        match i {
+            0 => self.star(d, 7),
+            1 => hub = self.iris(d, pose.mask),
+            2 => {
+                self.tile(d, "hatch");
+                self.star(
+                    Disc {
+                        opacity: d.opacity * 0.28,
+                        ..d
+                    },
+                    12,
+                );
+                self.stamp("wheel", d, Vec2::ZERO, -d.spin, Vec2::splat(1.42 * r), 0.46);
+                self.stamp(
+                    "hand",
+                    d,
+                    polar(d.spin, 0.5 * r),
+                    d.spin,
+                    Vec2::new(0.28, 0.78) * r,
+                    1.,
+                );
+                self.stamp(
+                    "roman",
+                    d,
+                    Vec2::Y * (0.6 * r),
+                    TAU * 0.25,
+                    Vec2::new(0.47, 0.27) * r,
+                    1.,
+                );
+            }
+            3 => self.star(d, 5),
+            _ => {
+                self.inscription(d, RUNES, 10);
+                for k in 0..3 {
+                    let a = d.spin + k as f32 * TAU / 3.;
+                    let petal = Disc {
+                        center: d.point(polar(a, 0.31 * r)),
+                        radius: 0.54 * r,
+                        ..d
+                    };
+                    self.dial(petal, [2., d.spin, 0., 0.]);
+                    self.flare(d.point(polar(a, 0.65 * r)), r * 0.12, d.opacity);
+                }
+            }
+        }
+        let seal_size = [0.86, 0.87, 0.52, 1.3, 0.56][i];
+        self.stamp(
+            SEALS[i],
+            hub,
+            Vec2::ZERO,
+            d.spin,
+            Vec2::splat(seal_size * hub.radius),
+            1.,
+        );
+        self.flare(hub.center, hub.radius * 0.17, d.opacity);
         let bearing = d.center.y.atan2(d.center.x);
         if i == 0 || i == 2 {
-            let a = bearing + 1.05;
+            let a = bearing + if i == 0 { 1.73 } else { 1.05 };
             self.stamp(
                 "cipher",
                 d,
@@ -237,21 +303,21 @@ impl Pen<'_> {
     }
 
     fn chain(&mut self, d: Disc, i: usize, bearing: f32, extrude: f32) {
-        // Start along the orbit tangent so the tail curls back inside the frame.
-        let tangent = bearing - TAU * 0.25;
-        let mut anchor = polar(tangent, d.radius);
-        let mut radius = d.radius * 0.32;
-        for j in 0..5 {
-            let a = tangent - j as f32 * 0.43 + d.spin.sin() * 0.16;
-            let center = anchor + polar(a, radius * 1.18);
-            let opacity = d.opacity * (extrude * 5. - j as f32).clamp(0., 1.);
+        let mut a = bearing + [1.06, 0.38, -1.23, -0.6, 3.68][i] + d.spin.sin() * 0.14;
+        let mut radius = (d.radius * 0.28).min(0.068);
+        let count = [3, 4, 2, 1, 5][i];
+        for j in 0..count {
+            // Each bead rests on the same parent rim, even during a fold.
+            let half = (radius / (d.radius + radius)).asin();
+            a -= half;
+            let center = polar(a, d.radius + radius);
+            let opacity = d.opacity * (extrude * count as f32 - j as f32).clamp(0., 1.);
             let bead = Disc {
                 center: d.point(center),
                 radius,
                 opacity,
                 ..d
             };
-            self.line(d.point(anchor), bead.center, opacity, 0.6);
             self.dial(bead, [2., d.spin, 0.8, 0.]);
             self.stamp(
                 SEALS[(i + 5 + j) % SEALS.len()],
@@ -261,8 +327,8 @@ impl Pen<'_> {
                 Vec2::splat(radius * 1.72),
                 1.,
             );
-            if j == 0 {
-                for angle in [a + 1.21, a + 1.92] {
+            if j == 0 && (i == 0 || i == 2) {
+                for angle in [a - 0.42, a + 0.42] {
                     let tip = d.point(center + polar(angle, radius * 1.64));
                     self.line(bead.point(polar(angle, radius)), tip, opacity, 1.);
                     self.dial(
@@ -276,7 +342,7 @@ impl Pen<'_> {
                     self.flare(tip, radius * 0.58, opacity);
                 }
             }
-            anchor = center + polar(a - 0.45, radius);
+            a -= half;
             radius *= 0.69;
         }
     }
