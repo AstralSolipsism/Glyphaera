@@ -3,7 +3,7 @@ export class Handoff {
     this.frames = frames
     this.choice = { seq: 0, id }
     this.visible = frames.get(id)
-    this.mode = 'loading'
+    this.mode = 'static'
   }
 
   choose(id) {
@@ -14,12 +14,14 @@ export class Handoff {
     }
   }
 
-  begin(attempt) {
+  begin(backend, attempt) {
+    this.backend = backend
     this.pending = { attempt }
     this.mode = 'loading'
   }
 
   prepare(attempt, view) {
+    if (this.pending?.attempt !== attempt || this.mode === 'live') return
     const { releaseId, frameKey } = this.visible
     this.mode = 'priming'
     this.pending = { attempt, releaseId, frameKey, view }
@@ -36,11 +38,12 @@ export class Handoff {
     return { type: 'TakeOver', attempt, frameKey, view, ...this.choice }
   }
 
-  fail({ type, attempt }) {
-    if (type !== 'Failed' || !this.pending || this.pending.attempt !== attempt) return false
+  fail({ type, attempt, phase }, reducedMotion = false) {
+    if (type !== 'Failed' || !this.pending || this.pending.attempt !== attempt) return
+    const retry = !reducedMotion && this.backend === 'WebGPU' && phase === 'startup'
     this.pending = undefined
-    this.mode = 'static'
-    return true
+    this.mode = retry ? 'loading' : 'static'
+    return retry ? 'WebGL2' : 'static'
   }
 
   decoded({ seq, id }) {
