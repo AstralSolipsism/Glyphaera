@@ -1,6 +1,6 @@
-use bevy::math::{Quat, Vec3};
-use draw::{Bridge, GAUGE};
-use rig::Disc;
+use bevy::math::{Quat, Vec2, Vec3};
+use draw::{Bridge, Camera, GAUGE, POSTER_SIZE};
+use rig::{Disc, Phase, Rig};
 
 #[test]
 fn rails_follow_discs() {
@@ -11,6 +11,33 @@ fn rails_follow_discs() {
         spin: 0.,
         opacity: 1.,
     };
+    // A half-turn about the bridge takes the two radial offsets through
+    // antipodes. Check the whole cross section before, at and after inversion.
+    let mut middle = Vec3::Y;
+    for degrees in 0..=181 {
+        let b = Disc {
+            center: Vec3::X,
+            rotation: Quat::from_rotation_x((degrees as f32).to_radians()),
+            ..a
+        };
+        let bridge = Bridge::new(a, b);
+        check_seats(a, b, &bridge);
+        let mut last = Vec3::Y;
+        for i in 0..=32 {
+            let [l, r] = bridge.rails(i as f32 / 32.);
+            let side = (r - l) / GAUGE;
+            assert!((side.length() - 1.).abs() < 1e-5);
+            assert!(
+                side.dot(last) > 0.98,
+                "abrupt twist at {degrees}°, step {i}"
+            );
+            last = side;
+            if i == 16 {
+                assert!(side.dot(middle) > 0.99);
+                middle = side;
+            }
+        }
+    }
     let mut previous = [Vec3::Y; 33];
     for frame in 0..=120 {
         let f = 1. - (frame as f32 / 60. - 1.).abs();
@@ -32,16 +59,64 @@ fn rails_follow_discs() {
                 assert!(line.distance(l) < 1e-6);
             }
         }
-        for (disc, t, dt) in [(a, 0., 0.0005), (b, 1., -0.0005)] {
-            for rail in 0..2 {
-                let p = bridge.rails(t)[rail];
-                let inv = disc.rotation.inverse();
-                let radial = inv * (p - disc.center);
-                let tangent = inv * ((bridge.rails(t + dt)[rail] - p) / dt);
-                assert!(radial.z.abs() < 1e-6);
-                assert!((radial.length() - disc.radius - (rail as f32 - 0.5) * GAUGE).abs() < 1e-6);
-                assert!(tangent.z.abs() < 0.002 && tangent.dot(radial).abs() < 0.001);
-                assert!(tangent.x > 0.5);
+        check_seats(a, b, &bridge);
+        assert!((bridge.rails(0.0005)[0] - bridge.rails(0.)[0]).x > 0.00025);
+    }
+
+    // The five moving joints, plus both uprights where the crown unfolds.
+    for from in Phase::ALL {
+        for to in Phase::ALL.into_iter().filter(|&id| id != from) {
+            let mut rig = Rig::new(from);
+            rig.select(to, 0.);
+            let mut prior = [Vec3::ZERO; 7];
+            for frame in 0..=108 {
+                let pose = rig.pose(frame as f64 / 30.);
+                for ((a, b, weight), side) in pose.connections().zip(&mut prior) {
+                    if weight == 0. {
+                        continue;
+                    }
+                    let bridge = Bridge::new(a, b);
+                    check_seats(a, b, &bridge);
+                    let [l, r] = bridge.rails(0.5);
+                    assert!(((r - l).length() - GAUGE).abs() < 1e-6);
+                    assert!((r - l).dot(*side) >= 0.);
+                    *side = r - l;
+                }
+            }
+        }
+    }
+}
+
+fn check_seats(a: Disc, b: Disc, bridge: &Bridge) {
+    for (disc, t, dt) in [(a, 0., 0.002), (b, 1., -0.002)] {
+        for rail in 0..2 {
+            let p = bridge.rails(t)[rail];
+            let inv = disc.rotation.inverse();
+            let radial = inv * (p - disc.center);
+            let near = bridge.rails(t + dt)[rail] - p;
+            let far = bridge.rails(t + 2. * dt)[rail] - p;
+            let tangent = inv * ((4. * near - far) / (2. * dt));
+            assert!(radial.z.abs() < 1e-6);
+            assert!((radial.length() - disc.radius - (rail as f32 - 0.5) * GAUGE).abs() < 1e-6);
+            assert!(tangent.z.abs() < 0.002 && tangent.dot(radial).abs() < 0.001);
+            assert!(tangent.cross(radial).z > 0.);
+        }
+    }
+}
+
+#[test]
+fn furnace_stays_in_frame() {
+    let mut rig = Rig::new(Phase::New);
+    rig.select(Phase::Full, 0.);
+    for frame in 0..=108 {
+        let pose = rig.pose(frame as f64 / 30.);
+        let camera = Camera::new(&pose, POSTER_SIZE);
+        for dial in [pose.rings[0], pose.rings[2]] {
+            for i in 0..64 {
+                let point = dial
+                    .point(Vec2::from_angle(std::f32::consts::TAU * i as f32 / 64.) * dial.radius);
+                let p = camera.clip(point);
+                assert!(p.y.abs() < p.w, "cropped at frame {frame}");
             }
         }
     }

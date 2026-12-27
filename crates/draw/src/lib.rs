@@ -94,6 +94,8 @@ impl Scene {
         let key = match pose.target {
             Phase::New => "new",
             Phase::Quarter => "quarter",
+            Phase::Gibbous => "gibbous",
+            Phase::Full => "full",
         };
         Poster {
             release_id: release.into(),
@@ -101,7 +103,11 @@ impl Scene {
             id: pose.target,
             seconds: self.frame().seconds,
             moon: pose.moon,
-            crests: pose.crests,
+            // Keep the two original v1 entries readable by two-crest hosts.
+            crests: match pose.target {
+                Phase::New | Phase::Quarter => pose.crests[..2].to_vec(),
+                _ => pose.crests.to_vec(),
+            },
             noise: pose.noise,
             spin: pose.rings.map(|r| r.spin),
             view: [pose.tilt, pose.yaw],
@@ -118,7 +124,7 @@ pub struct Poster {
     pub id: Phase,
     pub seconds: f64,
     pub moon: f32,
-    pub crests: [f32; 2],
+    pub crests: Vec<f32>,
     pub noise: f32,
     pub spin: [f32; 6],
     pub view: [f32; 2],

@@ -16,6 +16,8 @@ pub fn still(id: Phase) -> Scene {
         match id {
             Phase::New => 2.75,
             Phase::Quarter => 5.25,
+            Phase::Gibbous => 7.75,
+            Phase::Full => 10.25,
         },
     )
 }
@@ -90,7 +92,7 @@ pub async fn export(root: &Path, frames: bool) -> Result<()> {
     let release = pack.release_id.clone();
     let mut renderer = Renderer::new(pack, None, POSTER_SIZE).await?;
     let mut posters = Vec::new();
-    for id in [Phase::New, Phase::Quarter] {
+    for id in Phase::ALL {
         let scene = still(id);
         let poster = scene.poster(&release);
         let pixels = capture(&mut renderer, &scene, poster.size)?;
@@ -106,14 +108,37 @@ pub async fn export(root: &Path, frames: bool) -> Result<()> {
         let dir = root.join("frames");
         fs::create_dir_all(&dir)?;
         let mut scene = still(Phase::New);
-        for n in 0..=140 {
-            match n {
-                0 | 76 => scene.select(Phase::Quarter),
-                38 | 104 => scene.select(Phase::New),
-                _ => (),
+        let mut n = 0;
+        // Traverse every directed edge once in the same world. Then
+        // redirect twice during opening and repeat the last selection.
+        let tour = [
+            Phase::Quarter,
+            Phase::New,
+            Phase::Gibbous,
+            Phase::New,
+            Phase::Full,
+            Phase::Quarter,
+            Phase::Gibbous,
+            Phase::Quarter,
+            Phase::Full,
+            Phase::Gibbous,
+            Phase::Full,
+            Phase::New,
+        ];
+        let shots = tour.into_iter().map(|id| (id, 38)).chain([
+            (Phase::Quarter, 28),
+            (Phase::Gibbous, 28),
+            (Phase::New, 8),
+            (Phase::New, 30),
+        ]);
+        for (id, count) in shots {
+            scene.select(id);
+            for _ in 0..count {
+                capture(&mut renderer, &scene, [896, 640])?
+                    .save(dir.join(format!("{n:03}.png")))?;
+                scene.advance(0.1);
+                n += 1;
             }
-            capture(&mut renderer, &scene, [896, 640])?.save(dir.join(format!("{n:03}.png")))?;
-            scene.advance(0.1);
         }
     }
     Ok(())

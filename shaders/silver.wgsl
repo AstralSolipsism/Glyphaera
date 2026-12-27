@@ -55,7 +55,7 @@ fn fragment(in:Fragment) -> @location(0) vec4f {
     let uv_size = max(fwidth(p),vec2f(0.000001));
     let silver = in.ink.rgb;
     let q = in.params;
-    let fade = 0.31 + 0.69*smoothstep(-0.21,0.035,in.depth);
+    let fade = 0.35 + 0.65*smoothstep(-0.21,0.035,in.depth);
     let weight = in.ink.a*fade;
 
     if q.x < 0.5 {
@@ -81,7 +81,7 @@ fn fragment(in:Fragment) -> @location(0) vec4f {
         let marks = ticks(a,r,48.,0.9,unit)*step(0.77,r)*step(r,0.92);
         let seats = stroke(abs(r-1.)-q.w,0.8,unit);
         let line = clamp(seats+rim+marks+stroke(r-0.92,0.8,unit)+stroke(r-0.74,1.,unit)+stroke(r-0.45,0.7,unit),0.,1.);
-        let mask = q.z*(1.-smoothstep(0.98,1.,r));
+        let mask = q.z*fade*(1.-smoothstep(0.98,1.,r));
         let alpha = mix(mask,1.,line);
         return vec4f(mix(DARK,silver*fade,line/max(alpha,0.001)),in.ink.a*alpha);
     }

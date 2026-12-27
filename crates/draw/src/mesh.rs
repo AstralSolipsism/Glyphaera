@@ -7,7 +7,8 @@ use std::{collections::BTreeMap, f32::consts::TAU};
 
 type Sprites = BTreeMap<String, Sprite>;
 const LETTERS: [&str; 9] = ["L", "U", "N", "A", "A", "S", "T", "R", "A"];
-const CRESTS: [&str; 2] = ["hound", "owl"];
+const CRESTS: [&str; 4] = ["hound", "owl", "nest", "sphere"];
+const FLARE: f32 = 6.;
 
 pub fn validate(sprites: &Sprites) -> Result<()> {
     for key in LETTERS {
@@ -59,6 +60,7 @@ impl Batch {
         let mut pen = Pen {
             camera: Camera::new(pose, size),
             silver: pose.silver,
+            accent: pose.accent,
             size: Vec2::new(size[0] as f32, size[1] as f32),
             vertices: &mut self.vertices,
         };
@@ -73,23 +75,8 @@ impl Batch {
             }
         }
 
-        for (i, &a) in pose.satellites.iter().enumerate() {
-            let b = pose.satellites[(i + 1) % pose.satellites.len()];
-            let weight = a.opacity.min(b.opacity);
-            if weight > 0. {
-                let bridge = Bridge::new(a, b);
-                let mut pair = bridge.rails(0.);
-                for n in 1..=40 {
-                    let next = bridge.rails(n as f32 / 40.);
-                    for j in 0..2 {
-                        pen.line(pair[j], next[j], weight, 1.25);
-                    }
-                    if n % 2 == 0 {
-                        pen.line(next[0], next[1], weight * 0.65, 0.65);
-                    }
-                    pair = next;
-                }
-            }
+        for (a, b, weight) in pose.connections() {
+            pen.bridge(a, b, weight);
         }
         for (i, &d) in pose.satellites.iter().enumerate() {
             if d.opacity > 0. {
@@ -121,6 +108,7 @@ impl Batch {
 struct Pen<'a> {
     camera: Camera,
     silver: Vec3,
+    accent: Vec3,
     size: Vec2,
     vertices: &'a mut Vec<Vertex>,
 }
@@ -141,11 +129,16 @@ fn polar(a: f32, r: f32) -> Vec2 {
 impl Pen<'_> {
     fn emit(&mut self, points: [Vec4; 4], [u, v, s, t]: [f32; 4], alpha: f32, params: [f32; 4]) {
         let uv = [[u, v], [s, v], [s, t], [u, t]];
+        let ink = if params[0] == FLARE {
+            self.accent
+        } else {
+            self.silver
+        };
         for i in [0, 1, 2, 0, 2, 3] {
             self.vertices.push(Vertex {
                 clip: points[i].to_array(),
                 uv: uv[i],
-                ink: self.silver.extend(alpha).to_array(),
+                ink: ink.extend(alpha).to_array(),
                 params,
             });
         }
@@ -170,7 +163,7 @@ impl Pen<'_> {
             unit_square().map(|xy| p + xy.extend(0.) * r),
             [-1., 1., 1., -1.],
             alpha,
-            [6., 0., 0., 0.],
+            [FLARE, 0., 0., 0.],
         );
     }
 
@@ -191,6 +184,25 @@ impl Pen<'_> {
             alpha,
             [0., width, 0., 0.],
         );
+    }
+
+    fn bridge(&mut self, a: Disc, b: Disc, weight: f32) {
+        if weight <= 0. {
+            return;
+        }
+        let bridge = Bridge::new(a, b);
+        let mut pair = bridge.rails(0.);
+        self.line(pair[0], pair[1], weight * 0.65, 0.65);
+        for n in 1..=40 {
+            let next = bridge.rails(n as f32 / 40.);
+            for j in 0..2 {
+                self.line(pair[j], next[j], weight, 1.25);
+            }
+            if n % 2 == 0 {
+                self.line(next[0], next[1], weight * 0.65, 0.65);
+            }
+            pair = next;
+        }
     }
 
     fn spokes(&mut self, d: Disc) {

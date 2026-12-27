@@ -8,8 +8,9 @@ pub struct Bridge {
     b: Vec3,
     first: Vec3,
     last: Vec3,
-    left: Vec3,
-    right: Vec3,
+    radial: Vec3,
+    start_fold: Vec3,
+    end_fold: Vec3,
 }
 
 impl Bridge {
@@ -21,18 +22,18 @@ impl Bridge {
         let k = ((a.radius - b.radius) / offset.length().max(f32::EPSILON)).clamp(-1., 1.);
         let radial = dir * k + dir.perp() * (1. - k * k).sqrt();
         let along = -radial.perp().extend(0.);
-        let left = a.rotation * radial.extend(0.);
-        let right = b.rotation * radial.extend(0.);
-        let start = a.center + left * a.radius;
-        let end = b.center + right * b.radius;
+        let radial = radial.extend(0.);
+        let start = a.center + a.rotation * radial * a.radius;
+        let end = b.center + b.rotation * radial * b.radius;
         let span = start.distance(end);
         Self {
             a: start,
             b: end,
             first: a.rotation * along * span,
             last: b.rotation * along * span,
-            left,
-            right,
+            radial,
+            start_fold: a.rotation.to_scaled_axis(),
+            end_fold: b.rotation.to_scaled_axis(),
         }
     }
 
@@ -42,7 +43,11 @@ impl Bridge {
         let u = 1. - t;
         let blend = t * t * (3. - 2. * t);
         let center = self.a.lerp(self.b, blend) + (self.first * u - self.last * t) * (t * u);
-        let offset = self.left.lerp(self.right, blend).normalize() * (GAUGE * 0.5);
+        // Interpolate authored folds from the shared flat frame. Opposite
+        // radii cancel in a vector lerp, and shortest-arc selection swaps
+        // branches at 180°. Rotation keeps the rail spacing constant.
+        let turn = Quat::from_scaled_axis(self.start_fold.lerp(self.end_fold, blend));
+        let offset = turn * self.radial * (GAUGE * 0.5);
         [center - offset, center + offset]
     }
 }

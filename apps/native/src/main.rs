@@ -22,7 +22,7 @@ impl ApplicationHandler for Viewer {
             return;
         }
         let attrs = Window::default_attributes()
-            .with_title("Glyphaera   ·   1 / 2")
+            .with_title("Glyphaera   ·   1 / 2 / 3 / 4")
             .with_inner_size(winit::dpi::LogicalSize::new(1120, 800));
         let window = Arc::new(event_loop.create_window(attrs).expect("window"));
         let pack = native::load(&self.root).expect("atlas");
@@ -44,11 +44,17 @@ impl ApplicationHandler for Viewer {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 match event.physical_key {
-                    PhysicalKey::Code(KeyCode::Digit1 | KeyCode::ArrowLeft) => {
-                        self.scene.select(Phase::New)
-                    }
-                    PhysicalKey::Code(KeyCode::Digit2 | KeyCode::ArrowRight) => {
-                        self.scene.select(Phase::Quarter)
+                    PhysicalKey::Code(KeyCode::Digit1) => self.scene.select(Phase::New),
+                    PhysicalKey::Code(KeyCode::Digit2) => self.scene.select(Phase::Quarter),
+                    PhysicalKey::Code(KeyCode::Digit3) => self.scene.select(Phase::Gibbous),
+                    PhysicalKey::Code(KeyCode::Digit4) => self.scene.select(Phase::Full),
+                    PhysicalKey::Code(key @ (KeyCode::ArrowLeft | KeyCode::ArrowRight))
+                        if !event.repeat =>
+                    {
+                        let n = Phase::ALL.len();
+                        let step = if key == KeyCode::ArrowRight { 1 } else { n - 1 };
+                        let current = self.scene.pose().target as usize;
+                        self.scene.select(Phase::ALL[(current + step) % n]);
                     }
                     PhysicalKey::Code(KeyCode::Escape) => event_loop.exit(),
                     _ => (),

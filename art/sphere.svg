@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 100 100" fill-rule="evenodd">
+  <defs>
+    <path id="quadrant" d="M50 2 52.5 7 50 12 47.5 7Z M49 5 51 5 51 8 49 8Z
+      M60.8 4.9 62.8 5.4 60.6 9.4Z M72.3 9.8 74.2 10.9 69.9 15.9Z
+      M81.5 16 84 18.5 79 21Z M89.1 25.8 90.2 27.7 84.1 30.1Z
+      M94.6 37.2 95.1 39.2 90.6 39.4Z"/>
+    <path id="armilla" d="M12 50 A38 20 0 1 0 88 50 A38 20 0 1 0 12 50Z
+      M14 50 A36 18 0 1 0 86 50 A36 18 0 1 0 14 50Z"/>
+  </defs>
+  <use xlink:href="#quadrant"/>
+  <use xlink:href="#quadrant" transform="rotate(90 50 50)"/>
+  <use xlink:href="#quadrant" transform="rotate(180 50 50)"/>
+  <use xlink:href="#quadrant" transform="rotate(270 50 50)"/>
+  <path d="M8 50 A42 42 0 1 0 92 50 A42 42 0 1 0 8 50Z
+    M10 50 A40 40 0 1 0 90 50 A40 40 0 1 0 10 50Z"/>
+  <use xlink:href="#armilla"/>
+  <use xlink:href="#armilla" transform="rotate(60 50 50)"/>
+  <use xlink:href="#armilla" transform="rotate(120 50 50)"/>
+  <path d="M50 33 53 43 60 40 57 47 67 50 57 53 60 60 53 57
+    50 67 47 57 40 60 43 53 33 50 43 47 40 40 47 43Z
+    M50 42 52 48 58 50 52 52 50 58 48 52 42 50 48 48Z
+    M50 47 53 50 50 53 47 50Z
+    M50 15 52 21 50 27 48 21Z M50 85 52 79 50 73 48 79Z"/>
+</svg>
