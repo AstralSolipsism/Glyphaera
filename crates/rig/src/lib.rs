@@ -160,7 +160,7 @@ impl Rig {
         let mix = |a, b, c, d| layout.dot(Vec4::new(a, b, c, d));
         let light = sample.light.position;
         let time = now as f32;
-        let rings = std::array::from_fn(|i| {
+        let mut rings = std::array::from_fn(|i| {
             let (radius, depth, fold, speed, offset) = RINGS[i];
             let (shell_radius, axis, shell_fold, shell_z) = SHELL[i];
             let (full_radius, level, full_fold) = FURNACE[i];
@@ -185,7 +185,7 @@ impl Rig {
                 opacity: 1.,
             }
         });
-        let satellites = std::array::from_fn(|i| {
+        let mut satellites = std::array::from_fn(|i| {
             let (azimuth, radius) = MOUNTS[i];
             let (wing, orbit, z, angle, wing_radius) = WINGS[i];
             let (longitude, polar) = GLOBE[i];
@@ -218,6 +218,16 @@ impl Rig {
                 opacity: mix(1., 1., 1., 0.95).clamp(0., 1.),
             }
         });
+        // Tip the globe as a unit around the upright moon. The inscribed
+        // meridian grazes its lower half, the other two frame the crest.
+        let shell = crests.z;
+        let orbit = Quat::from_rotation_z(8_f32.to_radians() * shell)
+            * Quat::from_rotation_x(-9_f32.to_radians() * shell)
+            * Quat::from_rotation_y(-55_f32.to_radians() * shell);
+        for disc in rings[..5].iter_mut().chain(&mut satellites) {
+            disc.center = orbit * disc.center;
+            disc.rotation = orbit * disc.rotation;
+        }
         let silver = (Vec3::new(174., 184., 204.) * light.x
             + Vec3::new(196., 212., 236.) * light.y
             + Vec3::new(210., 222., 240.) * light.z
@@ -229,7 +239,7 @@ impl Rig {
             extrude,
             rings,
             satellites,
-            tilt: mix(24., 19., 20., 22.).to_radians(),
+            tilt: mix(24., 19., 17., 22.).to_radians(),
             yaw: 0.14 * (time * 0.31).sin(),
             arc: mix(0.82, 0.59, 0.72, 0.93) * TAU,
             moon: light.dot(Vec4::new(0., 0.5, 0.75, 1.)).clamp(0., 1.),
@@ -278,17 +288,17 @@ const SHELL: [(f32, f32, f32, f32); 6] = [
     (SHELL_RADIUS, 0., 90., 0.),
     (SHELL_RADIUS, 60., 90., 0.),
     (SHELL_RADIUS, 120., 90., 0.),
-    (0.768, 0., 0., 0.576),
+    (0.768, 0., 0., -0.576),
     (0.37, 0., 0., 0.),
 ];
 // Longitude and polar angle (degrees). Each satellite normal points
 // along its radius on the same sphere as the great circles.
 const GLOBE: [(f32, f32); 5] = [
-    (30., 50.),
-    (110., 75.),
-    (190., 105.),
-    (250., 60.),
-    (320., 95.),
+    (34., 91.),
+    (88., 49.),
+    (184., 69.),
+    (320., 32.),
+    (330., 78.),
 ];
 // Radius, height, fold (degrees). The top assembly faces the lower
 // one across the moon, a half turn from the base in its local frame.
@@ -369,7 +379,8 @@ impl Pose {
         };
         [
             link(west, tip, 0., 1.),
-            link(glass, iris, 0.88, 1.),
+            // Bow around the moon even when the globe flattens.
+            link(glass, iris, 0.88 + 0.60 * gibbous, 1.),
             link(tip, glass, 0., quarter + full),
             link(bezel, west, 0., new + full),
             link(tip, bezel, 0., quarter + gibbous + full),

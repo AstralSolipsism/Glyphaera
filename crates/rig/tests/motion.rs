@@ -108,8 +108,8 @@ fn shell_and_inverted_crown() {
     assert_eq!(link(&globe, globe.satellites[0], globe.rings[5]).weight, 1.);
     let equator = globe.rings[0];
     for (i, ring) in globe.rings[1..=3].iter().enumerate() {
-        let normal = ring.rotation * Vec3::Z;
-        assert!(normal.dot(equator.rotation * Vec3::Z).abs() < 1e-6);
+        let normal = equator.rotation.inverse() * (ring.rotation * Vec3::Z);
+        assert!(normal.z.abs() < 1e-6);
         let (sin, cos) = (i as f32 * std::f32::consts::FRAC_PI_3).sin_cos();
         assert!(normal.distance(Vec3::new(sin, -cos, 0.)) < 1e-6);
     }

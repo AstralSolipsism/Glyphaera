@@ -98,10 +98,107 @@ pub struct Vertex {
     uv: [f32; 2],
     ink: [f32; 4],
     params: [f32; 4],
+    local: [f32; 2],
+}
+
+#[derive(Clone, Copy)]
+struct Corner {
+    anchor: Vec4,
+    clip: Vec4,
+    uv: Vec2,
+    local: Vec2,
+}
+
+impl Corner {
+    fn lerp(self, other: Self, t: f32) -> Self {
+        Self {
+            anchor: self.anchor.lerp(other.anchor, t),
+            clip: self.clip.lerp(other.clip, t),
+            uv: self.uv.lerp(other.uv, t),
+            local: self.local.lerp(other.local, t),
+        }
+    }
+}
+
+// Reuse the two clipping buffers at each level for all faces and frames.
+#[derive(Default)]
+struct Splitter {
+    plane: Vec4,
+    back: Vec<Corner>,
+    front: Vec<Corner>,
+}
+
+impl Splitter {
+    fn split(&mut self, face: &[Corner]) {
+        self.back.clear();
+        self.front.clear();
+        let mut a = face[face.len() - 1];
+        let mut da = self.plane.dot(a.anchor);
+        for &b in face {
+            let db = self.plane.dot(b.anchor);
+            if da * db < 0. {
+                let cut = a.lerp(b, da / (da - db));
+                self.back.push(cut);
+                self.front.push(cut);
+            }
+            if db <= 0. {
+                self.back.push(b);
+            }
+            if db >= 0. {
+                self.front.push(b);
+            }
+            (a, da) = (b, db);
+        }
+    }
+}
+
+// Along any view ray the number of planes behind a point can only increase
+// toward the eye. Reserve the intervening slots for the planes themselves:
+// their engravings, masks and coplanar details retain the authored order.
+fn partition(
+    face: &[Corner],
+    mut planes: &mut [Splitter],
+    layers: &mut [Vec<Vertex>],
+    ink: [f32; 4],
+    params: [f32; 4],
+) {
+    let mut rank = 0;
+    while let Some((splitter, rest)) = planes.split_first_mut() {
+        let mut near = false;
+        let mut far = false;
+        for v in face {
+            let d = splitter.plane.dot(v.anchor);
+            near |= d > 1e-5;
+            far |= d < -1e-5;
+        }
+        match (near, far) {
+            (true, true) => {
+                splitter.split(face);
+                partition(&splitter.back, rest, &mut layers[rank..], ink, params);
+                partition(&splitter.front, rest, &mut layers[rank + 2..], ink, params);
+                return;
+            }
+            (true, false) => rank += 2,
+            (false, false) => rank += 1,
+            (false, true) => {}
+        }
+        planes = rest;
+    }
+    for edge in face[1..].windows(2) {
+        layers[rank].extend([face[0], edge[0], edge[1]].map(|v| Vertex {
+            clip: v.clip.into(),
+            uv: v.uv.into(),
+            local: v.local.into(),
+            ink,
+            params,
+        }));
+    }
 }
 
 pub struct Batch {
     vertices: Vec<Vertex>,
+    planes: Vec<Splitter>,
+    layers: Vec<Vec<Vertex>>,
     sprites: Sprites,
 }
 
@@ -109,30 +206,43 @@ impl Batch {
     pub fn new(sprites: Sprites) -> Self {
         Self {
             vertices: Vec::new(),
+            planes: Vec::new(),
+            layers: Vec::new(),
             sprites,
         }
     }
 
-    pub fn build(&mut self, pose: &Pose, size: [u32; 2]) -> &[Vertex] {
-        self.vertices.clear();
-        let mut pen = Pen {
-            camera: Camera::new(pose, size),
+    fn pen(&mut self, pose: &Pose, size: [u32; 2]) -> Pen<'_> {
+        let camera = Camera::new(pose, size);
+        self.planes
+            .resize_with(pose.rings.len() + pose.satellites.len(), Splitter::default);
+        for (splitter, plane) in self.planes.iter_mut().zip(camera.planes(pose)) {
+            splitter.plane = plane;
+        }
+        self.layers.resize_with(self.planes.len() * 2 + 1, Vec::new);
+        Pen {
+            camera,
             silver: pose.silver,
             accent: pose.accent,
             size: Vec2::new(size[0] as f32, size[1] as f32),
-            vertices: &mut self.vertices,
+            planes: &mut self.planes,
+            layers: &mut self.layers,
             sprites: &self.sprites,
-        };
+        }
+    }
+
+    pub fn build(&mut self, pose: &Pose, size: [u32; 2]) -> &[Vertex] {
+        let mut pen = self.pen(pose, size);
         pen.vine(pose, 0);
         for (i, d) in pose.rings.iter().copied().enumerate() {
-            pen.dial(d, [1., d.spin, pose.arc, i as f32]);
+            pen.ring_face(d, i, pose);
             match i {
                 0 => pen.spokes(d),
                 1 => pen.inscription(d, LETTERS, 12),
                 2 => {
                     for (key, weight) in LACE.into_iter().zip(pose.lace) {
                         if weight > 0. {
-                            pen.lace(d, &self.sprites[key], weight);
+                            pen.lace(d, &pen.sprites[key], weight);
                         }
                     }
                     pen.vine(pose, 1);
@@ -159,10 +269,14 @@ impl Batch {
         );
         for (key, weight) in CRESTS.into_iter().zip(pose.crests) {
             if weight > 0. {
-                let s = &self.sprites[key];
+                let s = &pen.sprites[key];
                 let p = unit_square().map(|xy| core.point(xy * 0.246));
                 pen.quad(p, s.uv, pose.moon, [4., s.px_range, weight, pose.noise]);
             }
+        }
+        self.vertices.clear();
+        for layer in &mut self.layers {
+            self.vertices.append(layer);
         }
         &self.vertices
     }
@@ -174,7 +288,8 @@ struct Pen<'a> {
     silver: Vec3,
     accent: Vec3,
     size: Vec2,
-    vertices: &'a mut Vec<Vertex>,
+    planes: &'a mut [Splitter],
+    layers: &'a mut [Vec<Vertex>],
 }
 
 fn unit_square() -> [Vec2; 4] {
@@ -190,46 +305,128 @@ fn polar(a: f32, r: f32) -> Vec2 {
     Vec2::from_angle(a) * r
 }
 
+#[cfg(test)]
+fn layers_at(pose: &Pose, plane: usize, paint: impl FnOnce(&mut Pen)) -> [Vec<Vertex>; 3] {
+    let mut batch = Batch::new(Sprites::new());
+    let mut pen = batch.pen(pose, crate::POSTER_SIZE);
+    // Isolate the chosen disc's back, coplanar and front layers.
+    pen.planes = &mut pen.planes[plane..=plane];
+    paint(&mut pen);
+    std::array::from_fn(|i| std::mem::take(&mut batch.layers[i]))
+}
+
+#[test]
+fn meridian_splits_around_the_lunar_plane() {
+    let mut pose = rig::Rig::new(rig::Phase::Gibbous).pose(7.75);
+    let ring = pose.rings[1];
+    for yaw in [pose.yaw, 38_f32.to_radians(), 142_f32.to_radians()] {
+        pose.yaw = yaw;
+        let camera = Camera::new(&pose, crate::POSTER_SIZE);
+        let [back, moon, front] = layers_at(&pose, 5, |pen| {
+            pen.ring_face(ring, 1, &pose);
+            pen.dial(pose.rings[5], [3., pose.moon, 0., 0.]);
+        });
+        assert_eq!(moon.len(), 6);
+        assert!(moon.iter().all(|v| v.params[0] == 3.));
+        for (side, vertices) in [(-1., back), (1., front)] {
+            assert!(vertices.len() >= 6);
+            for v in vertices {
+                assert_eq!(v.params[2], pose.mask);
+                // The moon is at world Z=0. New cut vertices must still
+                // sample the same local point on the original textured disc.
+                let p = ring.point(Vec2::from(v.uv) * ring.radius);
+                assert!(side * yaw.cos().signum() * p.z >= -1e-5);
+                assert!(camera.clip(p).abs_diff_eq(v.clip.into(), 1e-5));
+                assert!((Vec2::from(v.local) * 1.06).abs_diff_eq(v.uv.into(), 1e-5));
+            }
+        }
+    }
+}
+
+#[test]
+fn satellite_changes_sides_when_viewed_from_behind() {
+    let mut pose = rig::Rig::new(rig::Phase::Quarter).pose(5.25);
+    let glass = pose.satellites[4];
+    for (yaw, expected) in [(0., [0, 0, 6]), (TAU * 0.5, [6, 0, 0])] {
+        pose.yaw = yaw;
+        let layers = layers_at(&pose, 5, |pen| {
+            pen.dial(glass, [2., glass.spin, pose.mask, 0.])
+        });
+        assert_eq!(layers.each_ref().map(Vec::len), expected);
+    }
+}
+
+#[test]
+fn flare_stays_on_its_tilted_satellite() {
+    let pose = rig::Rig::new(rig::Phase::Gibbous).pose(7.75);
+    for (i, d) in pose.satellites.iter().enumerate() {
+        let layers = layers_at(&pose, pose.rings.len() + i, |pen| {
+            pen.flare(d.center, d.radius * 0.17, d.opacity);
+        });
+        assert_eq!(layers.each_ref().map(Vec::len), [0, 6, 0]);
+    }
+}
+
+#[test]
+fn diagonal_cut_keeps_both_corners_on_each_half() {
+    let mut pose = rig::Rig::new(rig::Phase::Gibbous).pose(7.75);
+    pose.tilt = 0.;
+    pose.yaw = 0.;
+    let layers = layers_at(&pose, 5, |pen| {
+        let points = unit_square().map(|p| p.extend((p.x + p.y) * 0.25));
+        pen.quad(points, [-1., 1., 1., -1.], 1., [0.; 4]);
+    });
+    assert_eq!(layers.each_ref().map(Vec::len), [3, 0, 3]);
+}
+
 #[test]
 fn wide_stroke_reaches_zero_coverage_inside_quad() {
     let pose = rig::Rig::new(rig::Phase::Quarter).pose(0.);
-    let mut vertices = Vec::new();
-    let mut pen = Pen {
-        camera: Camera::new(&pose, crate::POSTER_SIZE),
-        silver: pose.silver,
-        accent: pose.accent,
-        size: Vec2::new(crate::POSTER_SIZE[0] as f32, crate::POSTER_SIZE[1] as f32),
-        vertices: &mut vertices,
-        sprites: &Sprites::new(),
-    };
-    pen.line(Vec3::ZERO, Vec3::X, 1., 2.4);
+    let center = pose.rings[5].center;
+    let [back, vertices, front] = layers_at(&pose, 5, |pen| {
+        pen.line(center, center + Vec3::X, 1., 2.4);
+    });
+    assert!(back.is_empty() && front.is_empty());
     let top = vertices[0];
     let bottom = vertices[5];
-    let pixels = (top.clip[1] - bottom.clip[1]) * crate::POSTER_SIZE[1] as f32 * 0.5;
+    let pixels = (top.clip[1] - bottom.clip[1]) / top.clip[3] * crate::POSTER_SIZE[1] as f32 * 0.5;
     assert!(top.uv[1] <= -1.7 && bottom.uv[1] >= 1.7);
     assert!((pixels - (bottom.uv[1] - top.uv[1])).abs() < 1e-5);
 }
 
 impl Pen<'_> {
-    fn emit(&mut self, points: [Vec4; 4], [u, v, s, t]: [f32; 4], alpha: f32, params: [f32; 4]) {
+    fn emit(
+        &mut self,
+        anchors: [Vec4; 4],
+        points: [Vec4; 4],
+        [u, v, s, t]: [f32; 4],
+        alpha: f32,
+        params: [f32; 4],
+    ) {
         let uv = [[u, v], [s, v], [s, t], [u, t]];
         let ink = if params[0] == FLARE {
             self.accent
         } else {
             self.silver
         };
-        for i in [0, 1, 2, 0, 2, 3] {
-            self.vertices.push(Vertex {
-                clip: points[i].to_array(),
-                uv: uv[i],
-                ink: ink.extend(alpha).to_array(),
-                params,
-            });
-        }
+        let face = [0, 1, 2, 3].map(|i| Corner {
+            anchor: anchors[i],
+            clip: points[i],
+            uv: uv[i].into(),
+            local: unit_square()[i],
+        });
+        partition(
+            &face,
+            self.planes,
+            self.layers,
+            ink.extend(alpha).into(),
+            params,
+        );
     }
 
     fn quad(&mut self, points: [Vec3; 4], uv: [f32; 4], alpha: f32, params: [f32; 4]) {
-        self.emit(points.map(|p| self.camera.clip(p)), uv, alpha, params);
+        let clip = points.map(|p| self.camera.clip(p));
+        self.emit(clip, clip, uv, alpha, params);
     }
 
     fn dial(&mut self, d: Disc, params: [f32; 4]) {
@@ -247,9 +444,16 @@ impl Pen<'_> {
         );
     }
 
+    fn ring_face(&mut self, d: Disc, i: usize, pose: &Pose) {
+        let detail = if i == 1 { pose.mask } else { pose.arc };
+        self.dial(d, [1., d.spin, detail, i as f32]);
+    }
+
     fn flare(&mut self, p: Vec3, r: f32, alpha: f32) {
-        self.quad(
-            unit_square().map(|xy| p + xy.extend(0.) * r),
+        // The glow spreads in world XY, but only its center sits on the disc.
+        self.emit(
+            [self.camera.clip(p); 4],
+            unit_square().map(|xy| self.camera.clip(p + xy.extend(0.) * r)),
             [-1., 1., 1., -1.],
             alpha,
             [FLARE, 0., 0., 0.],
@@ -264,7 +468,10 @@ impl Pen<'_> {
         let side = (delta.normalize_or_zero().perp() * (2. * half) / self.size)
             .extend(0.)
             .extend(0.);
+        // Sort by the centerline. The antialiasing fringe has no depth
+        // of its own, even on a disc viewed edge-on.
         self.emit(
+            [a, b, b, a],
             [
                 a + side * a.w,
                 b + side * b.w,

@@ -122,6 +122,44 @@ fn check_seats(a: Disc, b: Disc, bridge: &Bridge) {
 }
 
 #[test]
+fn gibbous_letter_band_crosses_lower_crest() {
+    let mut pose = Rig::new(Phase::Gibbous).pose(7.75);
+    let ring = pose.rings[1];
+    for yaw in [-0.14, pose.yaw, 0.14, 38_f32.to_radians()] {
+        pose.yaw = yaw;
+        let camera = Camera::new(&pose, POSTER_SIZE);
+        // Intersect the band with the vertical centerline of the image.
+        let x = |axis| camera.clip(ring.point(axis)).x;
+        let radial = Vec2::new(x(Vec2::X), x(Vec2::Y)).perp().normalize();
+        let project = |sign| camera.clip(ring.point(radial * ring.radius * 0.945 * sign));
+        let (front, back) = (project(1.), project(-1.));
+        let center = camera.clip(pose.rings[5].center);
+        let center = center / center.w;
+        assert!(front.z / front.w < center.z && back.z / back.w > center.z);
+        let down = center.y - front.y / front.w;
+        let up = back.y / back.w - center.y;
+        assert!((0.07..0.20).contains(&down), "yaw {yaw}, near {down}");
+        assert!((0.04..0.20).contains(&up), "yaw {yaw}, far {up}");
+    }
+}
+
+#[test]
+fn shared_arc_clears_moon_as_globe_flattens() {
+    let mut rig = Rig::new(Phase::Gibbous);
+    rig.select(Phase::Quarter, 0.);
+    for frame in 0..=30 {
+        let pose = rig.pose(frame as f64 / 30.);
+        let link = pose.links().into_iter().find(|l| l.bend > 0.).unwrap();
+        let arc = Bridge::arc(link.start, link.end, link.bend);
+        for i in 0..=40 {
+            for point in arc.rails(i as f32 / 40.) {
+                assert!(point.distance(pose.rings[5].center) > 0.285);
+            }
+        }
+    }
+}
+
+#[test]
 fn furnace_stays_in_frame() {
     let mut rig = Rig::new(Phase::New);
     rig.select(Phase::Full, 0.);

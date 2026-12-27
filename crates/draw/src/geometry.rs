@@ -1,4 +1,4 @@
-use bevy::math::{Quat, Vec2, Vec3, Vec3Swizzles, Vec4};
+use bevy::math::{Mat4, Quat, Vec2, Vec3, Vec3Swizzles, Vec4};
 use rig::{Disc, Pose};
 
 pub const GAUGE: f32 = 0.013;
@@ -65,22 +65,37 @@ impl Bridge {
 
 #[derive(Clone, Copy)]
 pub struct Camera {
-    turn: Quat,
-    aspect: f32,
+    projection: Mat4,
 }
 
 impl Camera {
     pub fn new(pose: &Pose, [width, height]: [u32; 2]) -> Self {
+        let turn = Quat::from_rotation_y(pose.yaw) * Quat::from_rotation_x(pose.tilt);
+        let aspect = width as f32 / height as f32;
+        // w = 1 - z/5. Keep the vertical shift constant after division by w.
+        let lens = Mat4::from_cols(
+            Vec4::X * (0.81 / aspect),
+            Vec4::Y * 0.81,
+            Vec4::new(0., 0.016, -0.25, -0.2),
+            Vec4::new(0., -0.08, 0.5, 1.),
+        );
         Self {
-            turn: Quat::from_rotation_y(pose.yaw) * Quat::from_rotation_x(pose.tilt),
-            aspect: width as f32 / height as f32,
+            projection: lens * Mat4::from_quat(turn),
         }
     }
 
     pub fn clip(self, point: Vec3) -> Vec4 {
-        let p = self.turn * point;
-        let w = 1. - p.z / 5.;
-        // Leave room for the upper finial as the rear dial tilts toward the lens.
-        Vec4::new(p.x * 0.81 / self.aspect, p.y * 0.81 - 0.08 * w, 0.5 * w, w)
+        self.projection * point.extend(1.)
+    }
+
+    /// In clip space a ray has fixed x/w and y/w. Orient every plane so
+    /// approaching the camera (decreasing z/w) increases its signed distance.
+    pub(crate) fn planes(self, pose: &Pose) -> impl Iterator<Item = Vec4> + '_ {
+        let transform = self.projection.inverse().transpose();
+        pose.rings.iter().chain(&pose.satellites).map(move |d| {
+            let normal = d.rotation * Vec3::Z;
+            let plane = transform * normal.extend(-normal.dot(d.center));
+            if plane.z > 0. { -plane } else { plane }
+        })
     }
 }

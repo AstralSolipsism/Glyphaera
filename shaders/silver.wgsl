@@ -11,11 +11,8 @@ struct Fragment {
 @group(0) @binding(1) var linear_sampler: sampler;
 
 @vertex
-fn vertex(@builtin(vertex_index) index:u32, @location(0) clip: vec4f, @location(1) uv: vec2f,
-          @location(2) ink: vec4f, @location(3) params: vec4f) -> Fragment {
-    let corner = index % 6u;
-    let local = vec2f(select(-1.,1.,corner==1u || corner==2u || corner==4u),
-                      select(1.,-1.,corner==2u || corner>=4u));
+fn vertex(@location(0) clip: vec4f, @location(1) uv: vec2f,
+          @location(2) ink: vec4f, @location(3) params: vec4f, @location(4) local: vec2f) -> Fragment {
     return Fragment(clip,uv,ink,params,(1.-clip.w)*5.,local);
 }
 
@@ -67,6 +64,13 @@ fn weave(a: f32, r: f32, unit: f32) -> f32 {
     return max(stroke(top-0.009,1.25,unit),gap*stroke(under-0.009,0.8,unit));
 }
 
+// Silver strokes over smoked glass. Only the engraving loses brightness
+// at the rear; the glass attenuates fragments already behind it.
+fn engraved(silver: vec3f, line: f32, backing: f32, opacity: f32) -> vec4f {
+    let alpha = mix(backing,1.,line);
+    return vec4f(mix(DARK,silver,line/max(alpha,0.001)),opacity*alpha);
+}
+
 @fragment
 fn fragment(in:Fragment) -> @location(0) vec4f {
     let p = in.uv;
@@ -88,16 +92,18 @@ fn fragment(in:Fragment) -> @location(0) vec4f {
         let rim = max(stroke(r-1.,1.7,unit),stroke(r-0.985,0.6,unit));
         if q.x < 1.5 {
             let count = select(144.,72.,q.w>3.);
-            let opening = smoothstep(0.,unit, q.z/TAU-fract(a*3.));
             let notch = ticks(a,r,count,0.8,tangent)*step(0.949,r)*step(r,0.985);
             let division = ticks(a,r,24.,1.3,tangent)*step(0.939,r)*step(r,1.015);
             var detail = notch+division+0.6*stroke(r-0.947,0.65,unit);
             if q.w==1. {
                 detail += stroke(r-0.89,1.,unit);
-            } else {
-                detail += opening*(stroke(r-0.908,1.2,unit)+stroke(r-0.895,0.7,unit));
-                detail += 0.28*step(abs(r-0.967),0.016)*step(fract(a*12.),0.19);
+                let line = clamp(rim+detail,0.,1.);
+                let backing = q.z*(1.-smoothstep(0.055,0.055+unit,abs(r-0.945)));
+                return engraved(silver*fade,line,backing,in.ink.a);
             }
+            let opening = smoothstep(0.,unit, q.z/TAU-fract(a*3.));
+            detail += opening*(stroke(r-0.908,1.2,unit)+stroke(r-0.895,0.7,unit));
+            detail += 0.28*step(abs(r-0.967),0.016)*step(fract(a*12.),0.19);
             if q.w==0. {
                 detail += gear(a,r,96.,0.024,unit,tangent);
                 let band = 1.-smoothstep(0.025,0.025+unit,abs(r-0.968));
@@ -117,7 +123,7 @@ fn fragment(in:Fragment) -> @location(0) vec4f {
         if q.w==0. {
             let rim_only = stroke(r-0.96,1.,unit);
             let backing = q.z*(1.-smoothstep(0.85,0.96,r));
-            return vec4f(mix(DARK,silver,rim_only),weight*max(backing,rim_only));
+            return engraved(silver*fade,rim_only,backing,in.ink.a);
         }
         let seats = stroke(abs(r-1.)-q.w,0.8,unit);
         var detail = stroke(r-0.86,0.9,unit);
@@ -126,9 +132,8 @@ fn fragment(in:Fragment) -> @location(0) vec4f {
             detail = gear(a,r,32.,0.052,unit,tangent)+marks+stroke(r-0.92,0.8,unit)+stroke(r-0.74,1.,unit);
         }
         let line = clamp(seats+rim+detail,0.,1.);
-        let mask = q.z*fade*(1.-smoothstep(0.98,1.,r));
-        let alpha = mix(mask,1.,line);
-        return vec4f(mix(DARK,silver*fade,line/max(alpha,0.001)),in.ink.a*alpha);
+        let mask = q.z*(1.-smoothstep(0.98,1.,r));
+        return engraved(silver*fade,line,mask,in.ink.a);
     }
     if q.x < 3.5 {
         // Orthographic projection of the terminator, independent of the crest.
