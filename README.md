@@ -1,44 +1,124 @@
 # Glyphaera
 
-一座常驻的 Bevy 星盘。首片开放 **01 · 朔** 与 **02 · 弦**。主环收束归平，五个偏心子阵沿平面重排，再沿各自的切向翻折展开。月体在着色器里独立明暗变化，星犬和林鸮各自溶解、凝聚。
+一座常驻的 Bevy 立体法阵。朔、弦、盈、望共用六族 44 枚原创 SVG 母版。主环收束归平、偏心节点重排、沿切线翻折展开。三拍分别为 0.95、1.30、1.35 秒。任一拍都能从当前姿态改选。
 
-## 从仓库根目录运行
+## 运行与打包
 
-需要稳定版 Rust（本地验证为 1.101.0）、C++ 工具链和 Node.js 22 或以上。Linux 窗口使用 X11，离屏导出也需要图形适配器，在无显示器的 Linux CI 可用 Mesa 软件 Vulkan。
+从仓库根目录运行。需要稳定版 Rust、C++ 工具链和图形适配器，Linux 窗口用 X11，离屏导出可用 Mesa 软件 Vulkan。Web 构建另需 Node.js 22+、wasm-bindgen 和 Binaryen。
 
 ```sh
 cargo run --locked -p bake
 cargo run --locked -p native
 ```
 
-按 **1 / 2** 或 **← / →** 选择，**Esc** 退出。可在任一拍改选。将生成的 `atlas.json`、`atlas.png` 放在同一目录，原生程序可脱离网页目录运行，例如 `target/debug/native ./my-pack`。
+按 **1–4** 或 **← / →** 选择，**Esc** 退出。只生成图集、定帧和网页壳层可用 `node web/build.mjs native`。完整发布需跑下列命令。
 
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.130 --locked
-node web/build.mjs
+npm install --ignore-scripts --no-save --prefix target/tools binaryen@134.0.0
+PATH="$PWD/target/tools/node_modules/.bin:$PATH" node web/build.mjs
 python3 -m http.server 8080 --bind 127.0.0.1 --directory target/glyphaera
 ```
 
-打开 [朔](http://127.0.0.1:8080/) 或 [弦](http://127.0.0.1:8080/?phase=02)。点击、左右键或鼠标停留 140 ms 选择，触屏点按。页面保留自然滚动。阻止 `gl/wasm_bg.wasm` 请求或关闭 WebGL2 可复验两张静帧的切换。系统要求减少动态效果时直接使用静态模式。
+打开 [朔](http://127.0.0.1:8080/) 或 [弦](http://127.0.0.1:8080/?phase=02)，也可指定 `03`、`04`。点击、左右键、鼠标停留 140 ms 或触屏点按。保留自然滚动。两份 WASM 可用 `webgpu`、`webgl2` 参数分别构建，运行时依次尝试 WebGPU、WebGL2、可切换的 WebP。减少动态效果直接走静态。
 
-## 同源边界
+发布时把同次完整产物 `target/glyphaera/` 放进**新的不可变版本目录**，验证后整体切换入口。保留上一目录供已打开的页面使用。HTML 固定定帧索引的版本，壳层核对四条记录，两个引擎都用图集、构型、绘制代码和 WGSL 重算 `releaseId`。切勿在正在服务的目录原地复烘。开发用的 Python 服务直接返回原文件。复测传输量时用 HTTPS 或 localhost，按 `Accept-Encoding` 提供同名 `.br`，设置 `Content-Encoding: br`、`Vary: Accept-Encoding`，保留原 MIME，尤其是 `application/wasm`。WebP 原样发送。
 
-- `art/recipe.json` 定义单页试排。烘焙器把封闭的 SVG 路径转成线性 RGB MSDF，按尺寸和标识确定排布。图集 v1 在此片只接受一张 RGBA8 无损 PNG。图页摘要、通道、UV、图元引用全部通过后才创建场景资源。
-- `crates/rig` 保存目标和演出曲线。收束、重排、展开分别为 0.95、1.30、1.35 秒。改选从当前值及一阶导数续接，已归平可跳过收束。双轨从两个局部圆的切向求 Hermite 曲线，端点使用相距一个轨距的两条同心轨道。
-- `crates/draw` 在同一个 Bevy App 中推进姿态。两个宿主共用相机投影、图集采样、顶点批次、wgpu 渲染管线和 `shaders/silver.wgsl`。原生宿主负责窗口输入和纹理回读，WASM 适配器负责 WebGL2 画布与桥协议。均无需计算着色器。
-- `node web/build.mjs` 顺序复烘、原生定帧导出、WASM 构建和壳层装配。发布时将 `target/glyphaera/` 的同次产物整套部署到同一版本目录。构型、绘制代码、WGSL 和图集共同产生 `releaseId`。过期资源会使实时接管失败，页面保留静帧。构建目录不入库。
-- `web/contracts/bridge-v1.json` 是 Rust 与 JS 共用的消息样例。限速后从弦入口改选朔，导航先更新，画面仍应为弦。引擎以可见定帧恢复，收到匹配的 `FirstFrame` 才提交带最新序号的 `TakeOver`，之后只发送 `Select`。
+## 游戏端独立复用
 
-## 验证与取帧
+```sh
+mkdir -p target/standalone
+cp target/debug/native target/glyphaera/atlas.json target/glyphaera/atlas.png target/glyphaera/posters.json target/standalone/
+(cd target/standalone && ./native . --replay)
+```
+
+- `crates/rig` 的四态结构、演出曲线与改选规则，`crates/draw` 的 Bevy 场景、取景、顶点批次、切向双轨、遮罩、距离场采样和 `shaders/silver.wgsl` 编进两个宿主。游戏接入用 `draw::Pack::open`、`Poster::restore`、`Scene::select/advance` 与 `Renderer`。构型和着色代码随程序升级，不能仅替换外部图页来修改编排。
+- 外置三文件携带图页、逻辑图元、四态定帧与重放时间。原生负责 winit 输入、表面呈现和纹理回读。浏览器负责设备与画布、`bridge-v1`、产品映射、选择意图和可见载体。共用部分无需 DOM、网页时钟、计算着色器或在线解析 SVG。
+- `--replay` 先验完整索引，再从朔定帧在同一场景遍历 12 个方向，45.6 秒开始途中改选并重复选择。输出 `frames/000.png` 至 `549.png`，896 × 640、每 0.1 秒采样。隔离目录逐帧与原生基准字节一致。置换候选页或把候选整套图集配旧索引均在出帧前拒收。浏览器混页和单条旧定帧均停在静态。
+
+## 2K 同源对照
+
+测量代码 `8c25837`，基点 `729f1e4`。母版、排布、编排和 WGSL 未动。发布 `releaseId` 前缀 `94fd82911f5a`，`atlasId` 为 `212ed9a69512…`。构型源码与 WGSL 的 SHA-256 前缀分别为 `187afe1f7b10`、`a73fea8c7a7e`。
+
+```sh
+# 先生成基准。对照另需 KTX-Software 4.4.2 的 ktx 命令
+cargo run --locked -p bake --example ktx
+mkdir -p target/pair
+cp target/glyphaera/atlas.json target/glyphaera/atlas.png target/pair/
+target/debug/native target/pair --frames
+target/debug/native target/ktx --frames
+```
+
+`target/ktx/candidate.json` 标识独立候选。输入为验证过的线性 RGBA8 原始字节，UASTC 质量 3、单线程、Zstd 18，直通 Alpha。离线转回 RGBA8 后以无损 PNG 封装到独立的 `atlas.json` 对照包，两端走原渲染器。种子 37、UV、曝光、采样时钟和投影相同。另取 1344 × 960 四态正视与偏航 38° 的斜视帧。
+
+| 单页 2048² | PNG 基准 | KTX2 候选 |
+| --- | ---: | ---: |
+| 文件 B | 1,643,466 | 588,934 |
+| 图页传输 B | 968,992（br） | 588,934（Zstd，文件计数） |
+| 新增转码器 br B | 0 | 203,605 WASM + 13,699 JS |
+| 页与解码增量合计 B | 968,992 | 806,238 |
+| 实际上传 / 推算纹理净驻留 | RGBA8Unorm，16 MiB | RGBA8Unorm，16 MiB |
+| 本机热跑 10 次中位 | 原生 release 图集验证与解码 61.5 ms | Node 中 Basis 转 RGBA8 64.3 ms |
+
+候选解码器取自 three@0.188.0 的 `examples/jsm/libs/basis`，独立实验，未引入项目。JS/WASM 原始 57,529 / 527,333 B。初始化 87.0 ms，首转 103.9 ms，线性内存 24,772,608 B。所得字节与 `ktx extract --transcode rgba8 --raw` 一致。两种计时宿主不同，均不含网络。候选合计为文件测算，浏览器对照实际加载的是转码后的无损封装。未测 BC7 / ASTC 直传。两端只建一层纹理，驻留按 2048² × 4 算，不含驱动分配开销。
+
+**发布保留无损 PNG。** 转码后按 RGB 中值跨过 0.5 统计，四枚纹章有 780 个内侧采样变外、910 个反向变化，十枚字形为 140 / 137。望态正视中心框 `x ∈ [550,790), y ∈ [420,640)` 内有 136 个像素的绿色通道差超过 32/255，最大 151/255。朔态上方细字区最大差 81/255。弦态斜视中心最大差 71/255。550 帧间的有符号差值再作相邻帧差，第 260→261 帧峰值达 174/255，局部边缘有跳动风险。省下约 163 KB 无法抵偿细线损伤。
+
+WGSL 明确采 LOD 0。另用线性方框均值对整页降采样，在每个图元 UV 边界与仅保留该图元及其留边的结果比较。两版在 4×、8× 下无邻片通道贡献，16× 时均有 44 处图元受影响，单通道加权贡献最高 47.8/255。此为压力实验，不给发布页启用低级 mip。
+
+## 发布账本
+
+Debian 12 x86-64，Xeon Platinum 8259CL、RTX 2080 SUPER，Rust 1.101.0、Node 24.21、Binaryen 134。下表按响应体字节计，不含 HTTP 头。Brotli 使用 Node 默认参数。服务器禁缓存，Chrome 159 的资源计时与本地响应长度交叉核对。
+
+| 文件 | 原始 B | -Oz B | 原始 br B | -Oz br B |
+| --- | ---: | ---: | ---: | ---: |
+| WebGPU WASM | 1,356,173 | 1,149,743 | 329,662 | 341,580 |
+| WebGL2 WASM | 3,581,853 | 3,134,452 | 884,320 | 921,008 |
+| GPU / GL 胶水 | 64,313 / 73,688 | — | 10,544 / 9,804 | — |
+| HTML / CSS / JS（含交接） | 3,107 / 7,401 / 11,248 | — | 1,157 / 2,110 / 3,574 | — |
+| 品牌图 / 定帧索引 / 图集清单 | 307 / 1,913 / 23,749 | — | 190 / 423 / 1,581 | — |
+
+两包均独立构建并校验 `wasm-opt -Oz`。本次 -Oz 使 br 分别增大 11,918 / 36,688 B，故按 br 较小者发布匹配的原文件与压缩副本。两包均低于 3–4 MB 目标。朔入口含一次品牌图请求，静态 152,919 B，WebGPU **1,464,121 B**，WebGL2 **2,018,039 B**。在 GPU 包取完后令设备申请失败，GL 增量 894,124 B，实收 **2,358,245 B**，图集只取一次。另作 favicon 请求的导航会再取 190 B。静态连选弦、盈增加 293,642 B。
+
+| 首屏 | 原 Q88 B | 发布质量 / B | 原图至 WebP 灰度 MAE，原 → 新 |
+| --- | ---: | ---: | ---: |
+| 朔 | 169,164 | 83 / 145,888 | 1.30 → 1.51 |
+| 弦 | 209,196 | 75 / 146,280 | 1.33 → 1.97 |
+| 盈 | 162,308 | 85 / 147,362 | 1.25 → 1.37 |
+| 望 | 181,102 | 80 / 149,814 | 1.35 → 1.67 |
+
+均保持 1344 × 960。在桌面暂停首个可见帧的下一次推进，叠合接管前后原尺寸截图。月面与纹章、上方字带、左右骨架四区，在 ±4 px 整数平移中最小化灰度 MAE。两后端 × 四态 × 四区均为零位移，MAE 为 0.389–2.071 灰级。强制 Vulkan 的无头 Chrome 曾出现有回执但截图空白，改用 X11 窗口实拍，下列结果只计窗口模式。
+
+## 桌面实测与真机入口
+
+Chrome 159.0.8154.112，X11 虚拟显示，ANGLE Vulkan，1440 × 900、DPR 1，localhost 无限速。禁用 HTTP 缓存，单浏览器交替导航，第一轮 GPU 含首次初始化。加载时实点 `01 → 02 → 03`，趋稳后点 `04`。各后端 3 次，每次约 9.3 秒。时间从导航起算，取中位（范围）。内存为每 100 ms 采样的 Chrome 进程树 RSS 和的最高值，含浏览器与共享页重复计数，仅作代理。
+
+| 路径 | 可操作 ms | 首次选择生效 ms | 首个可见实时帧代理 ms | 峰值 MiB |
+| --- | ---: | ---: | ---: | ---: |
+| WebGPU | 30.8（25.8–625.7） | 65.4（51.4–652.4） | 456.2（397–1163.8） | 1483 |
+| WebGL2 | 25.6（24.3–31.8） | 96.3（70.5–99） | 465.4（451–475.1） | 1458 |
+| GPU 启动失败转 GL，1 次 | 32.0 | 64.9 | 510.4 | 1528 |
+| 双不可用转静态，1 次 | 32.8 | 64.9 | 不适用 | 1389 |
+
+| 阶段 | GPU 样本数 · P50 / P95 ms | GL 样本数 · P50 / P95 ms |
+| --- | --- | --- |
+| 稳态 | 384 · 16.7 / 16.8 | 385 · 16.7 / 16.7 |
+| 收束 | 339 · 16.7 / 16.8 | 338 · 16.7 / 16.8 |
+| 重排 | 468 · 16.7 / 16.7 | 472 · 16.7 / 16.8 |
+| 展开 | 486 · 16.7 / 16.8 | 486 · 16.7 / 16.8 |
+
+GPU 超过 25 ms 的间隔出现在第 1 轮收束 1.21 s、第 2 轮稳态 4.54 / 5.28 s、第 3 轮收束 5.46 / 5.66 s，最长 33.4 ms。GL 最长 16.8 ms。转码后候选另测各一轮，GPU / GL 分别 561 / 560 帧，P95 分别 16.7 / 16.8 ms，进程树峰值 1173 / 1207 MiB，未计在线转码。帧间隔来自 rAF，不等于 GPU 执行时间。另限速至接管前完成连选，展开时改望、反选朔并重复，均维持单画布。运行中丢失 GL 上下文后切回望态 WebP。
+
+**Android 手机和 iOS Safari 真机待验**。当前环境未连接真机，392 × 860 仅为桌面 Chrome 窄屏布局取证。两类设备的后端可用性、网络、时延、内存、叠合、持续帧率均未确认。
+
+1. 在可访问的 HTTPS 版本目录打开 `?profile&phase=01`，记录机型、系统、浏览器、DPR、视口、网络、缓存状态。用远程检查器禁缓存，按上面顺序点选三轮。分别验证 GPU、禁用 GPU 后的 GL 和减少动态效果下的静态入口，记录实际失败阶段。
+2. 读取 `window.glyphaera`。只有 URL 带 `profile` 时才采集，最多记录 3600 个间隔，无上报。`ready` 是事件绑定完成，`selected` 是首次不同目标反映在导航上，`live` 是画布变为可见后第一次 rAF 执行绘制的时刻。用录屏逐帧核对真实呈现及取景变化。`frames` 按时间戳、未截断间隔和引擎实际拍名分组，`failures` 记录失败环节。
+3. 保存网络响应体、取景一致的截图和系统内存时间线。Safari 可用 Web Inspector 与 Instruments，无法读取的指标单列缺口。未验证的真机不计入 60 fps 结论。
 
 ```sh
 cargo test --locked
 node --test web/tests/handoff.test.mjs
-cargo run --locked -p native -- target/glyphaera --export
-cargo run --locked -p native -- target/glyphaera --frames
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
 ```
-
-后两条命令需先烘焙。第一条导出命令生成两张 1344 × 960 WebP 和 `posters.json`。第二条额外在 `frames/` 下输出 141 张 896 × 640 PNG，按演出时间每 0.1 秒取样。第 0、38、76、104 帧依次选择弦、朔、弦、朔，最后一次发生在展开中途。采样间隔与设备帧率无关。
-
-当前验证范围为两态、单一 WebGL2 包和静态退路。四态、WebGPU、移动端真机性能、完整图元家族及压缩对照分阶段验证。
