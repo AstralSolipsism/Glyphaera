@@ -2,7 +2,7 @@ use crate::{Bridge, Camera, GAUGE};
 use anyhow::{Result, ensure};
 use atlas::{Kind, Sprite};
 use bevy::math::{Vec2, Vec3, Vec4, Vec4Swizzles};
-use rig::{Disc, Link, Phase, Pose};
+use rig::{Disc, Link, Pose};
 use std::{collections::BTreeMap, f32::consts::TAU};
 
 mod ornaments;
@@ -126,6 +126,7 @@ impl Corner {
 #[derive(Default)]
 struct Splitter {
     plane: Vec4,
+    bias: f32,
     back: Vec<Corner>,
     front: Vec<Corner>,
 }
@@ -218,13 +219,25 @@ impl Batch {
         let camera = Camera::new(pose, size);
         self.planes
             .resize_with(pose.rings.len() + pose.satellites.len(), Splitter::default);
-        for (splitter, plane) in self.planes.iter_mut().zip(camera.planes(pose)) {
+        // Resolve the flat stack gradually, before all the planes tie.
+        // Shift only sorting depth (z/w), never the projected geometry.
+        // The bezel and bridges share zero, satellites sit above the rings.
+        // A 0.003 step in normalized depth is about one rail gauge on
+        // either side of the common plane. It vanishes at full extension.
+        let step = 0.003 * (1. - pose.extrude).powi(2);
+        let bezel = pose.rings.len() - 1;
+        for (i, (splitter, mut plane)) in
+            self.planes.iter_mut().zip(camera.planes(pose)).enumerate()
+        {
+            splitter.bias = (i.min(bezel + 1) as f32 - bezel as f32) * step;
+            plane.w += plane.z * splitter.bias;
             splitter.plane = plane;
         }
         self.layers.resize_with(self.planes.len() * 2 + 1, Vec::new);
         Pen {
             camera,
-            globe: pose.lace[Phase::Gibbous as usize],
+            bias: 0.,
+            globe: pose.layout.z.clamp(0., 1.),
             silver: pose.silver,
             accent: pose.accent,
             size: Vec2::new(size[0] as f32, size[1] as f32),
@@ -238,6 +251,7 @@ impl Batch {
         let mut pen = self.pen(pose, size);
         pen.vine(pose, 0);
         for (i, d) in pose.rings.iter().copied().enumerate() {
+            pen.bias = pen.planes[i].bias;
             pen.ring_face(d, i, pose);
             match i {
                 0 => pen.spokes(d),
@@ -256,12 +270,15 @@ impl Batch {
             }
         }
         pen.vine(pose, 2);
+        pen.bias = 0.;
         for link in pose.links() {
             pen.bridge(link);
         }
+        pen.bias = pen.planes[pose.rings.len()].bias;
         for (i, &d) in pose.satellites.iter().enumerate() {
             pen.satellite(d, i, pose);
         }
+        pen.bias = 0.;
         let core = pose.rings[5];
         pen.dial(
             Disc {
@@ -287,6 +304,7 @@ impl Batch {
 
 struct Pen<'a> {
     camera: Camera,
+    bias: f32,
     globe: f32,
     sprites: &'a Sprites,
     silver: Vec3,
@@ -344,6 +362,20 @@ fn meridian_splits_around_the_lunar_plane() {
                 assert!((Vec2::from(v.local) * 1.06).abs_diff_eq(v.uv.into(), 1e-5));
             }
         }
+    }
+}
+
+#[test]
+fn lunar_band_settles_behind_the_bezel_before_the_flat_beat() {
+    let mut rig = rig::Rig::new(rig::Phase::Gibbous);
+    rig.select(rig::Phase::Quarter, 0.);
+    for t in [0.95 - 1. / 60., 0.95, 2.25, 2.25 + 1. / 60.] {
+        let pose = rig.pose(t);
+        let [behind, tied, front] = layers_at(&pose, 3, |pen| {
+            pen.ring_face(pose.rings[5], 5, &pose);
+        });
+        assert!(behind.is_empty() && tied.is_empty());
+        assert_eq!(front.len(), 6, "bezel split at {t}");
     }
 }
 
@@ -414,7 +446,7 @@ impl Pen<'_> {
             self.silver
         };
         let face = [0, 1, 2, 3].map(|i| Corner {
-            anchor: anchors[i],
+            anchor: anchors[i] - Vec4::Z * (anchors[i].w * self.bias),
             clip: points[i],
             uv: uv[i].into(),
             local: unit_square()[i],

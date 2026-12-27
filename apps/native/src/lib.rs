@@ -111,12 +111,12 @@ pub async fn export(root: &Path, frames: bool) -> Result<()> {
             capture(&mut renderer, &side, poster.size)?
                 .save(dir.join(format!("{}-side.png", poster.frame_key)))?;
         }
-        // Highest sampled qualities within the 150 kB landing budget per pose.
+        // Measured qualities within the 150 kB landing budget per pose.
         let quality = match id {
-            Phase::New => 83.,
-            Phase::Quarter => 75.,
+            Phase::New => 54.,
+            Phase::Quarter => 56.,
             Phase::Gibbous => 52.,
-            Phase::Full => 80.,
+            Phase::Full => 41.,
         };
         let encoded =
             webp::Encoder::from_rgba(&pixels, pixels.width(), pixels.height()).encode(quality);
