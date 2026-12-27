@@ -14,11 +14,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  native-and-webgl2:
+  native:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      WASM_BINDGEN_VERSION: 0.2.130
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -26,9 +24,38 @@ jobs:
       - name: Toolchain and software Vulkan
         run: |
           rustup update stable
-          rustup target add wasm32-unknown-unknown
           sudo apt-get update
           sudo apt-get install -y mesa-vulkan-drivers
+      - name: Contracts
+        run: |
+          cargo test --locked
+          node --test web/tests/handoff.test.mjs
+      - name: Bake and render both poses
+        run: |
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP"
+          node web/build.mjs native
+          cd target/glyphaera
+          for asset in new.webp quarter.webp posters.json atlas.json atlas.png; do
+            test -s "$asset"
+          done
+
+  wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        backend: [webgpu, webgl2]
+    env:
+      WASM_BINDGEN_VERSION: 0.2.130
+      BACKEND: ${{ matrix.backend }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          rustup update stable
+          rustup target add wasm32-unknown-unknown
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: bindgen
         with:
@@ -36,15 +63,7 @@ jobs:
           key: wasm-bindgen-${{ runner.os }}-${{ runner.arch }}-${{ env.WASM_BINDGEN_VERSION }}
       - if: steps.bindgen.outputs.cache-hit != 'true'
         run: cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked
-      - name: Contracts
+      - name: Inspect resolved features and build one backend
         run: |
-          cargo test --locked
-          node --test web/tests/handoff.test.mjs
-      - name: Bake and render both poses, build WebGL2
-        run: |
-          export XDG_RUNTIME_DIR="$RUNNER_TEMP"
-          node web/build.mjs
-          cd target/glyphaera
-          for asset in new.webp quarter.webp posters.json atlas.json atlas.png gl/wasm.js gl/wasm_bg.wasm; do
-            test -s "$asset"
-          done
+          cargo tree --locked -p wasm --target wasm32-unknown-unknown --no-default-features --features "$BACKEND" --depth 1 --format '{p} {f}'
+          node web/build.mjs "$BACKEND"

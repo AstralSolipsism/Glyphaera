@@ -3,6 +3,9 @@ use draw::{Pack, Poster, Renderer};
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
+#[cfg(all(feature = "webgpu", feature = "webgl2"))]
+compile_error!("Build webgpu and webgl2 separately");
+
 #[wasm_bindgen]
 pub struct Engine {
     bridge: Option<Bridge>,
@@ -38,17 +41,31 @@ pub async fn load(
 
 #[wasm_bindgen]
 impl Engine {
-    // Capture the actual view after asynchronous device creation. Rendering
-    // and the JS display swap then share one animation frame.
-    pub fn prepare(&mut self, message: &str, poster: &str) -> Result<String, JsValue> {
+    // Observe loss and completion on the device that actually draws the frame.
+    #[cfg(feature = "webgpu")]
+    #[wasm_bindgen(getter)]
+    pub fn device(&self) -> JsValue {
+        self.renderer.device.as_webgpu().unwrap().clone().into()
+    }
+
+    pub fn prepare(&mut self, message: &str, poster: &str) -> Result<Option<String>, JsValue> {
         let frame: Poster = serde_json::from_str(poster).map_err(error)?;
-        let mut bridge = Bridge::prepare(message, &frame, &self.release).map_err(error)?;
+        let bridge = Bridge::prepare(message, &frame, &self.release).map_err(error)?;
         if let Err(reason) = self.renderer.present(bridge.scene.pose(), self.size) {
-            return Ok(bridge.failed(&reason.to_string()));
+            return Ok(Some(bridge.failed(&reason.to_string())));
         }
-        let reply = bridge.first_frame();
         self.bridge = Some(bridge);
-        Ok(reply)
+        Ok(None)
+    }
+
+    // JS waits for the GPU queue or gl.finish() without borrowing Engine
+    // across the wait, so a timeout can still dispose of it.
+    #[wasm_bindgen(js_name = firstFrame)]
+    pub fn first_frame(&mut self) -> Result<String, JsValue> {
+        self.bridge
+            .as_mut()
+            .map(Bridge::first_frame)
+            .ok_or_else(|| error("expected Prepare"))
     }
 
     pub fn receive(&mut self, message: &str) -> bool {

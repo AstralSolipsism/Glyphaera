@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#04060b">
   <meta name="description" content="朔望视界的实时星盘。选择朔或弦，观察星犬与林鸮之间的法阵重组。">
   <title>Outlune · 朔望视界 — Glyphaera</title>
+  <link rel="icon" type="image/svg+xml" href="brand.svg">
   <link rel="stylesheet" href="style.css">
   <script type="module" src="main.mjs"></script>
 </head>
@@ -13,13 +14,15 @@
   <main>
     <header>
       <a class="brand" href="./" aria-label="Outlune 首页">
-        <svg viewBox="0 0 44 44" width="40" height="40" aria-hidden="true" fill="none" stroke="currentColor">
-          <path d="M27 3A19 19 0 1 0 40 26 16 16 0 0 1 27 3Z"/>
-          <path d="M29 5 31 14 40 16 31 18 29 27 27 18 18 16 27 14Z" fill="currentColor" stroke="none"/>
-          <path d="M5 35 38 6M4 28 11 40"/>
-        </svg> OUTLUNE
+        <img src="brand.svg" alt="" width="40" height="40"> OUTLUNE
       </a>
-      <a class="source" href="https://github.com/AstralSolipsism/Glyphaera">GLYPHAERA <span>↗</span></a>
+      <button id="menu" aria-label="菜单" aria-controls="links" aria-expanded="false"></button>
+      <nav id="links" aria-label="演示导航">
+        <a href="#phases">INSTRUMENTS</a>
+        <a href="#realms">WORLDS</a>
+        <a href="https://github.com/AstralSolipsism/Glyphaera">ATELIER</a>
+        <a href="https://github.com/AstralSolipsism/Glyphaera/issues">CONTACT</a>
+      </nav>
     </header>
     <figure aria-label="月相与纹章星盘">
       <img id="still" alt="法阵定帧" width="1344" height="960" fetchpriority="high">
@@ -27,23 +30,25 @@
         document.getElementById('still').src = new URLSearchParams(location.search).get('phase') === '02' ? 'quarter.webp' : 'new.webp'
       </script>
       <noscript><img src="new.webp" alt="朔 · 星犬法阵"></noscript>
+      <output id="mode">STILL · WEBP</output>
     </figure>
-    <section>
+    <section id="realms">
       <div class="kicker">FORGING INSTRUMENTS · AWAKENING WORLDS</div>
       <h1>OUTLUNE</h1>
       <div class="zh">朔望视界</div>
-      <p>以工具锻造想象，让世界随月相生长。</p>
-      <button id="next">切换月相 <span>⟶</span></button>
+      <p lang="en">Crafting precision engines &amp; agentic instruments today — illuminating original worlds tomorrow.</p>
+      <button id="next" lang="en">EXPLORE THE REALMS <span aria-hidden="true">→</span></button>
       <div class="now" aria-live="polite">
         <small>NOW SHOWING · <b id="phase">NEW MOON</b></small>
         <h2 id="name">01 · 朔　LABRASTRO</h2>
         <div id="caption">同轴纵深展开　/　黑曜暗月与星犬</div>
       </div>
     </section>
-    <output id="mode">STILL · WEBP</output>
-    <nav aria-label="月相选择">
-      <button data-id="01" aria-pressed="true"><i></i><em>01</em>LABRASTRO <span>朔</span></button>
-      <button data-id="02" aria-pressed="false"><i></i><em>02</em>STRIXNOVA <span>弦</span></button>
+    <nav id="phases" aria-label="月相与产品">
+      <button data-id="01" aria-pressed="true"><i></i><em>01 · 朔</em>LABRASTRO</button>
+      <button data-id="02" aria-pressed="false"><i></i><em>02 · 弦</em>STRIXNOVA</button>
+      <button data-id="03" disabled title="尚未开放"><i></i><em>03 · 盈</em>STELLAVIUM</button>
+      <button data-id="04" disabled title="尚未开放"><i></i><em>04 · 望</em>ORBIASTRA <span>[WORLD]</span></button>
     </nav>
   </main>
 </body>
