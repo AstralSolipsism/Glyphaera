@@ -52,8 +52,25 @@ fn redirect_at_same_time() {
 }
 
 #[test]
+fn foreground_disc_mask() {
+    for id in Phase::ALL {
+        let pose = Rig::new(id).pose(2.75);
+        for disc in pose.satellites {
+            assert!((0.75..=0.85).contains(&(disc.opacity * pose.mask)));
+        }
+    }
+}
+
+#[test]
 fn shell_and_inverted_crown() {
     let globe = Rig::new(Phase::Gibbous).pose(0.);
+    let equator = globe.rings[0];
+    for (i, ring) in globe.rings[1..=3].iter().enumerate() {
+        let normal = ring.rotation * Vec3::Z;
+        assert!(normal.dot(equator.rotation * Vec3::Z).abs() < 1e-6);
+        let (sin, cos) = (i as f32 * std::f32::consts::FRAC_PI_3).sin_cos();
+        assert!(normal.distance(Vec3::new(sin, -cos, 0.)) < 1e-6);
+    }
     for disc in globe.satellites {
         let normal = disc.rotation * Vec3::Z;
         assert!(disc.center.distance(normal * globe.rings[0].radius) < 1e-6);

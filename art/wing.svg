@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 100 100" fill-rule="evenodd">
+  <path id="leaf" d="M5 23 Q25 51 46 50 L40 57 Q12 51 5 23Z
+    M7 45 Q24 61 41 62 L37 68 Q17 64 7 45Z
+    M14 65 Q31 73 40 70 L37 77Z
+    M29 84 41 78 45 86Z
+    M23 18 Q25 39 42 44 Q29 29 23 18Z"/>
+  <use xlink:href="#leaf" transform="translate(100 0) scale(-1 1)"/>
+  <path d="M50 12 60 62 50 92 40 62Z M50 36 56 62 50 79 44 62Z"/>
+</svg>

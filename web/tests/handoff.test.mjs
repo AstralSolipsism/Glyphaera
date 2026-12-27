@@ -6,7 +6,9 @@ import { Handoff } from '../handoff.mjs'
 const messages = JSON.parse(readFileSync(new URL('../contracts/bridge-v1.json', import.meta.url)))
 const frames = new Map([
   ['01', { frameKey: 'new', releaseId: 'r' }],
-  ['02', { frameKey: 'quarter', releaseId: 'r' }]
+  ['02', { frameKey: 'quarter', releaseId: 'r' }],
+  ['03', { frameKey: 'gibbous', releaseId: 'r' }],
+  ['04', { frameKey: 'full', releaseId: 'r' }]
 ])
 
 test('ignore_retired_attempt', () => {
@@ -62,4 +64,28 @@ test('two failed starts preserve the last choice across out-of-order poster deco
   assert.equal(h.decoded(middle), false)
   assert.deepEqual(h.choice, { seq: 3, id: '01' })
   assert.equal(h.visible.frameKey, 'new')
+})
+
+test('take over the visible new moon with the latest choice only', () => {
+  const h = new Handoff('01', frames)
+  h.begin('WebGPU', 'A')
+  assert.equal(h.choose('02'), undefined)
+  assert.equal(h.prepare('A', 'desktop').frameKey, 'new')
+  assert.equal(h.choose('03'), undefined)
+  const first = { ...messages.first, frameKey: 'new' }
+  assert.deepEqual(h.firstFrame(first, 'desktop'), { ...messages.take, frameKey: 'new', seq: 2, id: '03' })
+  assert.deepEqual(h.choose('04'), { ...messages.select, seq: 3, id: '04' })
+  assert.deepEqual(h.choose('01'), { ...messages.select, id: '01' })
+  assert.equal(h.choose('01'), undefined)
+  assert.deepEqual(h.choice, { seq: 4, id: '01' })
+})
+
+test('reduced motion during startup bypasses the second backend', () => {
+  const h = new Handoff('01', frames)
+  h.begin('WebGPU', 'A')
+  h.choose('04')
+  assert.equal(h.fail(messages.failed, true), 'static')
+  assert.equal(h.mode, 'static')
+  assert.equal(h.decoded(h.choice), true)
+  assert.equal(h.visible.frameKey, 'full')
 })

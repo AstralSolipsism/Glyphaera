@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 100 100" fill-rule="evenodd">
+  <defs>
+    <g id="tracery">
+      <path id="leaf" d="M4 83 C13 11 35 6 36 42 C37 68 22 71 23 43 Q25 32 31 37 Q26 41 29 51 C32 55 35 28 27 29 Q17 30 11 86Z
+        M15 88 Q20 46 38 72 Q44 77 48 64 Q44 90 33 81 Q24 71 15 88Z
+        M28 12 Q42 6 46 41 L41 34Z
+        M7 50 Q5 20 21 12Z"/>
+      <use xlink:href="#leaf" transform="translate(100 0) scale(-1 1)"/>
+      <path d="M50 11 55 48 50 77 45 48Z M50 31 52 47 50 62 48 47Z"/>
+    </g>
+  </defs>
+  <use xlink:href="#tracery" transform="translate(0 15) scale(.27 .7)"/>
+  <use xlink:href="#tracery" transform="translate(25 0) scale(.5 1)"/>
+  <use xlink:href="#tracery" transform="translate(73 15) scale(.27 .7)"/>
+  <path id="finial" d="M25 7 27 22 25 45 23 22Z M25 55 27 78 25 93 23 78Z M5 9 16 13 21 30Z M5 91 16 87 21 70Z"/>
+  <use xlink:href="#finial" transform="translate(50 0)"/>
+</svg>

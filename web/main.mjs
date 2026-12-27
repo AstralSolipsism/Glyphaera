@@ -2,15 +2,19 @@ import { Handoff } from './handoff.mjs'
 
 const figure = document.querySelector('figure')
 let still = document.getElementById('still')
-const tabs = [...document.querySelectorAll('#phases button:enabled')]
+const tabs = [...document.querySelectorAll('#phases button')]
 const mode = document.getElementById('mode')
 const reduced = matchMedia('(prefers-reduced-motion: reduce)')
 const catalog = new Map([
-  ['01', { frameKey: 'new', phase: 'NEW MOON', name: '01 · 朔　LABRASTRO', caption: '同轴纵深展开　/　黑曜暗月与星犬' }],
-  ['02', { frameKey: 'quarter', phase: 'FIRST QUARTER', name: '02 · 弦　STRIXNOVA', caption: '偏心卫星展翼　/　冷银弦月与林鸮' }]
+  ['01', { phase: 'NEW MOON', name: '01 · 朔　LABRASTRO', caption: '同轴纵深展开　/　黑曜暗月与星犬' }],
+  ['02', { phase: 'FIRST QUARTER', name: '02 · 弦　STRIXNOVA', caption: '偏心卫星展翼　/　冷银弦月与林鸮' }],
+  ['03', { phase: 'WAXING GIBBOUS', name: '03 · 盈　STELLAVIUM', caption: '球壳天球结界　/　盈凸银月与群鸟星巢' }],
+  ['04', { phase: 'FULL MOON', name: '04 · 望　ORBIASTRA', caption: '上下双阵生灭炉　/　皎月蚀耀与众星天球' }]
 ])
-for (const [id, entry] of catalog) entry.id = id
-const handoff = new Handoff(still.src.endsWith('/quarter.webp') ? '02' : '01', catalog)
+for (const { dataset: { id, frame } } of tabs) {
+  Object.assign(catalog.get(id), { id, frameKey: frame })
+}
+const handoff = new Handoff(still.dataset.initial, catalog)
 let active, intent
 
 function reflect() {

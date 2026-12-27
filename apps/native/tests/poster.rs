@@ -1,4 +1,4 @@
-use draw::{Camera, POSTER_SIZE, Phase};
+use draw::{Beat, Camera, POSTER_SIZE, Phase};
 
 #[test]
 fn poster_pose_roundtrip() {
@@ -15,6 +15,7 @@ fn poster_pose_roundtrip() {
             posters[i].frame_key,
             ["new", "quarter", "gibbous", "full"][i]
         );
+        assert_eq!(posters[i].crests, pose.crests);
         assert_eq!(pose.moon, [0., 0.5, 0.75, 1.][i]);
         assert_eq!(pose.crests, std::array::from_fn(|j| f32::from(i == j)));
         assert!((pose.rings[0].spin - 0.042 * seconds).abs() < 1e-6);
@@ -32,7 +33,27 @@ fn poster_pose_roundtrip() {
                 < 1e-6
         );
     }
-    assert_eq!(posters[0].crests, [1., 0.]);
-    assert_eq!(posters[1].crests, [0., 1.]);
     assert!(native::replay(&bytes, "other").is_err());
+}
+
+#[test]
+fn redirect_after_poster_takeover() {
+    let mut scene = native::still(Phase::New).poster("r").restore("r").unwrap();
+    scene.select(Phase::Gibbous);
+    scene.advance(2.8);
+    for next in [Phase::Full, Phase::New] {
+        let visible = scene.pose().clone();
+        assert_eq!(visible.beat, Beat::Open);
+        scene.select(next);
+        assert_eq!(scene.pose().rings, visible.rings);
+        assert_eq!(scene.pose().satellites, visible.satellites);
+        assert_eq!(scene.pose().crests, visible.crests);
+        assert_eq!(scene.pose().moon, visible.moon);
+        scene.advance(2.8);
+    }
+    scene.select(Phase::New);
+    scene.advance(0.81);
+    assert_eq!(scene.pose().beat, Beat::Still);
+    assert_eq!(scene.pose().moon, 0.);
+    assert_eq!(scene.pose().crests, [1., 0., 0., 0.]);
 }

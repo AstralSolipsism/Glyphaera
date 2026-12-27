@@ -48,5 +48,14 @@ fn reject_mixed_pack() {
         *bad.pointer_mut(path).unwrap() = value;
         assert!(load(bad, &png).is_err(), "{path}");
     }
+    for (kind, channel, range) in [("SDF", "R", 2), ("Alpha", "A", 0)] {
+        let mut candidate = valid.clone();
+        let sprite = &mut candidate["sprites"][0];
+        sprite["kind"] = json!(kind);
+        sprite["pxRange"] = json!(range);
+        assert!(load(candidate.clone(), &png).is_err());
+        candidate["sprites"][0]["channels"] = json!(channel);
+        assert!(load(candidate, &png).is_ok());
+    }
     assert_eq!(active.sprites["owl"].rect_px, [2, 2, 4, 4]);
 }

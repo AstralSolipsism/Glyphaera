@@ -1,5 +1,5 @@
 use anyhow::Result;
-use draw::{POSTER_SIZE, Pack, Phase, Poster, Renderer, Scene};
+use draw::{POSTER_SIZE, Pack, Phase, Pose, Poster, Renderer, Scene};
 use image::RgbaImage;
 use std::{fs, path::Path, sync::mpsc};
 
@@ -27,7 +27,7 @@ pub fn replay(index: &[u8], release: &str) -> Result<Vec<Scene>> {
     posters.iter().map(|p| p.restore(release)).collect()
 }
 
-fn capture(renderer: &mut Renderer, scene: &Scene, size: [u32; 2]) -> Result<RgbaImage> {
+fn capture(renderer: &mut Renderer, pose: &Pose, size: [u32; 2]) -> Result<RgbaImage> {
     let [width, height] = size;
     let extent = wgpu::Extent3d {
         width,
@@ -44,11 +44,7 @@ fn capture(renderer: &mut Renderer, scene: &Scene, size: [u32; 2]) -> Result<Rgb
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
-    renderer.paint(
-        scene.pose(),
-        size,
-        &texture.create_view(&Default::default()),
-    );
+    renderer.paint(pose, size, &texture.create_view(&Default::default()));
     let pitch = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
     let buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
@@ -92,10 +88,22 @@ pub async fn export(root: &Path, frames: bool) -> Result<()> {
     let release = pack.release_id.clone();
     let mut renderer = Renderer::new(pack, None, POSTER_SIZE).await?;
     let mut posters = Vec::new();
+    let dir = root.join("frames");
+    if frames {
+        fs::create_dir_all(&dir)?;
+    }
     for id in Phase::ALL {
         let scene = still(id);
         let poster = scene.poster(&release);
-        let pixels = capture(&mut renderer, &scene, poster.size)?;
+        let pixels = capture(&mut renderer, scene.pose(), poster.size)?;
+        if frames {
+            // Hold time, spin and light fixed while inspecting the oblique projection.
+            pixels.save(dir.join(format!("{}-front.png", poster.frame_key)))?;
+            let mut side = scene.pose().clone();
+            side.yaw = 38_f32.to_radians();
+            capture(&mut renderer, &side, poster.size)?
+                .save(dir.join(format!("{}-side.png", poster.frame_key)))?;
+        }
         let encoded =
             webp::Encoder::from_rgba(&pixels, pixels.width(), pixels.height()).encode(88.);
         fs::write(root.join(format!("{}.webp", poster.frame_key)), &*encoded)?;
@@ -105,8 +113,6 @@ pub async fn export(root: &Path, frames: bool) -> Result<()> {
     replay(&index, &release)?;
     fs::write(root.join("posters.json"), index)?;
     if frames {
-        let dir = root.join("frames");
-        fs::create_dir_all(&dir)?;
         let mut scene = still(Phase::New);
         let mut n = 0;
         // Traverse every directed edge once in the same world. Then
@@ -126,15 +132,15 @@ pub async fn export(root: &Path, frames: bool) -> Result<()> {
             Phase::New,
         ];
         let shots = tour.into_iter().map(|id| (id, 38)).chain([
-            (Phase::Quarter, 28),
             (Phase::Gibbous, 28),
+            (Phase::Full, 28),
             (Phase::New, 8),
             (Phase::New, 30),
         ]);
         for (id, count) in shots {
             scene.select(id);
             for _ in 0..count {
-                capture(&mut renderer, &scene, [896, 640])?
+                capture(&mut renderer, scene.pose(), [896, 640])?
                     .save(dir.join(format!("{n:03}.png")))?;
                 scene.advance(0.1);
                 n += 1;

@@ -1,34 +1,91 @@
 use crate::{Bridge, Camera, GAUGE};
 use anyhow::{Result, ensure};
-use atlas::Sprite;
+use atlas::{Kind, Sprite};
 use bevy::math::{Vec2, Vec3, Vec4, Vec4Swizzles};
 use rig::{Disc, Pose};
 use std::{collections::BTreeMap, f32::consts::TAU};
 
+mod ornaments;
+
 type Sprites = BTreeMap<String, Sprite>;
 const LETTERS: [&str; 9] = ["L", "U", "N", "A", "A", "S", "T", "R", "A"];
+const RUNES: [&str; 5] = ["quill", "blackletter", "venus", "L", "S"];
+const LACE: [&str; 4] = ["arch", "scroll", "rosette", "guard"];
+const CROWN: [&str; 4] = ["needle", "spire", "wing", "pendant"];
+const VINES: [&str; 3] = ["cloud", "thorn", "wisp"];
+const SEALS: [&str; 10] = [
+    "latch",
+    "iris",
+    "chalice",
+    "spireSeal",
+    "hourglass",
+    "oracle",
+    "trident",
+    "eclipse",
+    "lyre",
+    "gate",
+];
 const CRESTS: [&str; 4] = ["hound", "owl", "nest", "sphere"];
 const FLARE: f32 = 6.;
 
+fn lace_sectors(span: f32) -> Option<u32> {
+    [4, 6]
+        .into_iter()
+        .find(|&n| (span - TAU / n as f32).abs() <= 1e-6)
+}
+
+#[test]
+fn lace_tiles_a_full_turn() {
+    assert_eq!(lace_sectors(60_f32.to_radians() + f32::EPSILON), Some(6));
+    assert_eq!(lace_sectors(90_f32.to_radians()), Some(4));
+    assert_eq!(lace_sectors(56_f32.to_radians()), None);
+    assert_eq!(lace_sectors(94_f32.to_radians()), None);
+}
+
 pub fn validate(sprites: &Sprites) -> Result<()> {
-    for key in LETTERS {
+    for key in LETTERS.into_iter().chain(RUNES) {
         ensure!(
-            sprites
-                .get(key)
-                .and_then(|s| s.glyph.as_ref())
-                .is_some_and(|g| g.advance > 0.),
+            sprites.get(key).is_some_and(
+                |s| s.kind == Kind::Msdf && s.glyph.as_ref().is_some_and(|g| g.advance > 0.)
+            ),
             "missing letter {key}"
         );
     }
-    ensure!(
-        sprites
-            .get("arch")
-            .and_then(|s| s.slice.as_ref())
-            .is_some_and(|s| s.span > 0.),
-        "missing arch"
-    );
-    for key in CRESTS {
-        ensure!(sprites.contains_key(key), "missing crest {key}");
+    for key in LACE {
+        ensure!(
+            sprites
+                .get(key)
+                .filter(|s| s.kind == Kind::Msdf)
+                .and_then(|s| s.slice.as_ref())
+                .and_then(|s| lace_sectors(s.span))
+                .is_some(),
+            "missing or invalid slice {key}"
+        );
+    }
+    for key in ["chart", "hatch"] {
+        ensure!(
+            sprites
+                .get(key)
+                .is_some_and(|s| s.kind == Kind::Alpha && s.repeat == Some([true; 2])),
+            "missing tile {key}"
+        );
+    }
+    for key in VINES {
+        ensure!(
+            sprites.get(key).is_some_and(|s| s.kind != Kind::Alpha),
+            "missing vine {key}"
+        );
+    }
+    for key in CRESTS
+        .into_iter()
+        .chain(CROWN)
+        .chain(SEALS)
+        .chain(["cipher", "cap", "corner", "wheel", "hand", "roman", "braid"])
+    {
+        ensure!(
+            sprites.get(key).is_some_and(|s| s.kind == Kind::Msdf),
+            "missing engraving {key}"
+        );
     }
     Ok(())
 }
@@ -63,29 +120,34 @@ impl Batch {
             accent: pose.accent,
             size: Vec2::new(size[0] as f32, size[1] as f32),
             vertices: &mut self.vertices,
+            sprites: &self.sprites,
         };
+        pen.vine(pose, 0);
         for (i, d) in pose.rings.iter().copied().enumerate() {
             pen.dial(d, [1., d.spin, pose.arc, i as f32]);
             match i {
                 0 => pen.spokes(d),
-                1 => pen.ribbon(d, &self.sprites),
-                2 => pen.lace(d, &self.sprites["arch"]),
-                3 | 4 => pen.star(d, if i == 3 { 8 } else { 7 }),
-                _ => (),
+                1 => pen.inscription(d),
+                2 => {
+                    for (key, weight) in LACE.into_iter().zip(pose.lace) {
+                        if weight > 0. {
+                            pen.lace(d, &self.sprites[key], weight);
+                        }
+                    }
+                    pen.vine(pose, 1);
+                }
+                3 => pen.knot(d),
+                4 => pen.star(d, 7),
+                _ => pen.bezel(d, pose.arc),
             }
         }
-
+        pen.vine(pose, 2);
         for (a, b, weight) in pose.connections() {
             pen.bridge(a, b, weight);
         }
         for (i, &d) in pose.satellites.iter().enumerate() {
-            if d.opacity > 0. {
-                pen.dial(d, [2., d.spin, pose.mask, GAUGE * 0.5 / d.radius]);
-                pen.star(d, 5 + i);
-                pen.flare(d.center, d.radius * 0.32, d.opacity);
-            }
+            pen.satellite(d, i, pose);
         }
-
         let core = pose.rings[5];
         pen.dial(
             Disc {
@@ -107,6 +169,7 @@ impl Batch {
 
 struct Pen<'a> {
     camera: Camera,
+    sprites: &'a Sprites,
     silver: Vec3,
     accent: Vec3,
     size: Vec2,
@@ -192,7 +255,7 @@ impl Pen<'_> {
         }
         let bridge = Bridge::new(a, b);
         let mut pair = bridge.rails(0.);
-        self.line(pair[0], pair[1], weight * 0.65, 0.65);
+        self.cap(a, pair, weight);
         for n in 1..=40 {
             let next = bridge.rails(n as f32 / 40.);
             for j in 0..2 {
@@ -203,30 +266,34 @@ impl Pen<'_> {
             }
             pair = next;
         }
+        self.cap(b, pair, weight);
     }
 
     fn spokes(&mut self, d: Disc) {
         for k in 0..24 {
             let a = d.spin + TAU * k as f32 / 24.;
-            let tip = if k % 6 == 0 {
-                1.21
-            } else if k % 3 == 0 {
-                1.16
-            } else {
-                1.05
-            };
-            let end = d.point(polar(a, tip * d.radius));
-            for sign in [-1., 1.] {
-                self.line(
-                    d.point(polar(a + sign * 0.018, 0.97 * d.radius)),
-                    end,
-                    0.84,
+            if k % 3 == 0 {
+                let end = d.point(polar(a, 1.17 * d.radius));
+                self.line(d.point(polar(a, 0.42 * d.radius)), end, 0.62, 0.6);
+                let key = CROWN[(k / 3) % CROWN.len()];
+                self.stamp(
+                    key,
+                    d,
+                    polar(a, 1.08 * d.radius),
+                    a,
+                    Vec2::new(0.18, 0.23) * d.radius,
                     1.,
                 );
-            }
-            if k % 3 == 0 {
-                self.line(d.point(polar(a, 0.42 * d.radius)), end, 0.6, 0.8);
-                self.flare(d.point(polar(a, 1.08 * d.radius)), 0.058, 1.);
+                self.flare(d.point(polar(a, 1.08 * d.radius)), 0.072, 1.);
+            } else {
+                self.stamp(
+                    "corner",
+                    d,
+                    polar(a, 1.025 * d.radius),
+                    a + TAU / 8.,
+                    Vec2::splat(0.075 * d.radius),
+                    0.9,
+                );
             }
         }
     }
@@ -239,49 +306,21 @@ impl Pen<'_> {
         }
     }
 
-    fn ribbon(&mut self, d: Disc, sprites: &Sprites) {
-        let glyphs = LETTERS.map(|id| &sprites[id]);
-        let advance = |i: usize| {
-            glyphs[i].glyph.as_ref().unwrap().advance + if i == 3 || i == 8 { 0.95 } else { 0.18 }
-        };
-        let repeat = 12;
-        let arc = TAU / repeat as f32;
-        let em = arc
-            / glyphs
-                .iter()
-                .enumerate()
-                .map(|(i, _)| advance(i))
-                .sum::<f32>();
-        let r = d.radius * 0.922;
-        for k in 0..repeat {
-            let mut angle = d.spin + arc * k as f32;
-            for (i, s) in glyphs.iter().enumerate() {
-                let g = s.glyph.as_ref().unwrap();
-                let up = Vec2::from_angle(angle - em * g.advance * 0.5);
-                let right = -up.perp();
-                let center = up * r * (1. + em * (g.baseline - 0.82));
-                let quad = unit_square()
-                    .map(|p| d.point(center + (up * p.y + right * p.x) * (r * em * 0.5)));
-                self.quad(quad, s.uv, 1., [5., s.px_range, 0., 0.]);
-                angle -= advance(i) * em;
-            }
-        }
-    }
-
-    fn lace(&mut self, d: Disc, s: &Sprite) {
+    fn lace(&mut self, d: Disc, s: &Sprite, weight: f32) {
         let slice = s.slice.as_ref().unwrap();
         let [u, v, x, y] = s.uv;
-        let sectors = (TAU / slice.span).round() as i32;
+        let sectors = lace_sectors(slice.span).unwrap();
+        let span = TAU / sectors as f32;
         for k in 0..sectors {
             for j in 0..32 {
                 let unit = |n| n as f32 / 32.;
-                let a = |n| d.spin + slice.span * (k as f32 + unit(n) - slice.axis);
+                let a = |n| d.spin + span * (k as f32 + unit(n) - slice.axis);
                 let tex = |n| u + (x - u) * if k % 2 == 0 { unit(n) } else { 1. - unit(n) };
                 let at = |n, r| d.point(polar(a(n), d.radius * r));
                 self.quad(
                     [at(j, 0.98), at(j + 1, 0.98), at(j + 1, 0.83), at(j, 0.83)],
                     [tex(j), v, tex(j + 1), y],
-                    0.76,
+                    0.8 * weight,
                     [5., s.px_range, 0., 0.],
                 );
             }

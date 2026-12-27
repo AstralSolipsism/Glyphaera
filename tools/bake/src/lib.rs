@@ -1,7 +1,7 @@
 use anyhow::{Result, bail, ensure};
-use atlas::{Atlas, Glyph, Manifest, Page, Slice, Sprite, digest};
+use atlas::{Atlas, Glyph, Kind, Manifest, Page, Slice, Sprite, digest};
 use image::{ImageFormat, Rgba, RgbaImage};
-use msdfgen::{Bitmap, Contour, EdgeHolder, FillRule, Framing, Point2, Rgb, Shape};
+use msdfgen::{Bitmap, Contour, EdgeHolder, FillRule, Framing, Gray, Point2, Rgb, Shape};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, io::Cursor, path::Path};
 use usvg::tiny_skia_path::{PathSegment, Point};
@@ -20,6 +20,9 @@ pub struct Master {
     id: String,
     family: String,
     size: u32,
+    #[serde(default)]
+    kind: Kind,
+    repeat: Option<[bool; 2]>,
     advance: Option<f32>,
     slice: Option<Slice>,
 }
@@ -78,7 +81,8 @@ fn outlines(group: &usvg::Group, shape: &mut Shape) -> Result<()> {
     Ok(())
 }
 
-fn field(svg: &[u8], size: u32, recipe: &Recipe) -> Result<(Bitmap<Rgb<u8>>, [f32; 4])> {
+fn field(svg: &[u8], master: &Master, recipe: &Recipe) -> Result<(RgbaImage, [f32; 4])> {
+    let size = master.size;
     let tree = usvg::Tree::from_data(svg, &Default::default())?;
     let mut shape = Shape::default();
     outlines(tree.root(), &mut shape)?;
@@ -88,16 +92,42 @@ fn field(svg: &[u8], size: u32, recipe: &Recipe) -> Result<(Bitmap<Rgb<u8>>, [f3
         "invalid outline"
     );
     shape.normalize();
-    shape.edge_coloring_simple(3.0, recipe.seed);
     let scale = size as f64 / 100.;
-    let framing = Framing::new(recipe.range as f64 / scale, scale, 0.);
-    let mut pixels = Bitmap::<Rgb<f32>>::new(size, size);
-    let config = msdfgen::MsdfGeneratorConfig::default();
-    shape.generate_msdf(&mut pixels, framing, config);
-    shape.correct_sign(&mut pixels, framing, FillRule::Odd);
-    shape.correct_msdf_error(&mut pixels, framing, config);
+    // A one-texel transition gives a coverage ramp for the engraving tiles.
+    let range = if master.kind == Kind::Alpha {
+        1.
+    } else {
+        recipe.range
+    };
+    let framing = Framing::new(range as f64 / scale, scale, 0.);
+    let image = if master.kind == Kind::Msdf {
+        shape.edge_coloring_simple(3.0, recipe.seed);
+        let mut pixels = Bitmap::<Rgb<f32>>::new(size, size);
+        let config = msdfgen::MsdfGeneratorConfig::default();
+        shape.generate_msdf(&mut pixels, framing, config);
+        shape.correct_sign(&mut pixels, framing, FillRule::Odd);
+        shape.correct_msdf_error(&mut pixels, framing, config);
+        let bytes: Bitmap<Rgb<u8>> = pixels.convert();
+        RgbaImage::from_fn(size, size, |x, y| {
+            let p = bytes.pixel(x, y);
+            Rgba([p.r, p.g, p.b, 255])
+        })
+    } else {
+        let mut pixels = Bitmap::<Gray<f32>>::new(size, size);
+        shape.generate_sdf(&mut pixels, framing, msdfgen::GeneratorConfig::default());
+        shape.correct_sign(&mut pixels, framing, FillRule::Odd);
+        let bytes: Bitmap<Gray<u8>> = pixels.convert();
+        RgbaImage::from_fn(size, size, |x, y| {
+            let v = bytes.pixel(x, y).v;
+            if master.kind == Kind::Alpha {
+                Rgba([0, 0, 0, v])
+            } else {
+                Rgba([v, 0, 0, 255])
+            }
+        })
+    };
     Ok((
-        pixels.convert(),
+        image,
         [b.left, b.bottom, b.right, b.top].map(|x| x as f32 / 100.),
     ))
 }
@@ -138,25 +168,32 @@ pub fn bake(root: &Path, mut recipe: Recipe) -> Result<(Vec<u8>, Vec<u8>)> {
         ensure!(width <= side && y + width <= side, "page full at {}", m.id);
         let svg = std::fs::read(root.join(format!("{}.svg", m.id)))?;
         inputs.push_str(&digest(&svg));
-        let (bitmap, bounds) = field(&svg, n, &recipe)?;
+        let (bitmap, bounds) = field(&svg, m, &recipe)?;
         let rect_px = [x + pad, y + pad, n, n];
-        for j in 0..n {
-            for i in 0..n {
-                let p = bitmap.pixel(i, j);
-                pixels.put_pixel(x + pad + i, y + pad + j, Rgba([p.r, p.g, p.b, 255]));
+        // Linear sampling at a repeating edge needs texels from the opposite edge.
+        let [rx, ry] = m.repeat.unwrap_or_default();
+        let region = |repeat| if repeat { 0..width } else { pad..pad + n };
+        let sample = |v: u32| (i64::from(v) - i64::from(pad)).rem_euclid(i64::from(n)) as u32;
+        for j in region(ry) {
+            for i in region(rx) {
+                pixels.put_pixel(x + i, y + j, *bitmap.get_pixel(sample(i), sample(j)));
             }
         }
         sprites.push(Sprite {
             id: m.id.clone(),
             family: m.family.clone(),
             page_id: page.page_id.clone(),
-            kind: "MSDF".into(),
-            channels: "RGB".into(),
+            kind: m.kind,
+            channels: m.kind.channels().into(),
             rect_px,
             padding_px: pad,
             uv: page.uv(rect_px),
             pivot: [0.5, 0.5],
-            px_range: recipe.range,
+            px_range: if m.kind == Kind::Alpha {
+                0.
+            } else {
+                recipe.range
+            },
             plane: [0., 0., 1., 1.],
             glyph: m.advance.map(|advance| Glyph {
                 advance,
@@ -164,6 +201,7 @@ pub fn bake(root: &Path, mut recipe: Recipe) -> Result<(Vec<u8>, Vec<u8>)> {
                 bounds,
             }),
             slice: m.slice.clone(),
+            repeat: m.repeat,
         });
         row = row.max(width);
         x += width;

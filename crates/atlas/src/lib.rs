@@ -33,13 +33,33 @@ pub struct Page {
     pub digest: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Kind {
+    #[default]
+    #[serde(rename = "MSDF")]
+    Msdf,
+    #[serde(rename = "SDF")]
+    Sdf,
+    Alpha,
+}
+
+impl Kind {
+    pub fn channels(self) -> &'static str {
+        match self {
+            Self::Msdf => "RGB",
+            Self::Sdf => "R",
+            Self::Alpha => "A",
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sprite {
     pub id: String,
     pub family: String,
     pub page_id: String,
-    pub kind: String,
+    pub kind: Kind,
     pub channels: String,
     pub rect_px: [u32; 4],
     pub padding_px: u32,
@@ -51,6 +71,8 @@ pub struct Sprite {
     pub glyph: Option<Glyph>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slice: Option<Slice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<[bool; 2]>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -86,7 +108,7 @@ impl Page {
     }
 }
 
-/// Stage 1 supports one lossless MSDF page. Publish only after the whole candidate validates.
+/// Publish only after the entire linear page and its sampling metadata validate.
 pub struct Atlas {
     pub id: String,
     pub sprites: BTreeMap<String, Sprite>,
@@ -129,8 +151,8 @@ impl Atlas {
                 s.id
             );
             ensure!(
-                s.kind == "MSDF" && s.channels == "RGB" && s.px_range > 0.,
-                "invalid MSDF for {}",
+                s.channels == s.kind.channels() && (s.kind == Kind::Alpha || s.px_range > 0.),
+                "invalid sampling for {}",
                 s.id
             );
             ensure!(

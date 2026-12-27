@@ -174,7 +174,13 @@ impl Rig {
                 center: Vec3::Y * height
                     + Vec3::Z * mix(depth, depth * 0.24, shell_z, -level * 0.36) * extrude,
                 rotation: Quat::from_scaled_axis(turn * extrude),
-                radius: mix(radius, radius * 0.88, shell_radius, full_radius),
+                // Keep the bezel outside the fixed lunar disc in every layout.
+                radius: mix(
+                    radius,
+                    if i == 5 { radius } else { radius * 0.88 },
+                    shell_radius,
+                    full_radius,
+                ),
                 spin: time * speed + i as f32 * 0.34,
                 opacity: 1.,
             }
@@ -191,7 +197,13 @@ impl Rig {
                 bearing.to_radians(),
             );
             let radial = Vec2::from_angle(a);
-            let xy = radial * mix(0.76, orbit, SHELL_RADIUS * sin, distance);
+            let xy = radial
+                * mix(
+                    0.92 + 0.11 * azimuth.cos(),
+                    orbit,
+                    SHELL_RADIUS * sin,
+                    distance,
+                );
             let depth = mix(0.12, z, SHELL_RADIUS * cos, z * 0.6);
             let fold = mix(0., angle, polar, 18.);
             Disc {
@@ -202,7 +214,7 @@ impl Rig {
                 ),
                 radius: radius * mix(0.54, 1., 0.72, 0.76),
                 spin: a - time * (0.12 + i as f32 * 0.02),
-                opacity: mix(if i == 2 { 0.9 } else { 0. }, 1., 1., 0.95).clamp(0., 1.),
+                opacity: mix(1., 1., 1., 0.95).clamp(0., 1.),
             }
         });
         let silver = (Vec3::new(174., 184., 204.) * light.x
@@ -221,6 +233,7 @@ impl Rig {
             arc: mix(0.82, 0.59, 0.72, 0.93) * TAU,
             moon: light.dot(Vec4::new(0., 0.5, 0.75, 1.)).clamp(0., 1.),
             crests: crests.to_array(),
+            lace: layout.clamp(Vec4::ZERO, Vec4::ONE).to_array(),
             silver,
             accent: silver.lerp(Vec3::new(214., 182., 118.) / 255., crests.w),
             noise: time * 0.25,
@@ -314,6 +327,7 @@ pub struct Pose {
     pub extrude: f32,
     pub moon: f32,
     pub crests: [f32; 4],
+    pub lace: [f32; 4],
     pub silver: Vec3,
     pub accent: Vec3,
     pub mask: f32,
