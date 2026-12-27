@@ -328,9 +328,17 @@ fn polar(a: f32, r: f32) -> Vec2 {
 }
 
 #[cfg(test)]
-fn layers_at(pose: &Pose, plane: usize, paint: impl FnOnce(&mut Pen)) -> [Vec<Vertex>; 3] {
+fn layers_at(
+    pose: &Pose,
+    source: Option<usize>,
+    plane: usize,
+    paint: impl FnOnce(&mut Pen),
+) -> [Vec<Vertex>; 3] {
     let mut batch = Batch::new(Sprites::new());
     let mut pen = batch.pen(pose, crate::POSTER_SIZE);
+    if let Some(i) = source {
+        pen.bias = pen.planes[i].bias;
+    }
     // Isolate the chosen disc's back, coplanar and front layers.
     pen.planes = &mut pen.planes[plane..=plane];
     paint(&mut pen);
@@ -344,7 +352,7 @@ fn meridian_splits_around_the_lunar_plane() {
     for yaw in [pose.yaw, 38_f32.to_radians(), 142_f32.to_radians()] {
         pose.yaw = yaw;
         let camera = Camera::new(&pose, crate::POSTER_SIZE);
-        let [back, moon, front] = layers_at(&pose, 5, |pen| {
+        let [back, moon, front] = layers_at(&pose, None, 5, |pen| {
             pen.ring_face(ring, 1, &pose);
             pen.dial(pose.rings[5], [3., pose.moon, 0., 0.]);
         });
@@ -366,16 +374,34 @@ fn meridian_splits_around_the_lunar_plane() {
 }
 
 #[test]
-fn lunar_band_settles_behind_the_bezel_before_the_flat_beat() {
+fn rings_and_satellites_keep_their_order_across_the_flat_beat() {
     let mut rig = rig::Rig::new(rig::Phase::Gibbous);
     rig.select(rig::Phase::Quarter, 0.);
     for t in [0.95 - 1. / 60., 0.95, 2.25, 2.25 + 1. / 60.] {
         let pose = rig.pose(t);
-        let [behind, tied, front] = layers_at(&pose, 3, |pen| {
+        let lace = |pen: &mut Pen| pen.ring_face(pose.rings[2], 2, &pose);
+        for (plane, expected) in [(2, [0, 6, 0]), (3, [6, 0, 0])] {
+            let layers = layers_at(&pose, Some(2), plane, lace);
+            assert_eq!(
+                layers.each_ref().map(Vec::len),
+                expected,
+                "lace vs plane {plane} at {t}"
+            );
+        }
+        let [behind, tied, front] = layers_at(&pose, None, 3, |pen| {
             pen.ring_face(pose.rings[5], 5, &pose);
         });
         assert!(behind.is_empty() && tied.is_empty());
         assert_eq!(front.len(), 6, "bezel split at {t}");
+        let iris = pose.satellites[1];
+        let layers = layers_at(&pose, Some(pose.rings.len()), 5, |pen| {
+            pen.dial(iris, [2., iris.spin, pose.mask, 0.]);
+        });
+        assert_eq!(
+            layers.each_ref().map(Vec::len),
+            [0, 0, 6],
+            "iris vs bezel at {t}"
+        );
     }
 }
 
@@ -385,7 +411,7 @@ fn satellite_changes_sides_when_viewed_from_behind() {
     let glass = pose.satellites[4];
     for (yaw, expected) in [(0., [0, 0, 6]), (TAU * 0.5, [6, 0, 0])] {
         pose.yaw = yaw;
-        let layers = layers_at(&pose, 5, |pen| {
+        let layers = layers_at(&pose, None, 5, |pen| {
             pen.dial(glass, [2., glass.spin, pose.mask, 0.])
         });
         assert_eq!(layers.each_ref().map(Vec::len), expected);
@@ -396,7 +422,7 @@ fn satellite_changes_sides_when_viewed_from_behind() {
 fn flare_stays_on_its_tilted_satellite() {
     let pose = rig::Rig::new(rig::Phase::Gibbous).pose(7.75);
     for (i, d) in pose.satellites.iter().enumerate() {
-        let layers = layers_at(&pose, pose.rings.len() + i, |pen| {
+        let layers = layers_at(&pose, None, pose.rings.len() + i, |pen| {
             pen.flare(d.center, d.radius * 0.17, d.opacity);
         });
         assert_eq!(layers.each_ref().map(Vec::len), [0, 6, 0]);
@@ -408,7 +434,7 @@ fn diagonal_cut_keeps_both_corners_on_each_half() {
     let mut pose = rig::Rig::new(rig::Phase::Gibbous).pose(7.75);
     pose.tilt = 0.;
     pose.yaw = 0.;
-    let layers = layers_at(&pose, 5, |pen| {
+    let layers = layers_at(&pose, None, 5, |pen| {
         let points = unit_square().map(|p| p.extend((p.x + p.y) * 0.25));
         pen.quad(points, [-1., 1., 1., -1.], 1., [0.; 4]);
     });
@@ -419,7 +445,7 @@ fn diagonal_cut_keeps_both_corners_on_each_half() {
 fn wide_stroke_reaches_zero_coverage_inside_quad() {
     let pose = rig::Rig::new(rig::Phase::Quarter).pose(0.);
     let center = pose.rings[5].center;
-    let [back, vertices, front] = layers_at(&pose, 5, |pen| {
+    let [back, vertices, front] = layers_at(&pose, None, 5, |pen| {
         pen.line(center, center + Vec3::X, 1., 2.4);
     });
     assert!(back.is_empty() && front.is_empty());
