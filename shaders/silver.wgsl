@@ -21,6 +21,7 @@ const TAU = 6.283185307;
 const WATCH = 9.;
 const LUNATION = 10.;
 const INTAGLIO = 11.;
+const CORONA = 12.;
 
 fn hash(p: vec3f) -> f32 {
     var h = fract(p*vec3f(0.1031,0.1030,0.0973));
@@ -88,6 +89,19 @@ fn fragment(in:Fragment) -> @location(0) vec4f {
 
     if q.x < 0.5 {
         return vec4f(silver,weight*stroke(p.y,q.y,1.));
+    }
+    if q.x == CORONA {
+        // A narrow leading edge and a fading arc in the disc's own plane.
+        let head = q.yz;
+        let ahead = dot(p,vec2f(-head.y,head.x));
+        let tail = smoothstep(-0.65,0.98,dot(p,head))*(1.-smoothstep(0.,0.18,ahead));
+        let offset = (r-1.)/q.w;
+        let halo = exp2(-2.5*offset*offset);
+        let glint = exp2(-8.*dot(p-head,p-head));
+        let line = stroke(r-1.,3.,unit);
+        let glow = (0.73*halo+line)*tail+glint*halo;
+        let tint = mix(silver*silver,vec3f(1.),max(line,glint));
+        return vec4f(tint,weight*min(glow,1.));
     }
     if q.x == LUNATION {
         // Complete eight-phase cycles meet across the atan2 seam.
