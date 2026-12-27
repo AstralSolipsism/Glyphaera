@@ -144,6 +144,32 @@ fn gibbous_letter_band_crosses_lower_crest() {
 }
 
 #[test]
+fn gibbous_seals_keep_clear_of_the_moon_and_frame() {
+    let mut rig = Rig::new(Phase::Gibbous);
+    rig.select(Phase::Quarter, 0.);
+    let [tip, iris, _, island, glass] = rig.pose(0.).satellites;
+    assert!(iris.radius > glass.radius && glass.radius > tip.radius);
+    assert!(iris.radius > 3. * island.radius);
+
+    // The polar watch used to fold into the moon. Unrolling all the way
+    // to the equator instead would crop the enlarged iris at the top.
+    for n in 0..=57 {
+        let pose = rig.pose(n as f64 / 60.);
+        let camera = Camera::new(&pose, POSTER_SIZE);
+        for disc in pose.satellites {
+            let moon = disc.rotation.inverse() * (pose.rings[5].center - disc.center);
+            let gap = (moon.truncate().length() - disc.radius).max(0.);
+            assert!(gap.hypot(moon.z) > 0.285, "moon at frame {n}");
+            for k in 0..32 {
+                let radial = Vec2::from_angle(std::f32::consts::TAU * k as f32 / 32.);
+                let p = camera.clip(disc.point(radial * disc.radius));
+                assert!(p.x.abs().max(p.y.abs()) < p.w, "cropped at frame {n}");
+            }
+        }
+    }
+}
+
+#[test]
 fn shared_arc_clears_moon_as_globe_flattens() {
     let mut rig = Rig::new(Phase::Gibbous);
     rig.select(Phase::Quarter, 0.);

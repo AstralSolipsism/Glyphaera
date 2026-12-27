@@ -2,7 +2,7 @@ use crate::{Bridge, Camera, GAUGE};
 use anyhow::{Result, ensure};
 use atlas::{Kind, Sprite};
 use bevy::math::{Vec2, Vec3, Vec4, Vec4Swizzles};
-use rig::{Disc, Link, Pose};
+use rig::{Disc, Link, Phase, Pose};
 use std::{collections::BTreeMap, f32::consts::TAU};
 
 mod ornaments;
@@ -28,6 +28,8 @@ const SEALS: [&str; 10] = [
 const CRESTS: [&str; 4] = ["hound", "owl", "nest", "sphere"];
 const FLARE: f32 = 6.;
 const WATCH: f32 = 9.;
+const LUNATION: f32 = 10.;
+const INTAGLIO: f32 = 11.;
 
 fn lace_sectors(span: f32) -> Option<u32> {
     [4, 6]
@@ -222,6 +224,7 @@ impl Batch {
         self.layers.resize_with(self.planes.len() * 2 + 1, Vec::new);
         Pen {
             camera,
+            globe: pose.lace[Phase::Gibbous as usize],
             silver: pose.silver,
             accent: pose.accent,
             size: Vec2::new(size[0] as f32, size[1] as f32),
@@ -249,7 +252,7 @@ impl Batch {
                 }
                 3 => pen.knot(d),
                 4 => pen.star(d, 7),
-                _ => pen.bezel(d, pose.arc),
+                _ => pen.bezel(d, pose),
             }
         }
         pen.vine(pose, 2);
@@ -284,6 +287,7 @@ impl Batch {
 
 struct Pen<'a> {
     camera: Camera,
+    globe: f32,
     sprites: &'a Sprites,
     silver: Vec3,
     accent: Vec3,
@@ -503,6 +507,7 @@ impl Pen<'_> {
     }
 
     fn spokes(&mut self, d: Disc) {
+        let contrast = 1. - self.globe * 0.78;
         for k in 0..24 {
             let a = d.spin + TAU * k as f32 / 24.;
             if k % 3 == 0 {
@@ -515,9 +520,9 @@ impl Pen<'_> {
                     polar(a, 1.08 * d.radius),
                     a,
                     Vec2::new(0.18, 0.23) * d.radius,
-                    1.,
+                    contrast,
                 );
-                self.flare(d.point(polar(a, 1.08 * d.radius)), 0.072, 1.);
+                self.flare(d.point(polar(a, 1.08 * d.radius)), 0.072, contrast);
             } else {
                 self.stamp(
                     "corner",
@@ -525,7 +530,7 @@ impl Pen<'_> {
                     polar(a, 1.025 * d.radius),
                     a + TAU / 8.,
                     Vec2::splat(0.075 * d.radius),
-                    0.9,
+                    0.9 * contrast,
                 );
             }
         }
