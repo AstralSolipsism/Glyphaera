@@ -4,9 +4,10 @@ mod geometry;
 mod mesh;
 mod renderer;
 
-pub use generate::{generate, motions, wireframes};
+pub use generate::{dress, generate, motions, studies, wireframes};
 pub use geometry::{Bridge, Camera, GAUGE};
 pub use renderer::Renderer;
+pub use rig::Style;
 pub type Formation = rig::Formation;
 pub type Phase = rig::Phase;
 pub type Beat = rig::Beat;

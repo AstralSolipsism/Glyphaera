@@ -461,6 +461,20 @@ impl Pen<'_> {
     }
 
     pub(super) fn drawing(&mut self, mut d: Disc, drawing: &Drawing, pose: &Pose) {
+        let mut pixels = self.camera.mounted(d).pixel_radius(self.size);
+        if drawing.border {
+            if !drawing.wireframe && pixels >= 80. {
+                match self.style {
+                    Some(rig::Style::Frost) => {
+                        self.inscription(d, super::RUNES, if pixels < 160. { 8 } else { 12 })
+                    }
+                    Some(rig::Style::Amber) => self.lace(d, &self.sprites["scroll"], 1., 0.),
+                    None => (),
+                }
+            }
+            d.radius *= 0.8;
+            pixels *= 0.8;
+        }
         d.rotation *= bevy::math::Quat::from_rotation_z(d.spin);
         let areas: Vec<_> = drawing
             .regions
@@ -474,6 +488,19 @@ impl Pen<'_> {
         let point = |xy: Vec2| d.point(xy * d.radius);
         for (stroke, path) in strokes.iter().zip(&drawing.paths) {
             let masks: Vec<_> = path.behind.iter().map(|&i| areas[i]).collect();
+            let width = if self.style.is_none() || drawing.wireframe {
+                path.width
+            } else {
+                // Subpixel teeth and underpasses need thinner ink on nested mounts.
+                let scale = (pixels / 390.).min(1.);
+                match path.shape {
+                    Shape::Knot { gap, .. } => path.width.min(gap * pixels * 0.6),
+                    Shape::Gears { .. } | Shape::Ticks { .. } | Shape::Ratchet { .. } => {
+                        (path.width * scale).max(0.75).min(path.width)
+                    }
+                    _ => path.width * scale.sqrt().max(0.55),
+                }
+            };
             stroke.visible(&masks, |a, b| {
                 // Cover the subpixel wedges between consecutive chords of a curve.
                 let fringe = if !matches!(
@@ -487,12 +514,25 @@ impl Pen<'_> {
                 } else {
                     Vec2::ZERO
                 };
-                self.line(point(a - fringe), point(b + fringe), 1., path.width)
+                self.line(point(a - fringe), point(b + fringe), 1., width)
             });
             for &anchor in &stroke.anchors {
                 self.area(d, anchor, None, 0., false);
                 if !drawing.wireframe {
                     let axis = anchor.center.to_angle();
+                    if self.style == Some(rig::Style::Amber)
+                        && matches!(path.shape, Shape::Gears { .. })
+                    {
+                        self.stamp(
+                            "wheel",
+                            d,
+                            anchor.center * d.radius,
+                            axis,
+                            Vec2::splat(1.8 * anchor.radius * d.radius),
+                            1.,
+                        );
+                        continue;
+                    }
                     for side in [-1., 1.] {
                         let offset = polar(axis, anchor.radius);
                         self.stamp(
@@ -521,7 +561,7 @@ impl Pen<'_> {
                 .zip(&region.seals)
             {
                 self.area(d, seat, None, 0., false);
-                if drawing.wireframe {
+                if drawing.wireframe || (self.style.is_some() && pixels * seat.radius < 8.) {
                     continue;
                 }
                 let center = seat.center * d.radius;

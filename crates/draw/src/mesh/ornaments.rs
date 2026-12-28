@@ -512,7 +512,7 @@ impl Pen<'_> {
         self.intaglio(inset(petal, a, 0.62, 0.32), "lyre");
     }
 
-    pub(super) fn child(&mut self, d: Disc, child: &rig::Child, mask: f32) {
+    pub(super) fn child(&mut self, d: Disc, child: &rig::Child, mask: f32, wire: bool) {
         let rim = if child.instance.is_some() {
             0.
         } else {
@@ -526,11 +526,24 @@ impl Pen<'_> {
                 self.dial(d, [super::PLATE, d.spin, 0., gap_deg.to_radians() * 0.5])
             }
         }
+        if wire {
+            return;
+        }
         if let Some(tile) = &child.tile {
             self.tile(d, tile);
         }
         if let Some(seal) = &child.seal {
-            self.inscription(concentric(d, 0.88, 1.), RUNES, 6);
+            let rim = concentric(d, 0.88, 1.);
+            if let Some(style) = self.style {
+                if self.camera.mounted(d).pixel_radius(self.size) >= 58. {
+                    match style {
+                        rig::Style::Amber => self.inscription(rim, LETTERS, 3),
+                        rig::Style::Frost => self.inscription(rim, RUNES, 5),
+                    }
+                }
+            } else {
+                self.inscription(rim, RUNES, 6);
+            }
             self.intaglio(concentric(d, 0.68, 1.), seal);
         }
         if let Some(tip) = &child.finial {

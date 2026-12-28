@@ -139,6 +139,7 @@ fn shade(in:Fragment) -> vec4f {
     let weight = in.ink.a*fade;
 
     if q.x < 0.5 {
+        emission = mix(ICE,GOLD,q.w)*q.z;
         return vec4f(silver,weight*stroke(p.y,q.y,1.));
     }
     if q.x == BEAM {
@@ -313,7 +314,8 @@ fn shade(in:Fragment) -> vec4f {
         }
         if q.x == INTAGLIO {
             let disk = 1.-smoothstep(0.95,1.,length(in.local));
-            return vec4f(mix(silver*fade,DARK,coverage),disk*in.ink.a);
+            emission = mix(ICE,GOLD,q.w)*q.z*(1.-coverage);
+            return vec4f(mix(silver*max(fade,1.65*q.z),DARK,coverage),disk*in.ink.a);
         }
         if q.x < CREST {
             let hue = mix(ICE,GOLD,q.w);

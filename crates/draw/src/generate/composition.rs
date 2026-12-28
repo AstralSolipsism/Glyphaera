@@ -621,6 +621,109 @@ fn transfers(vault: &Value, tide: &Value) -> Vec<(&'static str, Value)> {
     ]
 }
 
+/// Dress a generated drawing tree before export. Keep the seat count and
+/// region polarity. Empty plates may accept a seal, occupied ones never do.
+pub fn dress(score: &mut Value, style: rig::Style) -> Result<()> {
+    use crate::mesh::SEALS;
+    use serde::Deserialize;
+    rig::Formation::deserialize(&*score)?;
+    let mut seals = SEALS.into_iter().cycle().skip(match style {
+        rig::Style::Frost => 0,
+        rig::Style::Amber => SEALS.len() / 2,
+    });
+    fn apply(score: &mut Value, style: rig::Style, seals: &mut impl Iterator<Item = &'static str>) {
+        score["style"] = json!(style);
+        for ring in score["rings"].as_array_mut().unwrap() {
+            let Some(d) = ring.pointer_mut("/motif/drawing") else {
+                continue;
+            };
+            d["wireframe"] = false.into();
+            if let Some(regions) = d.get_mut("regions").and_then(Value::as_array_mut) {
+                for region in regions {
+                    if let Some(keys) = region.get_mut("seals").and_then(Value::as_array_mut) {
+                        for key in keys {
+                            *key = json!(seals.next().unwrap());
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(children) = score.get_mut("children").and_then(Value::as_array_mut) {
+            for seat in children {
+                if seat["face"] == "plate"
+                    && seat["instance"].is_null()
+                    && seat["scale"].as_f64().unwrap() >= 0.06
+                {
+                    seat["seal"] = json!(seals.next().unwrap());
+                }
+            }
+        }
+        if let Some(locals) = score.get_mut("formations").and_then(Value::as_object_mut) {
+            for local in locals.values_mut() {
+                apply(local, style, seals);
+            }
+        }
+    }
+    apply(score, style, &mut seals);
+    Ok(())
+}
+
+/// Matching large and nested examples for the same style pass.
+pub fn studies() -> Result<Vec<(&'static str, Value)>> {
+    let framed = |shape| {
+        let mut s = score(vec![circle(1.)], vec![path(shape, 0.94, 90., 3.)]);
+        s["rings"][0]["motif"]["drawing"]["border"] = true.into();
+        s
+    };
+    let star = |tips| framed(json!({"star":{"tips":tips,"inner":0.44}}));
+    let rose = |frequency| framed(json!({"rose":{"frequency":frequency}}));
+    let knot = load(include_bytes!("../../../rig/drawings/braid.json"))?;
+    let gears = load(include_bytes!("../../../rig/drawings/clockwork.json"))?;
+    let window = load(include_bytes!("../../../rig/drawings/window.json"))?;
+    let mut small_knot = knot.clone();
+    small_knot["rings"][0]["motif"]["drawing"]["paths"][0]["shape"]["knot"]["lobes"] = 3.into();
+    let mut small_gears = gears.clone();
+    let train = &mut small_gears["rings"][0]["motif"]["drawing"]["paths"];
+    train[0]["shape"]["gears"]["follower"] = 22.into();
+    train[2]["shape"]["ticks"]["count"] = 60.into();
+    let mut cluster = score(vec![circle(0.57), circle(0.54)], vec![]);
+    chain(
+        &mut cluster,
+        [
+            (0.45, Some(star(11))),
+            (0.32, Some(rose(4))),
+            (0.39, Some(small_knot)),
+            (0.47, Some(small_gears)),
+        ],
+        |t| Vec2::new((t - 0.5) * 2.32, 0.37 * (t * 3. * PI).cos()),
+        Some(0.044),
+    );
+    mount(
+        &mut cluster,
+        "lower",
+        Vec2::new(-1.09, -0.62),
+        0.21,
+        -0.26,
+        None,
+    );
+    cluster["links"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"from":"node0","to":"lower","power":"always","bend":0.26}));
+    Ok(vec![
+        ("star", star(7)),
+        ("rose", rose(5)),
+        ("knot", knot),
+        ("gears", gears),
+        ("window", window),
+        ("cluster", cluster),
+        (
+            "vault",
+            load(include_bytes!("../../../rig/routes/vault.json"))?,
+        ),
+    ])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
