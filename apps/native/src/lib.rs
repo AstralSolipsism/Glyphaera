@@ -49,7 +49,7 @@ fn replay_with(index: &[u8], release: &str, formation: &Formation) -> Result<Vec
         .collect()
 }
 
-fn capture(renderer: &mut Renderer, pose: &Pose, size: [u32; 2]) -> Result<RgbaImage> {
+pub fn capture(renderer: &mut Renderer, pose: &Pose, size: [u32; 2]) -> Result<RgbaImage> {
     let [width, height] = size;
     let extent = wgpu::Extent3d {
         width,

@@ -1,5 +1,5 @@
 mod composition;
-pub use composition::wireframes;
+pub use composition::{motions, wireframes};
 
 use crate::mesh::{CROWN, LACE, SEALS, TILES};
 use anyhow::Result;

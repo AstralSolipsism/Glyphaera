@@ -27,6 +27,15 @@ fn reject_invalid_route_anchors_before_sampling() {
     }
 }
 
+fn motion(name: &str) -> Rig {
+    let (_, config) = crate::motions()
+        .unwrap()
+        .into_iter()
+        .find(|(id, _)| *id == name)
+        .unwrap();
+    score(&serde_json::to_vec(&config).unwrap())
+}
+
 // Recover the actual projected endpoints from the two triangles of a stroke.
 fn ends(v: &[Vertex]) -> [Vec4; 2] {
     let p = |i: usize| Vec4::from_array(v[i].clip);
@@ -35,8 +44,12 @@ fn ends(v: &[Vertex]) -> [Vec4; 2] {
 
 #[test]
 fn moving_plates_occlude_two_independent_triangles() {
+    check_vault(score(VAULT));
+    check_vault(motion("g7"));
+}
+
+fn check_vault(mut rig: Rig) {
     let mut batch = fixture_batch();
-    let mut rig = score(VAULT);
     let initial = rig.pose(0.);
     rig.select(Phase::Quarter, 0.);
     let flat = rig.pose(1.75);
@@ -45,7 +58,10 @@ fn moving_plates_occlude_two_independent_triangles() {
     let final_pose = rig.pose(6.);
     assert!(flat.satellites[4].center.x > initial.satellites[4].center.x);
     assert!(final_pose.satellites[3].center.x < initial.satellites[3].center.x);
-    for mut pose in [initial.clone(), flat, rig.pose(3.), final_pose] {
+    let open = rig.pose(3.7);
+    rig.select(Phase::Full, 3.7);
+    assert_eq!(open.satellites, rig.pose(3.7).satellites);
+    for mut pose in [initial.clone(), flat, rig.pose(4.2), open, final_pose] {
         let seats = &pose.satellites;
         assert_eq!(seats.len(), 6);
         for (seat, old) in seats[..3].iter().zip(&initial.satellites) {
@@ -67,6 +83,7 @@ fn moving_plates_occlude_two_independent_triangles() {
             let plates = quads(PLATE);
             assert_eq!((beams.len(), plates.len()), (6, 6));
             assert!(beams[2] < plates[0] && beams[5] < plates[3]);
+            assert!(beams[2] < beams[3] && plates[2] < plates[3]);
             for (index, (i, j)) in
                 beams
                     .into_iter()
@@ -95,23 +112,52 @@ fn strokes(batch: &mut Batch, pose: &Pose, width: f32) -> Vec<[Vec4; 2]> {
 fn fork_tracks_both_ends_without_an_extra_seat() {
     let mut batch = fixture_batch();
     for (phase, moved) in [(Phase::Quarter, 0), (Phase::Gibbous, 1)] {
-        let mut rig = score(FORK);
-        let initial = rig.pose(0.);
-        rig.select(phase, 0.);
-        let pose = rig.pose(4.);
-        let seats = &pose.satellites;
-        assert_eq!(seats.len(), 3);
-        assert_ne!(seats[moved], initial.satellites[moved]);
-        let camera = Camera::new(&pose, POSTER_SIZE);
-        let lines = strokes(&mut batch, &pose, 1.5);
-        assert_eq!(lines.len(), 2);
-        let at = seats[0].center * 0.62 + seats[1].center * 0.38;
-        assert!(
-            lines
-                .into_iter()
-                .any(|[tap, tip]| tap.abs_diff_eq(camera.clip(at), 1e-5)
-                    && tip.abs_diff_eq(camera.clip(seats[2].center), 1e-5))
-        );
+        for mut rig in [score(FORK), motion("fork")] {
+            let initial = rig.pose(0.);
+            rig.select(phase, 0.);
+            for pose in [rig.pose(1.6), rig.pose(2.95), rig.pose(4.)] {
+                let seats = &pose.satellites;
+                assert_eq!(seats.len(), 3);
+                assert_ne!(seats[moved], initial.satellites[moved]);
+                let camera = Camera::new(&pose, POSTER_SIZE);
+                let lines = strokes(&mut batch, &pose, 1.5);
+                assert_eq!(lines.len(), 2);
+                let at = seats[0].center * 0.62 + seats[1].center * 0.38;
+                assert!(
+                    lines
+                        .into_iter()
+                        .any(|[tap, tip]| tap.abs_diff_eq(camera.clip(at), 1e-5)
+                            && tip.abs_diff_eq(camera.clip(seats[2].center), 1e-5))
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn band_and_spine_share_both_tips_through_a_redirect() {
+    let mut batch = fixture_batch();
+    let mut rig = motion("g8");
+    rig.select(Phase::Gibbous, 0.);
+    for t in [0., 1.5, 2.92, 3.3, 4.5, 6.] {
+        if t == 2.92 {
+            rig.select(Phase::Quarter, t);
+        }
+        let mut pose = rig.pose(t);
+        for yaw in [0., 38_f32.to_radians()] {
+            pose.yaw = yaw;
+            let band = strokes(&mut batch, &pose, 3.5);
+            let spine = strokes(&mut batch, &pose, 1.2);
+            for tip in [spine[0][0], spine.last().unwrap()[1]] {
+                assert_eq!(
+                    band.iter()
+                        .flatten()
+                        .filter(|p| p.abs_diff_eq(tip, 1e-5))
+                        .count(),
+                    2
+                );
+            }
+        }
     }
 }
 
@@ -239,4 +285,38 @@ fn nearly_coincident_seats_do_not_add_a_full_turn() {
         pen.arc(Vec3::ZERO, Vec3::new(1., 0., 3.) * 1e-9, Vec3::ONE, 1., 1.);
     });
     assert!(behind.is_empty() && !front.is_empty());
+}
+
+#[test]
+fn spatial_scores_keep_their_mounts_across_reversals_and_redirects() {
+    fn same_mounts(before: &Pose, after: &Pose) {
+        assert_eq!(before.rings, after.rings);
+        assert_eq!(before.satellites, after.satellites);
+        assert!(before.links().eq(after.links()));
+        assert_eq!(before.instances.len(), after.instances.len());
+        for ((i, a), (j, b)) in before.instances.iter().zip(&after.instances) {
+            assert_eq!(i, j);
+            same_mounts(a, b);
+        }
+    }
+    for (_, config) in crate::motions().unwrap() {
+        let mut rig = score(&serde_json::to_vec(&config).unwrap());
+        let formation = rig.pose(0.).formation;
+        rig.select(Phase::Gibbous, 0.);
+        for (time, target) in [
+            (0.46, Phase::New),
+            (1.5, Phase::Full),
+            (3., Phase::Gibbous),
+            (5., Phase::Quarter),
+        ] {
+            let before = rig.pose(time);
+            rig.select(target, time);
+            same_mounts(&before, &rig.pose(time));
+        }
+        rig.select(Phase::Quarter, 5.4);
+        assert_eq!(
+            rig.pose(8.61),
+            Rig::with_formation(Phase::Quarter, formation).pose(8.61)
+        );
+    }
 }

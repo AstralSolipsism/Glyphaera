@@ -1,0 +1,65 @@
+//! Export matching camera pairs, or record the loaded formation at 24 fps.
+use anyhow::{Context, Result};
+use draw::{Formation, POSTER_SIZE, Phase, Renderer, Scene};
+use std::{
+    env, fs,
+    io::{self, Write},
+    path::PathBuf,
+};
+
+fn views(renderer: &mut Renderer, scene: &Scene) -> Result<[image::RgbaImage; 2]> {
+    let mut pose = scene.pose().clone();
+    pose.yaw = 0.;
+    let front = native::capture(renderer, &pose, POSTER_SIZE)?;
+    pose.yaw = 38_f32.to_radians();
+    Ok([front, native::capture(renderer, &pose, POSTER_SIZE)?])
+}
+
+fn record(renderer: &mut Renderer, formation: &Formation) -> Result<()> {
+    let mut scene = Scene::with_formation(Phase::New, 0., formation);
+    let mut stream = io::BufWriter::new(io::stdout().lock());
+    let pitch = POSTER_SIZE[0] as usize * 4;
+    for frame in 0..312 {
+        // Settle, reverse during close, redirect during open, then repeat.
+        match frame {
+            12 | 119 => scene.select(Phase::Gibbous),
+            108 | 222 | 234 => scene.select(Phase::Quarter),
+            150 => scene.select(Phase::Full),
+            _ => {}
+        }
+        let [front, side] = views(renderer, &scene)?;
+        for (left, right) in front.chunks_exact(pitch).zip(side.chunks_exact(pitch)) {
+            stream.write_all(left)?;
+            stream.write_all(right)?;
+        }
+        scene.advance(1. / 24.);
+    }
+    stream.flush()?;
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    let mut args = env::args().skip(1);
+    let root = PathBuf::from(args.next().context("expected atlas directory")?);
+    let pack = native::load(&root)?;
+    let formation = pack.formation.clone();
+    let mut renderer = pollster::block_on(Renderer::new(pack, None, POSTER_SIZE))?;
+    match args.next().as_deref() {
+        Some("--record") => return record(&mut renderer, &formation),
+        None => (),
+        _ => anyhow::bail!("motion <pack-directory> [--record]"),
+    }
+    let out = root.join("motions");
+    fs::create_dir(&out)?;
+    for (name, score) in draw::motions()? {
+        let dir = out.join(name);
+        fs::create_dir(&dir)?;
+        let config = serde_json::to_vec_pretty(&score)?;
+        fs::write(dir.join("formation.json"), &config)?;
+        let scene = Scene::with_formation(Phase::Gibbous, 0., &Formation::parse(&config)?);
+        let [front, side] = views(&mut renderer, &scene)?;
+        front.save(dir.join("front.png"))?;
+        side.save(dir.join("side.png"))?;
+    }
+    Ok(())
+}

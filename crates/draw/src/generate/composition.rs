@@ -256,6 +256,124 @@ fn scallop(n: usize, wheel: Value) -> Value {
     cusp
 }
 
+// The reference fixes the stack, not its motion. Retract the floor toward
+// the axis as it levels so its lower edge stays inside the common camera.
+fn instrument(slope: f32, offset: f32, floor: Value, angle: f32) -> Value {
+    let mut sky = astrolabe(0., offset, floor, 0.);
+    for (i, ring) in sky["rings"].as_array_mut().unwrap()[2..]
+        .iter_mut()
+        .enumerate()
+    {
+        let n = i as i32;
+        ring["fold_deg"] = json!([12 * n, 45 - 44 * n, 68, 65 * n - 65]);
+    }
+    let seats = sky["children"].as_array_mut().unwrap();
+    let floor = &mut seats[0];
+    floor["offset"] = json!([0, 0, 0]);
+    floor["unfold"] = json!([
+        [0, -0.12, -0.42],
+        [0, -0.4, -0.26],
+        [0, -0.65, 0],
+        [0, -0.55, 0.18]
+    ]);
+    floor["fold_delta_deg"] = json!([10, 43, angle, 58]);
+    floor["speed"] = 0.18.into();
+    floor["face"] = json!({"open":{"gap_deg":32}});
+    let high = &mut seats[1];
+    high["scale"] = 0.34.into();
+    high["shift"] = json!([[-offset, -0.26], [0.14, -0.32], [0, 0], [-offset, 0.1]]);
+    high["unfold"] = json!([[0, 0, 0.46], [0, 0, 0.22], [0, 0, 0], [0, 0, -0.22]]);
+    high["fold_delta_deg"] = json!([-12, -36, slope, -51]);
+    high["speed"] = (-0.43).into();
+    let crown = &mut seats[2];
+    crown["speed"] = 0.56.into();
+    crown["scale"] = 0.24.into();
+    crown["fold_delta_deg"] = json!([-65, -53, -40, -35]);
+    sky["formations"]["apex"]["rings"][0]["motif"]["drawing"]["paths"] =
+        json!([radial(Vec2::ZERO, FRAC_PI_2, 8, [0.95, 0.33], 3.)]);
+    sky
+}
+
+fn tiers() -> Value {
+    let mut row = tangent_row(&[0.28, 0.32, 0.32], Vec2::new(-1., -0.25).normalize());
+    // Unstack along the common normal and counter-tilt to expose each dial.
+    for (i, dial) in row["children"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        let rise = (i as f32 - 1.) * 0.12;
+        dial["fold_delta_deg"] = json!([0, -15, -30, -22]);
+        dial["unfold"] = json!([[0, 0, 0], [0, 0, -rise], [0, 0, rise], [0, 0, 0]]);
+        dial["speed"] = (-0.25 - rise).into();
+    }
+    let mut tiers = instrument(49., -0.42, row, 69.);
+    tiers["children"][0]["speed"] = (-0.11).into();
+    tiers["children"][0]["scale"] = 0.86.into();
+    tiers["children"][1]["axis_deg"] = (-46).into();
+    tiers
+}
+
+fn swarm() -> Value {
+    let mut swarm = dial(8);
+    swarm["rings"][0]["radius"] = json!([0.76, 0.88, 0.82, 0.83]);
+    swarm["rings"][0]["fold_deg"] = json!([0, -24, 18, 38]);
+    swarm["rings"][0]["speed"] = 0.13.into();
+    chain(
+        &mut swarm,
+        [
+            (0.29, Some(dial(5))),
+            (0.21, Some(dial(7))),
+            (0.13, None),
+            (0.08, None),
+        ],
+        spiral(Vec2::ZERO, 158., -142., [0.87, 0.66]),
+        None,
+    );
+    for (i, seat) in swarm["children"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        let side = if i % 2 == 0 { 1. } else { -1. };
+        seat["orbit_speed"] = (0.24 * side).into();
+        seat["speed"] = (-0.62 * side).into();
+        seat["axis_deg"] = (i * 45).into();
+        seat["fold_delta_deg"] = json!([0, 28. * side, -48. * side, 35. * side]);
+        seat["unfold"] = json!([
+            [0, 0, 0],
+            [0, 0, 0.24 * side],
+            [0, 0, 0.46 * side],
+            [0, 0, -0.33 * side]
+        ]);
+    }
+    swarm
+}
+
+/// Expanded as ordinary four-phase scores, independent of the seed sampler.
+pub fn motions() -> Result<Vec<(&'static str, Value)>> {
+    let mut vault = load(include_bytes!("../../../rig/routes/vault.json"))?;
+    for seat in &mut vault["children"].as_array_mut().unwrap()[3..] {
+        seat["unfold"] = json!([[0, 0, 0], [0, 0, 0.08], [0, 0, 0.14], [0, 0, 0.21]]);
+    }
+    let mut fork = load(include_bytes!("../../../rig/routes/fork.json"))?;
+    fork["rings"][0]["fold_deg"] = json!([0, 32, -38, 54]);
+    let mut fold = load(include_bytes!("../../../rig/drawings/fold.json"))?;
+    fold["rings"][0]["fold_deg"] = json!([0, -38, 51, 26]);
+    fold["rings"][0]["axis_deg"] = (-32).into();
+    fold["rings"][0]["speed"] = (-0.09).into();
+    Ok(vec![
+        ("g10", instrument(62., 0.55, dial(12), 74.)),
+        ("dic-20", tiers()),
+        ("swarm", swarm()),
+        ("g7", vault),
+        ("fork", fork),
+        ("g8", fold),
+    ])
+}
+
 /// Editable control scores followed by the held-out compositions.
 pub fn wireframes() -> Result<Vec<(&'static str, Value)>> {
     let bough = load(include_bytes!("../../../rig/routes/bough.json"))?;
