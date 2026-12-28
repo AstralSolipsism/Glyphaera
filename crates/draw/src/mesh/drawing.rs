@@ -601,29 +601,57 @@ mod tests {
             let mut config: serde_json::Value = serde_json::from_slice(raw).unwrap();
             config["rings"][0]["motif"]["drawing"]["wireframe"] = true.into();
             let wire = serde_json::to_vec(&config).unwrap();
-            let geometry = |bytes: &[u8]| {
+            let geometry = |bytes: &[u8], wireframe: bool| {
                 let pack = load(bytes).unwrap();
                 let mut batch = super::super::Batch::new(pack.atlas.sprites);
                 let rig = Rig::with_formation(Phase::Quarter, pack.formation);
                 let vertices = batch.build(&rig.pose(0.), crate::POSTER_SIZE);
                 let lines: Vec<_> = vertices
                     .iter()
-                    .filter(|v| matches!(v.params[0], 0. | REGION | REVERSE))
-                    .map(|v| {
+                    .filter_map(|v| {
                         let mut params = v.params;
-                        if params[0] == REVERSE {
+                        if !wireframe && params[0] == REVERSE {
                             params[0] = REGION;
                         }
-                        (v.clip, params)
+                        matches!(params[0], 0. | REGION).then_some((v.clip, params))
                     })
                     .collect();
                 (vertices.len(), lines)
             };
-            let (total, decorated) = geometry(raw);
-            let (count, outlines) = geometry(&wire);
+            let (total, decorated) = geometry(raw, false);
+            let (count, outlines) = geometry(&wire, true);
             assert!(total > count && count > 0);
             assert_eq!(count, outlines.len());
             assert_eq!(outlines, decorated);
+        }
+    }
+
+    #[test]
+    fn window_switches_cut_surface_and_seal_together() {
+        use super::super::INTAGLIO;
+        let mut config: serde_json::Value =
+            serde_json::from_slice(include_bytes!("../../../rig/drawings/window.json")).unwrap();
+        let mut batch = super::super::fixture_batch();
+        for (reverse, wire, surface, seal) in [
+            (true, false, REVERSE, Some(INTAGLIO)),
+            (false, false, REGION, Some(5.)),
+            (true, true, REGION, None),
+        ] {
+            let drawing = &mut config["rings"][0]["motif"]["drawing"];
+            drawing["regions"][0]["reverse"] = reverse.into();
+            drawing["wireframe"] = wire.into();
+            let formation = Formation::parse(&serde_json::to_vec(&config).unwrap()).unwrap();
+            let pose = Rig::with_formation(Phase::New, formation).pose(0.);
+            let vertices = batch.build(&pose, crate::POSTER_SIZE);
+            let has = |kind: f32| vertices.iter().any(|v| v.params[0] == kind);
+            assert_eq!(has(REVERSE), surface == REVERSE);
+            assert_eq!(has(INTAGLIO), seal == Some(INTAGLIO));
+            assert_eq!(has(5.), seal == Some(5.));
+            assert!(
+                vertices
+                    .iter()
+                    .any(|v| v.params[0] == surface && v.params[3] > 0.)
+            );
         }
     }
 
@@ -648,6 +676,11 @@ mod tests {
                 fold,
                 "/paths/0/shape",
                 json!({"ticks":{"count":12,"major":0,"inner":0.9}}),
+            ),
+            (
+                fold,
+                "/paths/0/shape",
+                json!({"ticks":{"count":12,"major":5,"inner":0.9}}),
             ),
             (fold, "/regions/0/cut/radius/2", json!(0)),
             (fold, "/regions/0/fill", json!(1.1)),
@@ -837,6 +870,39 @@ mod tests {
                 length += len;
             }
             assert!((length - visible - 0.09 * lobes as f32).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn ratchet_drops_radially_and_ticks_mark_each_fifth_division() {
+        let ratchet = sample_scaled(
+            0.8,
+            Shape::Ratchet {
+                teeth: 12,
+                inner: 0.75,
+            },
+        );
+        assert_eq!(ratchet.edges.len(), 24);
+        for (i, pair) in ratchet.edges.as_chunks::<2>().0.iter().enumerate() {
+            let [tip, root] = pair[0];
+            assert!((tip.length() - 0.8).abs() < 1e-5);
+            assert!(root.distance(tip * 0.75) < 1e-5);
+            assert_eq!(pair[1], [root, ratchet.edges[(2 * i + 2) % 24][0]]);
+        }
+        let ticks = sample_scaled(
+            0.8,
+            Shape::Ticks {
+                count: 30,
+                major: 5,
+                inner: 0.75,
+            },
+        );
+        assert_eq!(ticks.edges.len(), 30);
+        for (i, &[start, end]) in ticks.edges.iter().enumerate() {
+            let axis = Vec2::from_angle(TAU * i as f32 / 30.);
+            let radius = if i % 5 == 0 { 0.6 } else { 0.7 };
+            assert!(start.distance(axis * radius) < 1e-5);
+            assert!(end.distance(axis * 0.8) < 1e-5);
         }
     }
 
