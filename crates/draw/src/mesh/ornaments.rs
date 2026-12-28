@@ -3,7 +3,7 @@ use super::{
 };
 use atlas::Kind;
 use bevy::math::{Vec2, Vec3};
-use rig::{Disc, Link, Pose};
+use rig::{Chain, Disc, Link, Pose};
 use std::f32::consts::TAU;
 
 // Local +Y points to the tip of the engraving.
@@ -509,7 +509,7 @@ impl Pen<'_> {
         self.intaglio(inset(petal, a, 0.62, 0.32), "lyre");
     }
 
-    pub(super) fn satellite(&mut self, d: Disc, i: usize, pose: &Pose) {
+    pub(super) fn satellite(&mut self, d: Disc, i: usize, pose: &Pose, chain: Chain) {
         let r = d.radius;
         let face = if i == 2 { WATCH } else { 2. };
         if i != 4 {
@@ -585,14 +585,13 @@ impl Pen<'_> {
                 0.89 - 0.52 * self.globe,
             );
         }
-        self.chain(d, i, bearing, pose.extrude);
+        self.chain(d, i, bearing, pose.extrude, chain);
     }
 
-    fn chain(&mut self, d: Disc, i: usize, bearing: f32, extrude: f32) {
-        let mut a =
-            bearing + [1.06, 0.38 + self.globe * 0.82, -1.23, -0.6, 3.68][i] + d.spin.sin() * 0.14;
+    fn chain(&mut self, d: Disc, i: usize, bearing: f32, extrude: f32, chain: Chain) {
+        let mut a = bearing + (chain.angle + self.globe * chain.shell_turn) + d.spin.sin() * 0.14;
         let mut size = (d.radius * 0.28).min(0.068);
-        let count = [3, 4, 2, 1, 5][i];
+        let count = usize::from(chain.count);
         for j in 0..count {
             // Unroll from the parent rim, keeping adjacent beads tangent.
             let growth = (extrude * count as f32 - j as f32).clamp(0., 1.);

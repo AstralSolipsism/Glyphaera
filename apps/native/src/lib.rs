@@ -1,17 +1,24 @@
 use anyhow::Result;
-use draw::{POSTER_SIZE, Pack, Phase, Pose, Poster, Renderer, Scene};
+use draw::{Formation, POSTER_SIZE, Pack, Phase, Pose, Poster, Renderer, Scene};
 use image::RgbaImage;
 use std::{fs, path::Path, sync::mpsc};
 
 pub fn load(root: &Path) -> Result<Pack> {
-    Pack::open(
-        &fs::read(root.join("atlas.json"))?,
-        &fs::read(root.join("atlas.png"))?,
-    )
+    let json = fs::read(root.join("atlas.json"))?;
+    let png = fs::read(root.join("atlas.png"))?;
+    match fs::read(root.join("formation.json")) {
+        Ok(config) => Pack::with_formation(&json, &png, &config),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Pack::open(&json, &png),
+        Err(e) => Err(e.into()),
+    }
 }
 
 pub fn still(id: Phase) -> Scene {
-    Scene::new(
+    still_with(id, &Formation::default())
+}
+
+pub fn still_with(id: Phase, formation: &Formation) -> Scene {
+    Scene::with_formation(
         id,
         match id {
             Phase::New => 2.75,
@@ -19,10 +26,15 @@ pub fn still(id: Phase) -> Scene {
             Phase::Gibbous => 7.75,
             Phase::Full => 10.25,
         },
+        formation,
     )
 }
 
 pub fn replay(index: &[u8], release: &str) -> Result<Vec<Scene>> {
+    replay_with(index, release, &Formation::default())
+}
+
+fn replay_with(index: &[u8], release: &str, formation: &Formation) -> Result<Vec<Scene>> {
     let posters: Vec<Poster> = serde_json::from_slice(index)?;
     anyhow::ensure!(
         posters.len() == Phase::ALL.len()
@@ -31,7 +43,10 @@ pub fn replay(index: &[u8], release: &str) -> Result<Vec<Scene>> {
                 .all(|id| posters.iter().any(|p| p.id == *id)),
         "incomplete poster set"
     );
-    posters.iter().map(|p| p.restore(release)).collect()
+    posters
+        .iter()
+        .map(|p| p.restore_with(release, formation))
+        .collect()
 }
 
 fn capture(renderer: &mut Renderer, pose: &Pose, size: [u32; 2]) -> Result<RgbaImage> {
@@ -93,6 +108,7 @@ fn capture(renderer: &mut Renderer, pose: &Pose, size: [u32; 2]) -> Result<RgbaI
 pub async fn export(root: &Path, frames: bool) -> Result<()> {
     let pack = load(root)?;
     let release = pack.release_id.clone();
+    let formation = pack.formation.clone();
     let mut renderer = Renderer::new(pack, None, POSTER_SIZE).await?;
     let mut posters = Vec::new();
     let dir = root.join("frames");
@@ -100,7 +116,7 @@ pub async fn export(root: &Path, frames: bool) -> Result<()> {
         fs::create_dir_all(&dir)?;
     }
     for id in Phase::ALL {
-        let scene = still(id);
+        let scene = still_with(id, &formation);
         let poster = scene.poster(&release);
         let pixels = capture(&mut renderer, scene.pose(), poster.size)?;
         if frames {
@@ -124,7 +140,7 @@ pub async fn export(root: &Path, frames: bool) -> Result<()> {
         posters.push(poster);
     }
     let index = serde_json::to_vec_pretty(&posters)?;
-    let scenes = replay(&index, &release)?;
+    let scenes = replay_with(&index, &release, &formation)?;
     fs::write(root.join("posters.json"), index)?;
     if frames {
         tour(&mut renderer, &dir, scenes)?;
@@ -135,7 +151,11 @@ pub async fn export(root: &Path, frames: bool) -> Result<()> {
 /// Use an existing release without regenerating any of its inputs.
 pub async fn replay_pack(root: &Path) -> Result<()> {
     let pack = load(root)?;
-    let scenes = replay(&fs::read(root.join("posters.json"))?, &pack.release_id)?;
+    let scenes = replay_with(
+        &fs::read(root.join("posters.json"))?,
+        &pack.release_id,
+        &pack.formation,
+    )?;
     let mut renderer = Renderer::new(pack, None, POSTER_SIZE).await?;
     let dir = root.join("frames");
     fs::create_dir_all(&dir)?;

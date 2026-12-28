@@ -2,7 +2,7 @@ use crate::{Bridge, Camera, GAUGE};
 use anyhow::{Result, ensure};
 use atlas::{Kind, Sprite};
 use bevy::math::{Vec2, Vec3, Vec4, Vec4Swizzles};
-use rig::{Disc, Link, Pose};
+use rig::{Disc, Link, Motif, Pose};
 use std::{collections::BTreeMap, f32::consts::TAU};
 
 mod lights;
@@ -259,7 +259,7 @@ impl Batch {
     pub fn build(&mut self, pose: &Pose, size: [u32; 2]) -> &[Vertex] {
         let mut pen = self.pen(pose, size);
         pen.vine(pose, 0);
-        for (i, d) in pose.rings.iter().copied().enumerate() {
+        for (i, (&d, motif)) in pose.rings.iter().zip(pose.formation.motifs()).enumerate() {
             pen.bias = pen.planes[i].bias;
             pen.ring_face(d, i, pose);
             // Stay on the ring's plane before the vine switches to the rear dial.
@@ -267,20 +267,22 @@ impl Batch {
                 let opening = pose.extrude * (1. - pose.extrude);
                 pen.corona(d, 0.45 * pen.sweep + 2.6 * opening);
             }
-            match i {
-                0 => pen.spokes(d),
-                1 => pen.inscription(d, LETTERS, 12),
-                2 => {
+            match motif {
+                Motif::Spokes => pen.spokes(d),
+                Motif::Letters => pen.inscription(d, LETTERS, 12),
+                Motif::Lace => {
                     for (key, weight) in LACE.into_iter().zip(pose.lace) {
                         if weight > 0. {
                             pen.lace(d, &pen.sprites[key], weight, pose.crests[0]);
                         }
                     }
-                    pen.vine(pose, 1);
                 }
-                3 => pen.knot(d, pose),
-                4 => pen.star(d, 7),
-                _ => pen.bezel(d, pose),
+                Motif::Knot => pen.knot(d, pose),
+                Motif::Star => pen.star(d, 7),
+                Motif::Bezel => pen.bezel(d, pose),
+            }
+            if i == 2 {
+                pen.vine(pose, 1);
             }
         }
         pen.vine(pose, 2);
@@ -289,8 +291,13 @@ impl Batch {
             pen.bridge(link);
         }
         pen.bias = pen.planes[pose.rings.len()].bias;
-        for (i, &d) in pose.satellites.iter().enumerate() {
-            pen.satellite(d, i, pose);
+        for (i, (&d, chain)) in pose
+            .satellites
+            .iter()
+            .zip(pose.formation.chains())
+            .enumerate()
+        {
+            pen.satellite(d, i, pose, chain);
         }
         pen.bands(pose);
         pen.bias = 0.;
@@ -367,6 +374,28 @@ fn layers_at(
     pen.planes = &mut pen.planes[plane..=plane];
     paint(&mut pen);
     std::array::from_fn(|i| std::mem::take(&mut batch.layers[i]))
+}
+
+#[test]
+fn configured_motif_and_chain_change_the_vertex_batch() {
+    let atlas = atlas::Atlas::open(
+        include_bytes!("../tests/fixture/atlas.json"),
+        include_bytes!("../tests/fixture/atlas.png"),
+    )
+    .unwrap();
+    let mut batch = Batch::new(atlas.sprites);
+    let mut vertices = |config: &serde_json::Value| {
+        let formation = rig::Formation::parse(&serde_json::to_vec(config).unwrap()).unwrap();
+        let pose = rig::Rig::with_formation(rig::Phase::Quarter, formation).pose(5.25);
+        batch.build(&pose, crate::POSTER_SIZE).len()
+    };
+    let mut config: serde_json::Value = serde_json::from_slice(rig::DEFAULT_FORMATION).unwrap();
+    let original = vertices(&config);
+    config["rings"][4]["motif"] = "letters".into();
+    let letters = vertices(&config);
+    assert!(letters > original);
+    config["satellites"][3]["chain"]["count"] = 3.into();
+    assert!(vertices(&config) > letters);
 }
 
 #[test]

@@ -10,7 +10,7 @@ use winit::{
 };
 
 struct Viewer {
-    root: PathBuf,
+    pack: Option<draw::Pack>,
     scene: Scene,
     screen: Option<(Arc<Window>, Renderer)>,
     last: Instant,
@@ -25,7 +25,7 @@ impl ApplicationHandler for Viewer {
             .with_title("Glyphaera   ·   1 / 2 / 3 / 4")
             .with_inner_size(winit::dpi::LogicalSize::new(1120, 800));
         let window = Arc::new(event_loop.create_window(attrs).expect("window"));
-        let pack = native::load(&self.root).expect("atlas");
+        let pack = self.pack.take().expect("first resume");
         let renderer = pollster::block_on(Renderer::new(
             pack,
             Some(window.clone().into()),
@@ -86,9 +86,10 @@ fn main() -> Result<()> {
         Some("--replay") => pollster::block_on(native::replay_pack(&root)),
         Some(_) => anyhow::bail!("native [pack-directory] [--export | --frames | --replay]"),
         None => {
+            let pack = native::load(&root)?;
             EventLoop::new()?.run_app(&mut Viewer {
-                root,
-                scene: native::still(Phase::New),
+                scene: native::still_with(Phase::New, &pack.formation),
+                pack: Some(pack),
                 screen: None,
                 last: Instant::now(),
             })?;

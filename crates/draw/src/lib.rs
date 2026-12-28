@@ -5,6 +5,7 @@ mod renderer;
 
 pub use geometry::{Bridge, Camera, GAUGE};
 pub use renderer::Renderer;
+pub type Formation = rig::Formation;
 pub type Phase = rig::Phase;
 pub type Beat = rig::Beat;
 pub type Pose = rig::Pose;
@@ -20,17 +21,25 @@ pub const POSTER_SIZE: [u32; 2] = [1344, 960];
 
 pub struct Pack {
     atlas: Atlas,
+    pub formation: Formation,
     pub release_id: String,
 }
 
 impl Pack {
     pub fn open(json: &[u8], png: &[u8]) -> Result<Self> {
+        Self::with_formation(json, png, rig::DEFAULT_FORMATION)
+    }
+
+    pub fn with_formation(json: &[u8], png: &[u8], config: &[u8]) -> Result<Self> {
+        let formation = Formation::parse(config)?;
         let atlas = Atlas::open(json, png)?;
         mesh::validate(&atlas.sprites)?;
         let mut hash = blake3::Hasher::new();
         for bytes in [
             atlas.id.as_bytes(),
             rig::SCORE,
+            rig::DEFINITION,
+            config,
             SHADER.as_bytes(),
             bloom::SHADER.as_bytes(),
             include_bytes!("bloom.rs"),
@@ -45,6 +54,7 @@ impl Pack {
         }
         Ok(Self {
             atlas,
+            formation,
             release_id: hash.finalize().to_hex().to_string(),
         })
     }
@@ -65,8 +75,12 @@ pub struct Scene(App);
 
 impl Scene {
     pub fn new(id: Phase, seconds: f64) -> Self {
+        Self::with_formation(id, seconds, &Formation::default())
+    }
+
+    pub fn with_formation(id: Phase, seconds: f64, formation: &Formation) -> Self {
         let mut app = App::new();
-        let rig = Rig::new(id);
+        let rig = Rig::with_formation(id, formation.clone());
         app.insert_resource(Frame {
             seconds,
             pose: rig.pose(seconds),
@@ -134,7 +148,11 @@ pub struct Poster {
 
 impl Poster {
     pub fn restore(&self, release: &str) -> Result<Scene> {
-        let scene = Scene::new(self.id, self.seconds);
+        self.restore_with(release, &Formation::default())
+    }
+
+    pub fn restore_with(&self, release: &str, formation: &Formation) -> Result<Scene> {
+        let scene = Scene::with_formation(self.id, self.seconds, formation);
         ensure!(scene.poster(release) == *self, "incompatible poster");
         Ok(scene)
     }

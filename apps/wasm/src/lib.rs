@@ -1,5 +1,5 @@
 use anyhow::{Result, ensure};
-use draw::{Phase, Poster, Scene};
+use draw::{Formation, Phase, Poster, Scene};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -51,6 +51,15 @@ pub struct Bridge {
 
 impl Bridge {
     pub fn prepare(message: &str, poster: &Poster, release: &str) -> Result<Self> {
+        Self::prepare_with(message, poster, release, &Formation::default())
+    }
+
+    pub fn prepare_with(
+        message: &str,
+        poster: &Poster,
+        release: &str,
+        formation: &Formation,
+    ) -> Result<Self> {
         let Incoming::Prepare { v, identity } = serde_json::from_str(message)? else {
             anyhow::bail!("expected Prepare")
         };
@@ -60,7 +69,7 @@ impl Bridge {
         );
         Ok(Self {
             identity,
-            scene: poster.restore(release)?,
+            scene: poster.restore_with(release, formation)?,
             state: State::Priming,
         })
     }

@@ -51,3 +51,19 @@ fn selection_while_priming() {
     assert_eq!(bridge.scene.pose().beat, Beat::Still);
     assert_eq!(bridge.scene.pose().moon, 0.5);
 }
+
+#[test]
+fn prepare_uses_the_packs_formation() {
+    let messages: Value =
+        serde_json::from_str(include_str!("../../../web/contracts/bridge-v1.json")).unwrap();
+    let prepare = messages["prepare"].to_string();
+    let mut config: Value =
+        serde_json::from_slice(include_bytes!("../../../crates/rig/formation.json")).unwrap();
+    config["tilt_deg"][1] = 26.into();
+    let formation = draw::Formation::parse(&serde_json::to_vec(&config).unwrap()).unwrap();
+    let poster = Scene::with_formation(Phase::Quarter, 5.25, &formation).poster("r");
+    let bridge = Bridge::prepare_with(&prepare, &poster, "r", &formation).unwrap();
+    assert_eq!(bridge.scene.pose().tilt, 26_f32.to_radians());
+    assert!(Bridge::prepare_with(&prepare, &poster, "old", &formation).is_err());
+    assert!(Bridge::prepare(&prepare, &poster, "r").is_err());
+}

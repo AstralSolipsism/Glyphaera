@@ -1,0 +1,46 @@
+{
+  "tilt_deg": [24, 19, 17, 22],
+  "arc_turns": [0.82, 0.59, 0.72, 0.93],
+  "shell_xyz_deg": [-9, -55, 8],
+  "bowl_turn": [0, -1.54, 0, 1.08],
+  "rings": [
+    {"motif":"spokes", "radius":[1, 0.88, 0.96, 0.78], "depth":[-0.46, -0.1104, 0, 0.22680001], "offset":-0.085, "height":-0.63, "fold_deg":[0, 8, 0, 39], "axis_deg":0, "speed":0.042, "twist":1.36},
+    {"motif":"letters", "radius":[0.92, 0.8096, 0.96, 0.7], "depth":[-0.29, -0.06959999, 0, 0.22680001], "offset":-0.085, "height":-0.63, "fold_deg":[0, -9, 90, 39], "axis_deg":0, "speed":-0.056, "twist":-1.9},
+    {"motif":"lace", "radius":[0.8, 0.704, 0.96, 0.81], "depth":[-0.12, -0.0288, 0, -0.23040001], "offset":0.12, "height":0.64, "fold_deg":[0, 6, 90, -141], "axis_deg":60, "speed":0.065, "twist":-1.08},
+    {"motif":"knot", "radius":[0.69, 0.60719997, 0.96, 0.7], "depth":[0.08, 0.019199999, 0, -0.23040001], "offset":0.12, "height":0.64, "fold_deg":[0, -7, 90, -141], "axis_deg":120, "speed":-0.092, "twist":1.65},
+    {"motif":"star", "radius":[0.53, 0.46639997, 0.768, 0.56], "depth":[0.23, 0.0552, -0.576, 0.22680001], "offset":0, "height":-0.63, "fold_deg":[0, 8, 0, 39], "axis_deg":0, "speed":0.115, "twist":-1.22},
+    {"motif":"bezel", "radius":[0.36, 0.36, 0.37, 0.38], "depth":[0.38, 0.091199994, 0, 0], "offset":0, "height":0, "fold_deg":[0, 0, 0, 0], "axis_deg":0, "speed":-0.12, "twist":0}
+  ],
+  "satellites": [
+    {"radius":[0.185, 0.176, 0.246, 0.193], "bearing":[0.54, 0.29, 0.43633232, 0.12217305], "orbit":[1.02, 1.26, 1.28], "depth":[0.43, 0.19, 0.09], "fold_deg":[0, 25, 96, 18], "swing":0.82, "pull":0.18, "chain":{"angle":1.06, "count":3}},
+    {"radius":[0.122, 0.384, 0.421, 0.157], "bearing":[1.81, 2.2, 1.3089969, 2.3212879], "orbit":[0.83, 0.76, 0.94], "depth":[0.43, 0.24, 0.102], "fold_deg":[0, 19, 50, 18], "swing":0.68, "pull":0, "chain":{"angle":0.38, "count":4, "shell_turn":0.82}},
+    {"radius":[0.229, 0.235, 0.232, 0.181], "bearing":[3.02, 3.38, 3.2463124, 3.0892327], "orbit":[0.94, 1.08, 1.13], "depth":[0.43, 0.18, 0.156], "fold_deg":[0, 24, 4, 18], "swing":0.69, "pull":0.08, "chain":{"angle":-1.23, "count":2}},
+    {"radius":[0.085, 0.111, 0.103, 0.11], "bearing":[4.76, 4.32, 5.2185345, 3.769911], "orbit":[0.84, 1.12, 1.23], "depth":[0.43, 0.16, 0.13], "fold_deg":[0, 15, 38, 18], "swing":-0.51, "pull":0.26, "chain":{"angle":-0.6, "count":1}},
+    {"radius":[0.122, 0.174, 0.35, 0.208], "bearing":[5.75, 5.57, 5.8643064, 5.742133], "orbit":[0.86, 0.99, 1.087], "depth":[0.43, 0.31, 0.43], "fold_deg":[0, 15, 76, 18], "swing":0.88, "pull":0.06, "chain":{"angle":3.68, "count":5}}
+  ],
+  "orbits": [
+    {"axis":[3.53, 2.69, 2.52, 3.27], "radius":[0.74, 0.89, 0.94, 0.88], "angle":0.84, "travel":-1.85},
+    {"axis":[5.25, 5.42, 5.73, 6.13], "radius":[0.693, 0.82, 0.87, 0.84], "angle":0.33, "travel":1.95}
+  ],
+  "reach": [0.098, 0.26, 0.24, 0.29],
+  "signets": [
+    {"bearing":[0.34, 1.2, 1.25, 0.55], "radius":[0.212, 0.243, 0.268, 0.275], "azimuth":[0.18, 0.63, 0.19, 0.74], "size":0.214, "travel":-1.31},
+    {"bearing":[3.38, 4.32, 4.26, 3.62], "radius":[0.246, 0.27, 0.3, 0.247], "azimuth":[3.61, 3.79, 3.6, 3.45], "size":0.175, "travel":1}
+  ],
+  "bands": [
+    {"seat":"eye", "tracks":["crown", "eye", "meridian", "crown"], "scale":1.35, "angle":0},
+    {"seat":"eye", "tracks":["base", "eye", "nest", "base"], "scale":1.35, "angle":3.1415927},
+    {"seat":"bowl", "tracks":["weave", "bowl", "base", "bowl"], "scale":0.94, "angle":0},
+    {"seat":"glass", "tracks":["meridian", "glass", "weave", "glass"], "scale":0.94, "angle":3.1415927}
+  ],
+  "links": [
+    {"from":"west", "to":"tip", "power":"always"},
+    {"from":"glass", "to":"eye", "power":{"lace":[false, true, true, false]}, "bend":0.88, "shell_add":0.6},
+    {"from":"tip", "to":"glass", "power":{"lace":[false, true, false, true]}},
+    {"from":"bezel", "to":"west", "power":{"lace":[true, false, false, true]}},
+    {"from":"tip", "to":"bezel", "power":{"lace":[false, true, true, true]}},
+    {"from":"base", "to":"crown", "power":{"crest":"04"}},
+    {"from":"crown", "to":"base", "power":{"crest":"04"}},
+    {"from":"glass", "to":"bowl", "power":{"crest":"04"}}
+  ]
+}

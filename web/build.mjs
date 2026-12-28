@@ -18,6 +18,7 @@ function compress(file) {
 
 function buildNative() {
   run('cargo', 'run', '--locked', '-p', 'bake')
+  copyFileSync(process.env.GLYPHAERA_FORMATION || 'crates/rig/formation.json', pack + '/formation.json')
   run('cargo', 'run', '--locked', '-p', 'native', '--', pack, '--export')
   const [{ releaseId }] = JSON.parse(readFileSync(pack + '/posters.json'))
   const html = readFileSync('web/index.html', 'utf8')
@@ -26,7 +27,7 @@ function buildNative() {
   for (const name of shell) {
     copyFileSync('web/' + name, pack + '/' + name)
   }
-  for (const name of ['index.html', ...shell, 'atlas.json', 'atlas.png', 'posters.json']) {
+  for (const name of ['index.html', ...shell, 'atlas.json', 'atlas.png', 'formation.json', 'posters.json']) {
     compress(pack + '/' + name)
   }
 }

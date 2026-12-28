@@ -112,8 +112,9 @@ const packRequest = new AbortController()
 async function loadPack() {
   const { signal } = packRequest
   const bytes = async file => new Uint8Array(await (await resource(file, signal)).arrayBuffer())
-  const [json, png, index] = await Promise.all([
-    bytes('atlas.json'), bytes('atlas.png'), resource('posters.json', signal).then(r => r.json())
+  const [json, png, formation, index] = await Promise.all([
+    bytes('atlas.json'), bytes('atlas.png'), bytes('formation.json'),
+    resource('posters.json', signal).then(r => r.json())
   ])
   const { releaseId, id } = handoff.visible
   if (index.length !== catalog.size || ![...catalog.values()].every(entry =>
@@ -121,7 +122,7 @@ async function loadPack() {
     throw new Error('incompatible poster set')
   }
   const poster = index.find(p => p.id === id)
-  return { json, png, poster }
+  return { json, png, formation, poster }
 }
 
 function sampleFrame(engine, now, last) {
@@ -232,7 +233,7 @@ async function start(backend, pack) {
     canvas.width = assets.poster.size[0]
     canvas.height = assets.poster.size[1]
     figure.append(canvas)
-    engine = await module.load(canvas, assets.json, assets.png)
+    engine = await module.load(canvas, assets.json, assets.png, assets.formation)
     if (signal.aborted) return release()
     const poster = JSON.stringify(assets.poster)
     const device = engine.device
