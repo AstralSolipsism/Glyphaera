@@ -205,3 +205,50 @@ fn keep_moving_through_flattening_and_redirects() {
     moving(before, rig.pose(1.6), rig.pose(1.601));
     assert_eq!(rig.pose(4.26), Rig::new(Phase::Gibbous).pose(4.26));
 }
+
+#[test]
+fn eye_rims_and_glass_bowls_change_seats() {
+    let quarter = Rig::new(Phase::Quarter);
+    let q = quarter.pose(0.);
+    let open = quarter.pose(std::f64::consts::FRAC_PI_2 / 2.4);
+    assert!(open.satellites[1].radius > q.satellites[1].radius);
+    assert!(open.iris.radius < q.iris.radius);
+    assert!(q.bowl.center.x < -0.5 && q.satellites[4].center.x > 0.5);
+    for (band, _) in &q.bands()[..2] {
+        assert_eq!(band.center, q.satellites[1].center);
+    }
+
+    let full = Rig::new(Phase::Full).pose(0.);
+    let glass = full.satellites[4];
+    assert!(full.bowl.center.y > 0.5 && glass.center.y < -0.5);
+    assert!(link(&full, glass, full.bowl).weight > 0.);
+    assert_eq!(link(&full, glass, full.satellites[1]).weight, 0.);
+    let [upper, lower, ..] = full.bands();
+    assert_eq!(upper.0.center, full.rings[2].center);
+    assert_eq!(lower.0.center, full.rings[0].center);
+
+    for phase in [Phase::New, Phase::Gibbous] {
+        let p = Rig::new(phase).pose(1.);
+        assert_eq!(p.bowl, p.satellites[4]);
+        for (d, _) in p.bands() {
+            assert!(p.rings.iter().any(|r| r.center == d.center
+                && r.radius == d.radius
+                && r.rotation.abs_diff_eq(d.rotation, 1e-5)));
+        }
+    }
+}
+
+#[test]
+fn glass_engraving_slides_clear_before_tilting() {
+    let mut rig = Rig::new(Phase::Gibbous);
+    rig.select(Phase::Full, 0.);
+    for frame in 1..=57 {
+        let pose = rig.pose(frame as f64 / 60.);
+        let lower = pose.satellites[4];
+        let offset = lower.rotation.inverse() * (pose.bowl.center - lower.center);
+        if offset.length() < lower.radius {
+            assert!(offset.z.abs() < 1e-6);
+            assert!(lower.rotation.abs_diff_eq(pose.bowl.rotation, 1e-6));
+        }
+    }
+}

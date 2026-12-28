@@ -22,6 +22,7 @@ const WATCH = 9.;
 const LUNATION = 10.;
 const INTAGLIO = 11.;
 const CORONA = 12.;
+const SPARK = 13.;
 
 fn hash(p: vec3f) -> f32 {
     var h = fract(p*vec3f(0.1031,0.1030,0.0973));
@@ -89,6 +90,14 @@ fn fragment(in:Fragment) -> @location(0) vec4f {
 
     if q.x < 0.5 {
         return vec4f(silver,weight*stroke(p.y,q.y,1.));
+    }
+    if q.x == SPARK {
+        let cross = max(abs(p.x),abs(p.y)) + 13.*min(abs(p.x),abs(p.y));
+        let ray = q.y*(1.-smoothstep(0.15,1.+unit,cross));
+        let core = 1.-smoothstep(0.04,0.14+unit,r);
+        let halo = exp2(-6.*r*r);
+        let tint = mix(silver*silver,vec3f(1.),max(core,ray));
+        return vec4f(tint,weight*max(max(core,ray),0.68*halo));
     }
     if q.x == CORONA {
         // A narrow leading edge and a fading arc in the disc's own plane.
@@ -178,8 +187,9 @@ fn fragment(in:Fragment) -> @location(0) vec4f {
         let grain = noise(vec3f(p*7.,0.5))*0.09 + noise(vec3f(p*26.,0.))*0.045;
         let moon = mix(DARK+vec3f(0.016,0.021,0.035)*(1.-r),
                        silver*(0.64+0.23*r+grain),lit);
-        let rim = stroke(r-1.,1.65,unit);
-        return vec4f(mix(moon,silver,rim),1.-smoothstep(1.,1.+unit,r));
+        let rim = stroke(r-1.,1.65-0.55*q.z,unit);
+        let frost = q.z*exp2(-56.*abs(r-1.))*(0.16+0.09*cos(q.w*1.9));
+        return vec4f(mix(moon,silver,rim)+frost*vec3f(0.55,0.8,1.),1.-smoothstep(1.,1.+unit,r));
     }
     if q.x == 7. {
         let local = in.local;
