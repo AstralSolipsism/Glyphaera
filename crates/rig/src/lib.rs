@@ -340,20 +340,29 @@ impl Formation {
         pose.satellites.reserve(data.children.len());
         for child in &data.children {
             let parent = pose.mount(&child.parent);
-            // Spin moves the seat and fold axis, but must not rotate the
-            // flat bridge frame: its XY axes are shared by every endpoint.
-            let axis = Vec2::from_angle(parent.spin);
+            // Orbit carries the hinge, not the engraving or the flat bridge frame.
+            let bearing = parent.spin + time * child.orbit_speed;
+            let axis = Vec2::from_angle(bearing + child.axis_deg.to_radians());
             let [x, y, z] = child.offset;
             let xy = Vec2::new(x, y)
                 + Vec2::new(
                     mix(child.shift.map(|v| v[0])),
                     mix(child.shift.map(|v| v[1])),
                 );
+            // Planar shifts persist through arrangement. Only the mounted
+            // phase contributes lift and fold, including on a mid-open reversal.
+            let mut local = xy.extend(z * extrude);
+            for (delta, weight) in child.unfold.iter().zip(pose.crests) {
+                local += Vec3::from_array(*delta) * weight;
+            }
+            let offset = Vec2::from_angle(bearing)
+                .rotate(local.truncate())
+                .extend(local.z);
+            let fold = child.fold_deg.to_radians() * extrude
+                + crests.dot(child.fold_delta_deg.into()).to_radians();
             pose.satellites.push(Disc {
-                center: parent.center
-                    + parent.rotation * (axis.rotate(xy).extend(z * extrude) * parent.radius),
-                rotation: parent.rotation
-                    * Quat::from_axis_angle(axis.extend(0.), child.fold_deg.to_radians() * extrude),
+                center: parent.center + parent.rotation * (offset * parent.radius),
+                rotation: parent.rotation * Quat::from_axis_angle(axis.extend(0.), fold),
                 radius: parent.radius * child.scale,
                 spin: parent.spin + time * child.speed,
                 opacity: parent.opacity,

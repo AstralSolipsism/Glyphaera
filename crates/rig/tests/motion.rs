@@ -416,3 +416,26 @@ fn reject_unresolved_or_ambiguous_hierarchy() {
         );
     }
 }
+
+#[test]
+fn local_orbit_carries_the_hinge_independently_of_spin() {
+    let bytes = br#"{
+        "tilt_deg":[0,0,0,0], "arc_turns":[0,0,0,0], "shell_xyz_deg":[0,0,0],
+        "rings":[{"motif":"star","radius":[2,2,2,2],"depth":[0,0,0,0],"offset":0,
+            "height":0,"fold_deg":[0,0,0,0],"axis_deg":0,"speed":0.25,"twist":0}],
+        "children":[{"id":"orbiter","parent":"base","scale":0.3,"offset":[0.5,0,0],
+            "orbit_speed":0.75,"speed":-0.5,"axis_deg":90,"fold_delta_deg":[0,90,0,0],
+            "unfold":[[0,0,0],[0,0.25,0.1],[0,0,0],[0,0,0]]}]
+    }"#;
+    let mut rig = Rig::with_formation(Phase::Quarter, rig::Formation::parse(bytes).unwrap());
+    let t = std::f64::consts::FRAC_PI_2;
+    let disc = rig.pose(t).satellites[0];
+    assert!(disc.center.abs_diff_eq(Vec3::new(-0.5, 1., 0.2), 1e-5));
+    assert!((disc.rotation * Vec3::Z).abs_diff_eq(Vec3::Y, 1e-5));
+    assert_eq!(disc.spin, -0.25 * t as f32);
+    rig.select(Phase::New, t);
+    let flat = rig.pose(t + 1.2).satellites[0];
+    assert_eq!(flat.center.z, 0.);
+    assert!((flat.center.length() - 1.).abs() < 1e-5);
+    assert_eq!(flat.rotation * Vec3::Z, Vec3::Z);
+}

@@ -261,6 +261,15 @@ pub struct Child {
     pub offset: [f32; 3],
     #[serde(default)]
     pub shift: [[f32; 2]; 4],
+    /// Additional local displacement at full extension of each phase.
+    #[serde(default)]
+    pub unfold: [[f32; 3]; 4],
+    #[serde(default)]
+    pub orbit_speed: f32,
+    #[serde(default)]
+    pub axis_deg: f32,
+    #[serde(default)]
+    pub fold_delta_deg: [f32; 4],
     #[serde(default)]
     pub face: Face,
     pub scale: f32,
