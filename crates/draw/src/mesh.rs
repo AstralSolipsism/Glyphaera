@@ -6,6 +6,8 @@ use rig::{Disc, Link, Motif, Pose};
 use std::{collections::BTreeMap, f32::consts::TAU};
 
 mod drawing;
+#[cfg(test)]
+mod instances;
 mod lights;
 mod ornaments;
 
@@ -29,6 +31,8 @@ pub(super) const SEALS: [&str; 10] = [
     "gate",
 ];
 const CRESTS: [&str; 4] = ["hound", "owl", "nest", "sphere"];
+// Below a 96 px diameter, retain the seat and its incident links.
+const MIN_INSTANCE_RADIUS_PX: f32 = 48.;
 const FLARE: f32 = 6.;
 const WATCH: f32 = 9.;
 const LUNATION: f32 = 10.;
@@ -94,6 +98,13 @@ pub fn validate(sprites: &Sprites, formation: &rig::Formation) -> Result<()> {
             sprites.get(key).is_some_and(|s| s.kind == Kind::Msdf),
             "missing engraving {key}"
         );
+    }
+    validate_roles(formation)
+}
+
+fn validate_roles(formation: &rig::Formation) -> Result<()> {
+    for local in formation.definitions() {
+        validate_roles(local)?;
     }
     // Each role reuses the same validated atlas catalog as the score.
     for motif in formation.motifs() {
@@ -236,6 +247,13 @@ pub struct Batch {
     sprites: Sprites,
 }
 
+#[derive(Clone, Copy)]
+struct View<'a> {
+    pose: &'a Pose,
+    camera: Camera,
+    base: usize,
+}
+
 impl Batch {
     pub fn new(sprites: Sprites) -> Self {
         Self {
@@ -246,30 +264,77 @@ impl Batch {
         }
     }
 
-    fn pen(&mut self, pose: &Pose, size: [u32; 2]) -> Pen<'_> {
-        let camera = Camera::new(pose, size);
-        self.planes.resize_with(
-            pose.rings.len() + pose.satellites.len() + usize::from(pose.bowl.is_some()),
-            Splitter::default,
+    // Collect all visible planes before emitting any faces. A foreground
+    // sub-ring can cut a parent bridge or pass behind a sibling's plate.
+    fn views<'a>(&mut self, pose: &'a Pose, size: [u32; 2]) -> Vec<View<'a>> {
+        let root = View {
+            pose,
+            camera: Camera::new(pose, size),
+            base: 0,
+        };
+        let mut views = Vec::new();
+        let count = self.collect(
+            root,
+            &mut views,
+            Vec2::from_array(size.map(|n| n as f32)),
+            1 - pose.rings.len() as isize,
         );
+        self.planes.truncate(count);
+        self.layers.resize_with(count * 2 + 1, Vec::new);
+        views
+    }
+
+    fn collect<'a>(
+        &mut self,
+        view: View<'a>,
+        views: &mut Vec<View<'a>>,
+        size: Vec2,
+        first_layer: isize,
+    ) -> usize {
+        views.push(view);
+        let View { pose, camera, base } = view;
+        let mut count =
+            base + pose.rings.len() + pose.satellites.len() + usize::from(pose.bowl.is_some());
+        if count > self.planes.len() {
+            self.planes.resize_with(count, Splitter::default);
+        }
         // Resolve the flat stack gradually, before all the planes tie.
         // Shift only sorting depth (z/w), never the projected geometry.
         // The bezel and bridges share zero, satellites sit above the rings.
         // A 0.003 step in normalized depth is about one rail gauge on
         // either side of the common plane. It vanishes at full extension.
         let step = 0.003 * (1. - pose.extrude).powi(2);
-        let bezel = pose.rings.len() - 1;
-        for (i, (splitter, mut plane)) in
-            self.planes.iter_mut().zip(camera.planes(pose)).enumerate()
+        for (i, (splitter, mut plane)) in self.planes[base..count]
+            .iter_mut()
+            .zip(camera.planes(pose))
+            .enumerate()
         {
-            splitter.bias = (i.min(bezel + 1) as f32 - bezel as f32) * step;
+            splitter.bias = (first_layer + i.min(pose.rings.len()) as isize) as f32 * step;
             plane.w += plane.z * splitter.bias;
             splitter.plane = plane;
         }
-        self.layers.resize_with(self.planes.len() * 2 + 1, Vec::new);
+        for (seat, local) in &pose.instances {
+            let mounted = camera.mounted(pose.satellites[*seat]);
+            if mounted.pixel_radius(size) >= MIN_INSTANCE_RADIUS_PX {
+                // The back ring rests on the seat when the score goes flat.
+                let seat_layer = first_layer + pose.rings.len() as isize;
+                let child = View {
+                    pose: local,
+                    camera: mounted,
+                    base: count,
+                };
+                count = self.collect(child, views, size, seat_layer);
+            }
+        }
+        count
+    }
+
+    fn pen(&mut self, view: View, size: [u32; 2]) -> Pen<'_> {
+        let View { pose, camera, base } = view;
         Pen {
+            base,
             camera,
-            bias: 0.,
+            bias: self.planes[base + pose.rings.len() - 1].bias,
             globe: pose.layout.z.clamp(0., 1.),
             full: pose.crests[3],
             seconds: pose.seconds,
@@ -285,13 +350,26 @@ impl Batch {
     }
 
     pub fn build(&mut self, pose: &Pose, size: [u32; 2]) -> &[Vertex] {
-        let mut pen = self.pen(pose, size);
+        for view in self.views(pose, size) {
+            self.paint(view, size);
+        }
+        self.vertices.clear();
+        for layer in &mut self.layers {
+            self.vertices.append(layer);
+        }
+        &self.vertices
+    }
+
+    fn paint(&mut self, view: View, size: [u32; 2]) {
+        let View { pose, base, .. } = view;
+        let mut pen = self.pen(view, size);
+        let origin = pen.bias;
         let vines = !matches!(pose.formation.motifs().next(), Some(Motif::Drawing(_)));
         if vines {
             pen.vine(pose, 0);
         }
         for (i, (&d, motif)) in pose.rings.iter().zip(pose.formation.motifs()).enumerate() {
-            pen.bias = pen.planes[i].bias;
+            pen.bias = pen.planes[base + i].bias;
             pen.ring_face(d, i, motif, pose);
             // Stay on the ring's plane before the vine switches to the rear dial.
             if matches!(motif, Motif::Spokes | Motif::Lace | Motif::Slice(_)) {
@@ -321,12 +399,12 @@ impl Batch {
         if vines {
             pen.vine(pose, 2);
         }
-        pen.bias = 0.;
+        pen.bias = origin;
         for link in pose.links() {
             pen.bridge(link);
         }
         if !pose.satellites.is_empty() {
-            pen.bias = pen.planes[pose.rings.len()].bias;
+            pen.bias = pen.planes[base + pose.rings.len()].bias;
         }
         let mut discs = pose.satellites.iter().copied();
         for (i, (chain, d)) in pose.formation.chains().zip(&mut discs).enumerate() {
@@ -336,7 +414,7 @@ impl Batch {
             pen.child(d, child, pose.mask);
         }
         pen.bands(pose);
-        pen.bias = 0.;
+        pen.bias = origin;
         if !matches!(pose.formation.motifs().last(), Some(Motif::Drawing(_))) {
             let core = pose.core();
             pen.dial(
@@ -359,15 +437,11 @@ impl Batch {
                 }
             }
         }
-        self.vertices.clear();
-        for layer in &mut self.layers {
-            self.vertices.append(layer);
-        }
-        &self.vertices
     }
 }
 
 struct Pen<'a> {
+    base: usize,
     camera: Camera,
     bias: f32,
     globe: f32,
@@ -404,7 +478,8 @@ fn layers_at(
     paint: impl FnOnce(&mut Pen),
 ) -> [Vec<Vertex>; 3] {
     let mut batch = Batch::new(Sprites::new());
-    let mut pen = batch.pen(pose, crate::POSTER_SIZE);
+    let view = batch.views(pose, crate::POSTER_SIZE)[0];
+    let mut pen = batch.pen(view, crate::POSTER_SIZE);
     if let Some(i) = source {
         pen.bias = pen.planes[i].bias;
     }
@@ -415,13 +490,17 @@ fn layers_at(
 }
 
 #[cfg(test)]
-fn fixture_batch() -> Batch {
-    let atlas = atlas::Atlas::open(
+fn fixture_pack(config: &[u8]) -> anyhow::Result<crate::Pack> {
+    crate::Pack::with_formation(
         include_bytes!("../tests/fixture/atlas.json"),
         include_bytes!("../tests/fixture/atlas.png"),
+        config,
     )
-    .unwrap();
-    Batch::new(atlas.sprites)
+}
+
+#[cfg(test)]
+fn fixture_batch() -> Batch {
+    Batch::new(fixture_pack(rig::DEFAULT_FORMATION).unwrap().atlas.sprites)
 }
 
 #[test]

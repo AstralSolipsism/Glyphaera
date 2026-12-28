@@ -108,6 +108,34 @@ target/debug/native target/drawing
 - `behind` 按从零起算的区域下标裁掉被遮住的线段，孔内仍可见。`weave.with` 引用前面一条路径的下标。每对路径独立计算，沿当前路径从首个交点下穿开始交替。`gap` 是沿下穿线向两边各退让的长度。共线重叠不计入穿插。
 - 多条弧穿过同一星尖时，把星线排在前面，让各弧分别引用它。按弧的走向决定哪一侧先下穿，星线在相邻两条弧处就能连续上穿或连续下穿。调整尺度和角度时，各处断口跟随实际交点。
 
+## 完整子阵的独立运行与嵌入
+
+[星窗阵](crates/rig/oriel.json) 把同一份 `haven` 挂在左右两个位置。每座都有偏心月牙、五枚渐缩印、反转字环和一对弧桥锁印，月牙内再挂一座五芒双环阵 `well`。右上角的 `rose` 用两枚交织三角形围住三环。按 **1 → 3**，收束后改选 **2**，观察锁印桥随各自的外轨偏转，内层随父盘归平再展开。
+
+在仓库根目录用已生成的图集取出独立子阵，另存一份只调快左盘的组合。分别对三个目录运行同一程序。
+
+```sh
+for name in haven oriel variant; do
+  mkdir -p target/$name
+  cp target/glyphaera/atlas.json target/glyphaera/atlas.png target/$name/
+done
+cp crates/rig/oriel.json target/oriel/formation.json
+node --input-type=module <<'JS'
+import { readFileSync, writeFileSync } from 'node:fs'
+const score = JSON.parse(readFileSync('crates/rig/oriel.json'))
+writeFileSync('target/haven/formation.json', JSON.stringify(score.formations.haven))
+score.children[0].instance.rate = 3
+writeFileSync('target/variant/formation.json', JSON.stringify(score))
+JS
+for name in haven oriel variant; do target/debug/native target/$name --export; done
+target/debug/native target/oriel
+```
+
+- `formations` 的每个值都是一份完整构型。`children[].instance.formation` 从本层按名取用，向下逐层引用。各自注册环、挂点和连桥，父层通过子阵的 `id` 接桥。未展开的定义同样要通过装包校验。
+- 挂点半径是子阵的单位长度，`offset / scale / fold_deg / speed` 作用于整座子阵。`instance.rate` 缩放本地时钟，默认 1，负值反向，0 冻结本地自转。各层共用同一次选择和三拍进度。嵌入时相机由最外层提供，内部各平面参与全阵遮挡排序。
+- 复杂度按 `children` 顺序深度优先分配。根阵以外合计最多展开 48 个平面，环、卫星、子挂盘和上半沙漏各计一面。整座局部构型放不下时跳过该次展开。绘制时按投影面积估算挂盘的等效半径，低于 48 像素时略去内部和后代。两种收敛都保留挂盘、挂盘自身的饰件和父层连桥。
+- 对照 `oriel` 与 `variant` 的 `new.webp`（同为 2.75 秒）。左盘的五印列、内星和锁印桥换位，右盘和上盘保持原姿态。游戏端可从 `Pose::instances` 按卫星下标取得预算内的局部姿态，投影尺寸只影响绘制。
+
 ## 按种子出样
 
 `draw::generate(seed: u64)` 输出可直接编辑的四态 JSON 字节。生成器沿用 `trine.json` 的运动轨道，选择 3 或 4 层主环，在 2–6 个方向布置子阵。两侧可伸得更远，底部给透视和桥弧留空。大盘可沿切线并排挂两枚子印，小盘只挂一枚。相邻盘可沿外缘直连、经小印转接或各自接回主环。选材与装包共用同一组图元清单。

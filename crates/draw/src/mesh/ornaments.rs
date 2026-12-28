@@ -316,7 +316,7 @@ impl Pen<'_> {
     // The three strips wind through the gaps at different depths. Grow
     // along the arc, keeping the UVs of already exposed thorns fixed.
     pub(super) fn vine(&mut self, pose: &Pose, layer: usize) {
-        self.bias = self.planes[0].bias;
+        self.bias = self.planes[self.base].bias;
         let s = &self.sprites[VINES[layer]];
         let kind = if s.kind == Kind::Sdf { 8. } else { 5. };
         let [u, v, x, y] = s.uv;
@@ -510,7 +510,12 @@ impl Pen<'_> {
     }
 
     pub(super) fn child(&mut self, d: Disc, child: &rig::Child, mask: f32) {
-        self.dial(d, [2., d.spin, mask, GAUGE * 0.5 / d.radius]);
+        let rim = if child.instance.is_some() {
+            0.
+        } else {
+            GAUGE * 0.5 / d.radius
+        };
+        self.dial(d, [2., d.spin, mask, rim]);
         if let Some(tile) = &child.tile {
             self.tile(d, tile);
         }
