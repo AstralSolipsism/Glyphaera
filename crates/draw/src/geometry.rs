@@ -1,4 +1,4 @@
-use bevy::math::{Mat4, Quat, Vec2, Vec3, Vec3Swizzles, Vec4};
+use bevy::math::{Mat4, Quat, Vec2, Vec3, Vec3Swizzles, Vec4, Vec4Swizzles};
 use rig::{Disc, Pose};
 
 pub const GAUGE: f32 = 0.013;
@@ -82,6 +82,29 @@ impl Camera {
         Self {
             projection: lens * Mat4::from_quat(turn),
         }
+    }
+
+    /// Compose before projection, so bridges and engravings share the mount
+    /// frame and every instance still sorts in the same clip space.
+    pub(crate) fn mounted(self, seat: Disc) -> Self {
+        let local = Mat4::from_scale_rotation_translation(
+            Vec3::splat(seat.radius),
+            seat.rotation * Quat::from_rotation_z(seat.spin),
+            seat.center,
+        );
+        Self {
+            projection: self.projection * local,
+        }
+    }
+
+    /// Radius of an equal-area circle, from the projected unit axes at the seat.
+    pub(crate) fn pixel_radius(self, size: Vec2) -> f32 {
+        let c = self.projection.w_axis;
+        let axis = |v: Vec4| (v.xy() - c.xy() * (v.w / c.w)) * size / (2. * c.w);
+        axis(self.projection.x_axis)
+            .perp_dot(axis(self.projection.y_axis))
+            .abs()
+            .sqrt()
     }
 
     pub fn clip(self, point: Vec3) -> Vec4 {

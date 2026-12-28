@@ -2,8 +2,8 @@ mod formation;
 
 use bevy::prelude::*;
 pub use formation::{
-    Chain, Child, Circle, DEFAULT_FORMATION, DEFINITION, Drawing, Finial, Formation, Motif, Path,
-    Phase, Region, Shape, Weave,
+    Chain, Child, Circle, DEFAULT_FORMATION, DEFINITION, Drawing, Finial, Formation, Instance,
+    Motif, Path, Phase, Region, Shape, Weave,
 };
 use formation::{Mount, Power};
 use std::f32::consts::TAU;
@@ -27,6 +27,7 @@ pub enum Beat {
 const CLOSE: f64 = 0.95;
 const ARRANGE: f64 = 1.3;
 const OPEN: f64 = 1.35;
+const INSTANCE_PLANES: usize = 48;
 
 fn sample_radius(layout: Vec4, radii: [f32; 4], pull: f32) -> f32 {
     let radii = Vec4::from_array(radii);
@@ -179,11 +180,20 @@ impl Rig {
     }
 
     pub fn pose(&self, now: f64) -> Pose {
-        let sample = self.sample(now);
+        // Bound fan-out by the additional sorting planes, including repeated
+        // references. A collapsed seat still participates in the parent's links.
+        let mut remaining = INSTANCE_PLANES;
+        self.formation
+            .evaluate(now, self.target, self.sample(now), &mut remaining)
+    }
+}
+
+impl Formation {
+    fn evaluate(&self, now: f64, target: Phase, sample: Sample, remaining: &mut usize) -> Pose {
         let crests = sample.crests.position.clamp(Vec4::ZERO, Vec4::ONE);
         let extrude = crests.element_sum();
         let layout = sample.layout.position;
-        let data = &self.formation.0;
+        let data = &self.0;
         let mix = |values| layout.dot(Vec4::from_array(values));
         // On a two-pose path this is 4u(1-u). Ease the peak so a third
         // destination can't throw the mounts out of frame. Both the
@@ -298,8 +308,9 @@ impl Rig {
             + Vec3::new(240., 242., 248.) * light.w)
             / 255.;
         let mut pose = Pose {
-            formation: self.formation.clone(),
-            target: self.target,
+            formation: self.clone(),
+            target,
+            instances: Vec::new(),
             beat: sample.beat,
             extrude,
             layout,
@@ -343,6 +354,23 @@ impl Rig {
                 spin: parent.spin + time * child.speed,
                 opacity: parent.opacity,
             });
+            let Some(instance) = &child.instance else {
+                continue;
+            };
+            let local = &data.formations[&instance.formation];
+            let layout = &local.0;
+            let cost = layout.rings.len()
+                + layout.satellites.len()
+                + layout.children.len()
+                + usize::from(layout.mounts.get("bowl") == Some(&Mount::Bowl));
+            if cost <= *remaining {
+                *remaining -= cost;
+                let time = now * f64::from(instance.rate.unwrap_or(1.));
+                pose.instances.push((
+                    pose.satellites.len() - 1,
+                    local.evaluate(time, target, sample, remaining),
+                ));
+            }
         }
         pose
     }
@@ -370,6 +398,8 @@ pub struct Pose {
     pub beat: Beat,
     pub rings: Vec<Disc>,
     pub satellites: Vec<Disc>,
+    /// Satellite index and pose in that spinning seat's unit frame.
+    pub instances: Vec<(usize, Pose)>,
     pub bowl: Option<Disc>,
     pub iris: Option<Disc>,
     pub split: f32,

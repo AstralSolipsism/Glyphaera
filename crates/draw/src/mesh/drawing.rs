@@ -349,6 +349,7 @@ impl Pen<'_> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::fixture_pack as load;
     use super::*;
     use rig::{Formation, Motif, Phase, Rig};
 
@@ -385,14 +386,6 @@ mod tests {
                     .abs_diff_eq((outer.center - hole.center).normalize(), 1e-5)
             );
         }
-    }
-
-    fn load(config: &[u8]) -> anyhow::Result<crate::Pack> {
-        crate::Pack::with_formation(
-            include_bytes!("../../tests/fixture/atlas.json"),
-            include_bytes!("../../tests/fixture/atlas.png"),
-            config,
-        )
     }
 
     #[test]

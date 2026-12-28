@@ -26,7 +26,8 @@ impl Phase {
 }
 
 /// Stable slots, each with four destinations in Phase::ALL order.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(try_from = "Layout")]
 pub struct Formation(pub(super) Arc<Layout>);
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -42,6 +43,9 @@ pub(super) struct Layout {
     pub satellites: Vec<Satellite>,
     #[serde(default)]
     pub children: Vec<Child>,
+    // Lexical ownership: a reference can only descend into a local definition.
+    #[serde(default)]
+    pub formations: BTreeMap<String, Formation>,
     #[serde(default)]
     pub orbits: Vec<Orbit>,
     #[serde(default)]
@@ -260,9 +264,17 @@ pub struct Child {
     pub fold_deg: f32,
     #[serde(default)]
     pub speed: f32,
+    pub instance: Option<Instance>,
     pub seal: Option<String>,
     pub tile: Option<String>,
     pub finial: Option<Finial>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Instance {
+    pub formation: String,
+    pub rate: Option<f32>,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -309,9 +321,10 @@ fn register(mounts: &mut BTreeMap<String, Mount>, name: &str, mount: Mount) -> R
     Ok(())
 }
 
-impl Formation {
-    pub fn parse(bytes: &[u8]) -> Result<Self> {
-        let mut data: Layout = serde_json::from_slice(bytes)?;
+impl TryFrom<Layout> for Formation {
+    type Error = anyhow::Error;
+
+    fn try_from(mut data: Layout) -> Result<Self> {
         // Unnamed slots retain the original four-phase score's identities.
         let rings = ["base", "meridian", "crown", "weave", "nest", "bezel"];
         let satellites = ["tip", "eye", "west", "island", "glass"];
@@ -351,6 +364,14 @@ impl Formation {
                 child.parent
             );
             ensure!(child.scale > 0., "invalid scale for {}", child.id);
+            if let Some(instance) = &child.instance {
+                ensure!(
+                    data.formations.contains_key(&instance.formation),
+                    "unknown formation {} on {}",
+                    instance.formation,
+                    child.id
+                );
+            }
             register(
                 mounts,
                 &child.id,
@@ -392,6 +413,16 @@ impl Formation {
             );
         }
         Ok(Self(Arc::new(data)))
+    }
+}
+
+impl Formation {
+    pub fn parse(bytes: &[u8]) -> Result<Self> {
+        Ok(serde_json::from_slice(bytes)?)
+    }
+
+    pub fn definitions(&self) -> impl Iterator<Item = &Formation> {
+        self.0.formations.values()
     }
 
     pub fn motifs(&self) -> impl Iterator<Item = &Motif> {
