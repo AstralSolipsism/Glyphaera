@@ -281,3 +281,71 @@ fn trine_loads_with_compatible_art_and_restores_its_own_ring_count() {
         );
     }
 }
+
+#[test]
+fn seeded_scores_replay_and_keep_inscriptions_clear() -> anyhow::Result<()> {
+    use std::collections::BTreeSet;
+    let mut shapes = BTreeSet::new();
+    let mut seals = BTreeSet::new();
+    for seed in (0..100).chain([u64::MAX]) {
+        let config = draw::generate(seed)?;
+        assert_eq!(config, draw::generate(seed)?);
+        let pack = draw::Pack::with_formation(
+            include_bytes!("fixture/atlas.json"),
+            include_bytes!("fixture/atlas.png"),
+            &config,
+        )?;
+        let children = pack.formation.children();
+        let direct = children.iter().filter(|c| c.parent == "frame").count();
+        seals.insert(children.iter().find_map(|c| c.seal.clone()).unwrap());
+        for (id, time) in Phase::ALL.into_iter().zip([2.75, 5.25, 7.75, 10.25]) {
+            let pose = Rig::with_formation(id, pack.formation.clone()).pose(time);
+            shapes.insert((
+                pose.rings.len(),
+                direct,
+                children.len(),
+                pose.links().count(),
+            ));
+            let cam = Camera::new(&pose, POSTER_SIZE);
+            let half = Vec2::from(POSTER_SIZE.map(|v| v as f32)) * 0.5;
+            let project = |p| {
+                let q = cam.clip(p);
+                q.truncate().truncate() * half / q.w
+            };
+            let mut marks = Vec::new();
+            for (child, disc) in children.iter().zip(&pose.satellites) {
+                let center = project(disc.center);
+                let mut radius = 0_f32;
+                for k in 0..16 {
+                    let dir = Vec2::from_angle(k as f32 * std::f32::consts::TAU / 16.);
+                    let edge = project(disc.point(dir * disc.radius));
+                    assert!(edge.abs().cmplt(half).all(), "{seed} {id:?} {}", child.id);
+                    radius = radius.max(center.distance(edge));
+                }
+                if child.seal.is_some() {
+                    // Protect the central engraving, allowing rim and lettering overlaps.
+                    let ink = radius * 0.68;
+                    for &(other, r) in &marks {
+                        assert!(center.distance(other) > ink + r, "{seed} {id:?}");
+                    }
+                    marks.push((center, ink));
+                }
+            }
+            for link in pose.links() {
+                let bridge = Bridge::arc(link.start, link.end, link.bend);
+                for k in 0..=40 {
+                    for p in bridge.rails(k as f32 / 40.) {
+                        let point = project(p);
+                        assert!(point.abs().cmplt(half).all(), "{seed} {id:?}");
+                        assert!(
+                            marks.iter().all(|&(c, r)| point.distance(c) > r),
+                            "{seed} {id:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert!(shapes.len() > 1 && seals.len() > 1);
+    Ok(())
+}

@@ -11,11 +11,11 @@ mod ornaments;
 type Sprites = BTreeMap<String, Sprite>;
 const LETTERS: [&str; 9] = ["L", "U", "N", "A", "A", "S", "T", "R", "A"];
 const RUNES: [&str; 5] = ["quill", "blackletter", "venus", "L", "S"];
-const LACE: [&str; 4] = ["arch", "scroll", "rosette", "guard"];
-const CROWN: [&str; 4] = ["needle", "spire", "wing", "pendant"];
-const TILES: [&str; 2] = ["chart", "hatch"];
+pub(super) const LACE: [&str; 4] = ["arch", "scroll", "rosette", "guard"];
+pub(super) const CROWN: [&str; 4] = ["needle", "spire", "wing", "pendant"];
+pub(super) const TILES: [&str; 2] = ["chart", "hatch"];
 const VINES: [&str; 3] = ["cloud", "thorn", "wisp"];
-const SEALS: [&str; 10] = [
+pub(super) const SEALS: [&str; 10] = [
     "latch",
     "iris",
     "chalice",

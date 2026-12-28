@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use draw::{Formation, POSTER_SIZE, Pack, Phase, Pose, Poster, Renderer, Scene};
 use image::RgbaImage;
 use std::{fs, path::Path, sync::mpsc};
@@ -103,6 +103,22 @@ fn capture(renderer: &mut Renderer, pose: &Pose, size: [u32; 2]) -> Result<RgbaI
         dst.copy_from_slice(&src[..dst.len()]);
     }
     Ok(pixels)
+}
+
+/// Reuse the atlas and renderer for every score. Never overwrite edited samples.
+pub async fn samples(root: &Path, seeds: std::ops::RangeInclusive<u64>) -> Result<()> {
+    let mut renderer = Renderer::new(load(root)?, None, POSTER_SIZE).await?;
+    let out = root.join("samples");
+    fs::create_dir_all(&out)?;
+    for seed in seeds {
+        let config = draw::generate(seed)?;
+        let scene = still_with(Phase::New, &Formation::parse(&config)?);
+        let dir = out.join(seed.to_string());
+        fs::create_dir(&dir).with_context(|| format!("creating sample {}", dir.display()))?;
+        fs::write(dir.join("formation.json"), config)?;
+        capture(&mut renderer, scene.pose(), POSTER_SIZE)?.save(dir.join("new.png"))?;
+    }
+    Ok(())
 }
 
 pub async fn export(root: &Path, frames: bool) -> Result<()> {
