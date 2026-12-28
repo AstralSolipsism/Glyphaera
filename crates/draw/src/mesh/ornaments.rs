@@ -135,7 +135,7 @@ impl Pen<'_> {
     }
 
     fn orbits(&mut self, pose: &Pose) {
-        for ((track, pivot), key) in pose.orbits().into_iter().zip(["wing", "chalice"]) {
+        for ((track, pivot), key) in pose.orbits().zip(["wing", "chalice"]) {
             let a = track.spin;
             for (scale, span, count) in [(1., 3.10, 10), (0.91, 2.48, 10), (0.72, 1.83, 6)] {
                 let line = concentric(track, scale, 1.);
@@ -155,7 +155,7 @@ impl Pen<'_> {
         let lower = 0.74 + 1.55 * pose.sweep + 0.92 * pose.layout.y;
         let upper = 0.74 - 0.62 * pose.layout.w;
         let stamps = [("oracle", "gate", upper), ("lyre", "eclipse", lower)];
-        for ((a, rim, outer), (key, glyph, offset)) in pose.signets().into_iter().zip(stamps) {
+        for ((a, rim, outer), (key, glyph, offset)) in pose.signets().zip(stamps) {
             let b = outer.spin;
             let size = outer.radius;
             self.bridge(Link {
@@ -336,7 +336,7 @@ impl Pen<'_> {
                 }
                 // Re-seat these very same three embossed ribbons on the bezel.
                 // The vane tips turn behind the outlying seals as they open.
-                let bezel = pose.rings[5];
+                let bezel = pose.core();
                 let shoulder = 0.28 - 0.43 * level;
                 let root =
                     bezel.point(Vec2::from_angle(shoulder) * Vec2::new(hand, 1.) * bezel.radius);
@@ -396,7 +396,7 @@ impl Pen<'_> {
         let r = d.radius;
         let full = pose.layout.w.clamp(0., 1.);
         let nested = (pose.layout.y + pose.layout.z).clamp(0., 1.);
-        let inner = pose.iris;
+        let inner = pose.iris.unwrap();
         if nested > 0. {
             let d = concentric(d, 1., nested);
             self.inscription(concentric(d, 0.84, 1.), RUNES, 12);
@@ -442,7 +442,7 @@ impl Pen<'_> {
     // Each strip keeps its glyph order and its terminal seal as the local
     // half-rim unfurls onto a wing, a meridian or a furnace ring.
     pub(super) fn bands(&mut self, pose: &Pose) {
-        for (i, (mut d, span)) in pose.bands().into_iter().enumerate() {
+        for (i, (mut d, span)) in pose.bands().enumerate() {
             let eye = i < 2;
             let axis = d.spin;
             let start = axis + span * 0.5;
@@ -484,7 +484,7 @@ impl Pen<'_> {
         let mid = (v + y) * 0.5;
         for (d, side, uv) in [
             (glass, -1., [u, mid, x, y]),
-            (pose.bowl, 1., [u, v, x, mid]),
+            (pose.bowl.unwrap(), 1., [u, v, x, mid]),
         ] {
             let seat = concentric(d, 1., if side > 0. { split } else { 1. });
             if seat.opacity > 0. {
@@ -507,6 +507,30 @@ impl Pen<'_> {
         self.dial(petal, [2., a, 0., 0.]);
         self.inscription(petal, RUNES, 5);
         self.intaglio(inset(petal, a, 0.62, 0.32), "lyre");
+    }
+
+    pub(super) fn child(&mut self, d: Disc, child: &rig::Child, mask: f32) {
+        self.dial(d, [2., d.spin, mask, GAUGE * 0.5 / d.radius]);
+        if let Some(tile) = &child.tile {
+            self.tile(d, tile);
+        }
+        if let Some(seal) = &child.seal {
+            self.inscription(concentric(d, 0.88, 1.), RUNES, 6);
+            self.intaglio(concentric(d, 0.68, 1.), seal);
+        }
+        if let Some(tip) = &child.finial {
+            let a = d.spin + tip.angle;
+            let center = polar(a, 1.12 * d.radius);
+            self.stamp(
+                &tip.sprite,
+                d,
+                center,
+                a,
+                Vec2::new(0.58, 0.82) * d.radius,
+                1.,
+            );
+            self.mark(d.point(center), d.radius * 0.25, d.opacity, 0);
+        }
     }
 
     pub(super) fn satellite(&mut self, d: Disc, i: usize, pose: &Pose, chain: Chain) {

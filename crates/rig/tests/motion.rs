@@ -63,7 +63,6 @@ fn foreground_disc_mask() {
 
 fn link(pose: &Pose, start: Disc, end: Disc) -> Link {
     pose.links()
-        .into_iter()
         .find(|l| l.start == start && l.end == end)
         .unwrap()
 }
@@ -72,14 +71,15 @@ fn link(pose: &Pose, start: Disc, end: Disc) -> Link {
 fn quarter_groups_reconnect_in_plane() {
     let mut rig = Rig::new(Phase::Quarter);
     let quarter = rig.pose(0.);
-    let [tip, large, west, island, lower] = quarter.satellites;
+    let [tip, large, west, island, lower] = quarter.satellites[..] else {
+        panic!("expected five satellites")
+    };
     assert!(large.radius > 3. * island.radius);
     assert!(large.center.length() < quarter.rings[0].radius);
     assert!(tip.center.length() > quarter.rings[0].radius + tip.radius);
     assert!(
         quarter
             .links()
-            .iter()
             .all(|l| l.start != island && l.end != island)
     );
     assert_eq!(link(&quarter, west, tip).weight, 1.);
@@ -99,7 +99,7 @@ fn quarter_groups_reconnect_in_plane() {
     assert!((branch(&halfway) - 0.5).abs() < 1e-5);
     assert_eq!(branch(&rig.pose(2.25)), 0.);
     rig.select(Phase::Gibbous, 1.6);
-    assert_eq!(rig.pose(1.6).links(), halfway.links());
+    assert!(rig.pose(1.6).links().eq(halfway.links()));
 }
 
 #[test]
@@ -118,9 +118,9 @@ fn shell_and_inverted_crown() {
         assert!(disc.center.distance(normal * globe.rings[0].radius) < 1e-6);
     }
     let full = Rig::new(Phase::Full).pose(0.);
-    let [base, _, crown, ..] = full.rings;
+    let (base, crown) = (full.rings[0], full.rings[2]);
     assert!(base.center.y < 0. && crown.center.y > 0.);
-    assert_eq!(full.links().iter().filter(|l| l.weight > 0.).count(), 7);
+    assert_eq!(full.links().filter(|l| l.weight > 0.).count(), 7);
     assert_eq!(
         link(&full, full.satellites[2], full.satellites[0]).weight,
         0.95
@@ -130,11 +130,16 @@ fn shell_and_inverted_crown() {
     assert_eq!(globe.accent, globe.silver);
 }
 
+fn pair<T>(mut mounts: impl ExactSizeIterator<Item = T>) -> [T; 2] {
+    assert_eq!(mounts.len(), 2);
+    std::array::from_fn(|_| mounts.next().unwrap())
+}
+
 #[test]
 fn outer_seals_sweep_past_their_resting_positions() {
     let seals = |pose: &Pose| {
-        let [(_, _, gate), (_, _, eclipse)] = pose.signets();
-        let [(_, wing), (_, chalice)] = pose.orbits();
+        let [(_, _, gate), (_, _, eclipse)] = pair(pose.signets());
+        let [(_, wing), (_, chalice)] = pair(pose.orbits());
         [gate, eclipse, wing, chalice]
     };
     for from in Phase::ALL {
@@ -162,8 +167,8 @@ fn keep_moving_through_flattening_and_redirects() {
     rig.select(Phase::Quarter, 0.);
     // Use physical mounts, independent of spin, camera drift and beat labels.
     let anchors = |p: Pose| {
-        let [(_, _, gate), (_, _, eclipse)] = p.signets();
-        let [(_, wing), (_, chalice)] = p.orbits();
+        let [(_, _, gate), (_, _, eclipse)] = pair(p.signets());
+        let [(_, wing), (_, chalice)] = pair(p.orbits());
         [
             p.rings[2].point([0., p.rings[2].radius].into()),
             p.satellites[1].center,
@@ -212,24 +217,24 @@ fn eye_rims_and_glass_bowls_change_seats() {
     let q = quarter.pose(0.);
     let open = quarter.pose(std::f64::consts::FRAC_PI_2 / 2.4);
     assert!(open.satellites[1].radius > q.satellites[1].radius);
-    assert!(open.iris.radius < q.iris.radius);
-    assert!(q.bowl.center.x < -0.5 && q.satellites[4].center.x > 0.5);
-    for (band, _) in &q.bands()[..2] {
+    assert!(open.iris.unwrap().radius < q.iris.unwrap().radius);
+    assert!(q.bowl.unwrap().center.x < -0.5 && q.satellites[4].center.x > 0.5);
+    for (band, _) in q.bands().take(2) {
         assert_eq!(band.center, q.satellites[1].center);
     }
 
     let full = Rig::new(Phase::Full).pose(0.);
     let glass = full.satellites[4];
-    assert!(full.bowl.center.y > 0.5 && glass.center.y < -0.5);
-    assert!(link(&full, glass, full.bowl).weight > 0.);
+    assert!(full.bowl.unwrap().center.y > 0.5 && glass.center.y < -0.5);
+    assert!(link(&full, glass, full.bowl.unwrap()).weight > 0.);
     assert_eq!(link(&full, glass, full.satellites[1]).weight, 0.);
-    let [upper, lower, ..] = full.bands();
+    let [upper, lower] = pair(full.bands().take(2));
     assert_eq!(upper.0.center, full.rings[2].center);
     assert_eq!(lower.0.center, full.rings[0].center);
 
     for phase in [Phase::New, Phase::Gibbous] {
         let p = Rig::new(phase).pose(1.);
-        assert_eq!(p.bowl, p.satellites[4]);
+        assert_eq!(p.bowl.unwrap(), p.satellites[4]);
         for (d, _) in p.bands() {
             assert!(p.rings.iter().any(|r| r.center == d.center
                 && r.radius == d.radius
@@ -245,10 +250,14 @@ fn glass_engraving_slides_clear_before_tilting() {
     for frame in 1..=57 {
         let pose = rig.pose(frame as f64 / 60.);
         let lower = pose.satellites[4];
-        let offset = lower.rotation.inverse() * (pose.bowl.center - lower.center);
+        let offset = lower.rotation.inverse() * (pose.bowl.unwrap().center - lower.center);
         if offset.length() < lower.radius {
             assert!(offset.z.abs() < 1e-6);
-            assert!(lower.rotation.abs_diff_eq(pose.bowl.rotation, 1e-6));
+            assert!(
+                lower
+                    .rotation
+                    .abs_diff_eq(pose.bowl.unwrap().rotation, 1e-6)
+            );
         }
     }
 }
@@ -266,20 +275,20 @@ fn configured_mounts_follow_the_same_redirect() {
     config["bands"][0]["tracks"][1] = "base".into();
     let mut rig = configured(&config);
     let new = rig.pose(0.);
-    assert_eq!(new.bands()[3].0.center, new.rings[1].center);
+    assert_eq!(new.bands().nth(3).unwrap().0.center, new.rings[1].center);
     rig.select(Phase::Full, 0.);
     let before = rig.pose(1.6);
     rig.select(Phase::Quarter, 1.6);
-    assert_eq!(rig.pose(1.6).links(), before.links());
-    assert_eq!(rig.pose(1.6).bands(), before.bands());
+    assert!(rig.pose(1.6).links().eq(before.links()));
+    assert!(rig.pose(1.6).bands().eq(before.bands()));
 
     let pose = rig.pose(4.3);
     assert_eq!(pose.beat, Beat::Still);
     assert_eq!(pose.rings[0].radius, 1.12);
     let island = pose.satellites[3];
     assert!((island.center.truncate().length() - 1.31).abs() < 1e-6);
-    assert_eq!(pose.links()[0].end, island);
-    assert_eq!(pose.bands()[0].0.radius, 1.12);
+    assert_eq!(pose.links().next().unwrap().end, island);
+    assert_eq!(pose.bands().next().unwrap().0.radius, 1.12);
 
     // Redirect during opening, while the departing phase still has velocity.
     for group in ["rings", "satellites", "signets"] {
@@ -292,13 +301,16 @@ fn configured_mounts_follow_the_same_redirect() {
     rig.select(Phase::Quarter, 0.);
     let before = rig.pose(3.);
     rig.select(Phase::Gibbous, 3.);
-    assert_eq!(rig.pose(3.).orbits(), before.orbits());
+    assert!(rig.pose(3.).orbits().eq(before.orbits()));
     // The first orbit keeps contracting as the second used to hit zero at 4.5s.
-    assert!(rig.pose(4.5).orbits()[0].0.radius > rig.pose(4.8).orbits()[0].0.radius);
+    assert!(
+        rig.pose(4.5).orbits().next().unwrap().0.radius
+            > rig.pose(4.8).orbits().next().unwrap().0.radius
+    );
     for step in 30..=66 {
         let t = step as f64 / 10.;
         let pose = rig.pose(t);
-        let [(orbit, tip), (other, seal)] = pose.orbits();
+        let [(orbit, tip), (other, seal)] = pair(pose.orbits());
         for disc in [
             orbit,
             tip,
@@ -306,8 +318,8 @@ fn configured_mounts_follow_the_same_redirect() {
             seal,
             pose.rings[0],
             pose.satellites[0],
-            pose.signets()[0].1,
-            pose.bands()[0].0,
+            pose.signets().next().unwrap().1,
+            pose.bands().next().unwrap().0,
         ] {
             assert!(disc.radius.is_finite() && disc.radius > 0., "{t}: {disc:?}");
         }
@@ -332,6 +344,71 @@ fn reject_invalid_mounts_before_sampling() {
         ("/bands/0/tracks", serde_json::json!(["eye"])),
     ] {
         let mut config: serde_json::Value = serde_json::from_slice(rig::DEFAULT_FORMATION).unwrap();
+        *config.pointer_mut(path).unwrap() = invalid;
+        assert!(
+            rig::Formation::parse(&serde_json::to_vec(&config).unwrap()).is_err(),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn nested_mounts_follow_the_moving_parent_and_reconnect() {
+    let mut config: serde_json::Value =
+        serde_json::from_slice(include_bytes!("../trine.json")).unwrap();
+    config["children"][1]["speed"] = 0.5.into();
+    config["links"][0]["to"] = "gate".into();
+    let formation = rig::Formation::parse(&serde_json::to_vec(&config).unwrap()).unwrap();
+    let mut rig = Rig::with_formation(Phase::New, formation);
+    rig.select(Phase::Gibbous, 0.);
+    for t in [0., 1.6, 2.9] {
+        let pose = rig.pose(t);
+        let west = pose.satellites[1];
+        let gate = pose.satellites[3];
+        let local = west.rotation.inverse() * (gate.center - west.center) / west.radius;
+        let offset = Vec3::new(-0.18, 0.09, 0.09 * pose.extrude);
+        let west_spin = pose.rings[0].spin + t as f32 * 0.5;
+        assert_eq!(west.spin, west_spin);
+        assert_eq!(gate.spin, west_spin + t as f32 * 0.14);
+        let turn = bevy::math::Quat::from_rotation_z(west_spin);
+        assert!(local.abs_diff_eq(turn * offset, 1e-5));
+        assert_eq!(gate.radius, west.radius * 0.69);
+        assert_eq!(gate.rotation, west.rotation);
+        assert_eq!(pose.links().next().unwrap().end, gate);
+        if pose.beat == Beat::Arrange {
+            assert_eq!(gate.rotation, bevy::math::Quat::IDENTITY);
+            assert_eq!(gate.center.z, 0.);
+        }
+    }
+    let before = rig.pose(2.9);
+    assert_eq!(before.beat, Beat::Open);
+    rig.select(Phase::Full, 2.9);
+    let after = rig.pose(2.9);
+    assert_eq!(after.satellites, before.satellites);
+    assert!(after.links().eq(before.links()));
+}
+
+#[test]
+fn reject_unresolved_or_ambiguous_hierarchy() {
+    for key in ["rings", "satellites", "bands", "orbits", "signets"] {
+        let mut config: serde_json::Value = serde_json::from_slice(rig::DEFAULT_FORMATION).unwrap();
+        let slots = config[key].as_array_mut().unwrap();
+        slots.push(slots[0].clone());
+        assert!(
+            rig::Formation::parse(&serde_json::to_vec(&config).unwrap()).is_err(),
+            "{key}"
+        );
+    }
+    for (path, invalid) in [
+        ("/rings", serde_json::json!([])),
+        ("/children/1/parent", "gate".into()),
+        ("/children/1/id", "frame".into()),
+        ("/children/3/scale", 0.into()),
+        ("/links/0/to", "bowl".into()),
+        ("/bands/0/seat", "eye".into()),
+    ] {
+        let mut config: serde_json::Value =
+            serde_json::from_slice(include_bytes!("../trine.json")).unwrap();
         *config.pointer_mut(path).unwrap() = invalid;
         assert!(
             rig::Formation::parse(&serde_json::to_vec(&config).unwrap()).is_err(),
