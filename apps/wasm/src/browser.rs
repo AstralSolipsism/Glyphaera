@@ -1,5 +1,5 @@
 use crate::Bridge;
-use draw::{Pack, Poster, Renderer};
+use draw::{Formation, Pack, Poster, Renderer};
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
@@ -11,6 +11,7 @@ pub struct Engine {
     bridge: Option<Bridge>,
     renderer: Renderer,
     release: String,
+    formation: Formation,
     size: [u32; 2],
 }
 
@@ -23,8 +24,14 @@ pub async fn load(
     canvas: HtmlCanvasElement,
     json: Vec<u8>,
     png: Vec<u8>,
+    config: Option<Vec<u8>>,
 ) -> Result<Engine, JsValue> {
-    let pack = Pack::open(&json, &png).map_err(error)?;
+    let pack = match config {
+        Some(bytes) => Pack::with_formation(&json, &png, &bytes),
+        None => Pack::open(&json, &png),
+    }
+    .map_err(error)?;
+    let formation = pack.formation.clone();
     let release = pack.release_id.clone();
     let size = [canvas.width(), canvas.height()];
     let target = wgpu::SurfaceTarget::Canvas(canvas);
@@ -35,6 +42,7 @@ pub async fn load(
         bridge: None,
         renderer,
         release,
+        formation,
         size,
     })
 }
@@ -50,7 +58,8 @@ impl Engine {
 
     pub fn prepare(&mut self, message: &str, poster: &str) -> Result<Option<String>, JsValue> {
         let frame: Poster = serde_json::from_str(poster).map_err(error)?;
-        let bridge = Bridge::prepare(message, &frame, &self.release).map_err(error)?;
+        let bridge =
+            Bridge::prepare_with(message, &frame, &self.release, &self.formation).map_err(error)?;
         if let Err(reason) = self.renderer.present(bridge.scene.pose(), self.size) {
             return Ok(Some(bridge.failed(&reason.to_string())));
         }

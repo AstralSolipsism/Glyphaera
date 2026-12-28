@@ -25,16 +25,44 @@ python3 -m http.server 8080 --bind 127.0.0.1 --directory target/glyphaera
 
 发布时把同次完整产物 `target/glyphaera/` 放进**新的不可变版本目录**，验证后整体切换入口。保留上一目录供已打开的页面使用。HTML 固定定帧索引的版本，壳层核对四条记录，两个引擎都用图集、构型、绘制代码和 WGSL 重算 `releaseId`。切勿在正在服务的目录原地复烘。开发用的 Python 服务直接返回原文件。复测传输量时用 HTTPS 或 localhost，按 `Accept-Encoding` 提供同名 `.br`，设置 `Content-Encoding: br`、`Vary: Accept-Encoding`，保留原 MIME，尤其是 `application/wasm`。WebP 原样发送。
 
+## 用外部配置调整四态
+
+以 [formation.json](crates/rig/formation.json) 为起点。原生启动、定帧导出和重放都从图集目录读取同名文件。省略文件时沿用编进程序的同一份默认配置，文件有误时返回错误。下面用已构建的程序调整弦态左翼的子阵和连桥，保留原包。
+
+```sh
+mkdir -p target/variant
+cp target/glyphaera/atlas.json target/glyphaera/atlas.png target/variant/
+node --input-type=module <<'JS'
+import { readFileSync, writeFileSync } from 'node:fs'
+const config = JSON.parse(readFileSync('crates/rig/formation.json'))
+const island = config.satellites[3]
+island.bearing[1] = 2.73
+island.orbit[1] = 1.26
+island.radius[1] = 0.225
+island.chain.count = 3
+config.links[0].to = 'island'
+writeFileSync('target/variant/formation.json', JSON.stringify(config, null, 2) + '\n')
+JS
+target/debug/native target/variant --export
+target/debug/native target/variant
+```
+
+在原生窗口按 **2** 查看。Web 构建默认复制同一份配置。已有两份 WASM 时，可在独立的构建目录中执行 `GLYPHAERA_FORMATION=target/variant/formation.json node web/build.mjs native` 重建定帧和壳层，复用原 WASM。配置原始字节参与 `releaseId`，仅重新排版也要重建定帧和入口。浏览器用相同的配置恢复首帧，混版时保留静态展示。
+
+- 四列按朔、弦、盈、望排列。长度以基准主环半径为单位，角度默认弧度，`_deg` 表示度。环层的 `offset` 控制弦态水平偏移，`height` 控制望态高度，`axis_deg` 控制盈态翻折轴。子阵的 `orbit` 和 `depth` 只有朔、弦、望三列，盈态按首环半径和 `fold_deg` 极角贴球。方位角保留跨零时的展开方向。
+- 六环依次为 `base / meridian / crown / weave / nest / bezel`，五座子阵依次为 `tip / eye / west / island / glass`。另可引用上半沙漏 `bowl` 和眼心 `iris`。`rings[].motif` 选择随环绘制的纹样，`chain` 控制子印链，`bands[].tracks` 给出字带在四态的挂位，`seat` 决定自转和透明度。
+- 八条连桥的 `from / to` 指向上述挂位。`power` 可常驻（`"always"`）、随重排接续（`{"lace":[false,true,true,false]}`）或跟随指定徽记展开（`{"crest":"04"}`）。`bend` 为弧张角的一半，盈态叠加 `shell_add`，结果在 0 到 π/2 之间。槽位数量和三拍演出沿用四态骨架。
+
 ## 游戏端独立复用
 
 ```sh
 mkdir -p target/standalone
-cp target/debug/native target/glyphaera/atlas.json target/glyphaera/atlas.png target/glyphaera/posters.json target/standalone/
+cp target/debug/native target/glyphaera/atlas.json target/glyphaera/atlas.png target/glyphaera/formation.json target/glyphaera/posters.json target/standalone/
 (cd target/standalone && ./native . --replay)
 ```
 
-- `crates/rig` 的四态结构、演出曲线与改选规则，`crates/draw` 的 Bevy 场景、取景、顶点批次、切向双轨、遮罩、距离场采样和 `shaders/silver.wgsl` 编进两个宿主。游戏接入用 `draw::Pack::open`、`Poster::restore`、`Scene::select/advance` 与 `Renderer`。构型和着色代码随程序升级，不能仅替换外部图页来修改编排。
-- 外置三文件携带图页、逻辑图元、四态定帧与重放时间。原生负责 winit 输入、表面呈现和纹理回读。浏览器负责设备与画布、`bridge-v1`、产品映射、选择意图和可见载体。共用部分无需 DOM、网页时钟、计算着色器或在线解析 SVG。
+- `crates/rig` 的四态结构、演出曲线与改选规则，`crates/draw` 的 Bevy 场景、取景、顶点批次、切向双轨、遮罩、距离场采样和 `shaders/silver.wgsl` 编进两个宿主。默认入口保留 `draw::Pack::open`、`Poster::restore` 和 `Scene::new`。使用外部配置时用 `Pack::with_formation` 打开三份字节，用 `Scene::with_formation` 新建或 `poster.restore_with(&pack.release_id, &pack.formation)` 接管，之后照常调用 `Scene::select/advance` 与 `Renderer`。
+- 外置文件携带图页、逻辑图元、构型、四态定帧凭据与重放时间。原生负责 winit 输入、表面呈现和纹理回读。浏览器负责设备与画布、`bridge-v1`、产品映射、选择意图和可见载体。共用部分无需 DOM、网页时钟、计算着色器或在线解析 SVG。
 - `--replay` 先验完整索引，再从朔定帧在同一场景遍历 12 个方向，45.6 秒开始途中改选并重复选择。输出 `frames/000.png` 至 `549.png`，896 × 640、每 0.1 秒采样。隔离目录逐帧与原生基准字节一致。置换候选页或把候选整套图集配旧索引均在出帧前拒收。浏览器混页和单条旧定帧均停在静态。
 
 ## 2K 同源对照

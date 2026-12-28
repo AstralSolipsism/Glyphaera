@@ -252,3 +252,44 @@ fn glass_engraving_slides_clear_before_tilting() {
         }
     }
 }
+
+#[test]
+fn configured_mounts_follow_the_same_redirect() {
+    let mut config: serde_json::Value = serde_json::from_slice(rig::DEFAULT_FORMATION).unwrap();
+    config["rings"][0]["radius"][1] = 1.12.into();
+    config["satellites"][3]["orbit"][1] = 1.31.into();
+    config["links"][0]["to"] = "island".into();
+    config["bands"][0]["tracks"][1] = "base".into();
+    let formation = rig::Formation::parse(&serde_json::to_vec(&config).unwrap()).unwrap();
+    let mut rig = Rig::with_formation(Phase::New, formation);
+    rig.select(Phase::Full, 0.);
+    let before = rig.pose(1.6);
+    rig.select(Phase::Quarter, 1.6);
+    assert_eq!(rig.pose(1.6).links(), before.links());
+    assert_eq!(rig.pose(1.6).bands(), before.bands());
+
+    let pose = rig.pose(4.3);
+    assert_eq!(pose.beat, Beat::Still);
+    assert_eq!(pose.rings[0].radius, 1.12);
+    let island = pose.satellites[3];
+    assert!((island.center.truncate().length() - 1.31).abs() < 1e-6);
+    assert_eq!(pose.links()[0].end, island);
+    assert_eq!(pose.bands()[0].0.radius, 1.12);
+}
+
+#[test]
+fn reject_invalid_mounts_before_sampling() {
+    for (path, invalid) in [
+        ("/links/0/to", "unknown".into()),
+        ("/links/1/bend", 1.1.into()), // exceeds a semicircle when the globe opens
+        ("/rings/2/radius/2", 0.into()),
+        ("/bands/0/tracks", serde_json::json!(["eye"])),
+    ] {
+        let mut config: serde_json::Value = serde_json::from_slice(rig::DEFAULT_FORMATION).unwrap();
+        *config.pointer_mut(path).unwrap() = invalid;
+        assert!(
+            rig::Formation::parse(&serde_json::to_vec(&config).unwrap()).is_err(),
+            "{path}"
+        );
+    }
+}

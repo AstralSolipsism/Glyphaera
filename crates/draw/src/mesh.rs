@@ -2,7 +2,7 @@ use crate::{Bridge, Camera, GAUGE};
 use anyhow::{Result, ensure};
 use atlas::{Kind, Sprite};
 use bevy::math::{Vec2, Vec3, Vec4, Vec4Swizzles};
-use rig::{Disc, Link, Pose};
+use rig::{Disc, Link, Motif, Pose};
 use std::{collections::BTreeMap, f32::consts::TAU};
 
 mod lights;
@@ -267,20 +267,22 @@ impl Batch {
                 let opening = pose.extrude * (1. - pose.extrude);
                 pen.corona(d, 0.45 * pen.sweep + 2.6 * opening);
             }
-            match i {
-                0 => pen.spokes(d),
-                1 => pen.inscription(d, LETTERS, 12),
-                2 => {
+            match pose.formation.motif(i) {
+                Motif::Spokes => pen.spokes(d),
+                Motif::Letters => pen.inscription(d, LETTERS, 12),
+                Motif::Lace => {
                     for (key, weight) in LACE.into_iter().zip(pose.lace) {
                         if weight > 0. {
                             pen.lace(d, &pen.sprites[key], weight, pose.crests[0]);
                         }
                     }
-                    pen.vine(pose, 1);
                 }
-                3 => pen.knot(d, pose),
-                4 => pen.star(d, 7),
-                _ => pen.bezel(d, pose),
+                Motif::Knot => pen.knot(d, pose),
+                Motif::Star => pen.star(d, 7),
+                Motif::Bezel => pen.bezel(d, pose),
+            }
+            if i == 2 {
+                pen.vine(pose, 1);
             }
         }
         pen.vine(pose, 2);
