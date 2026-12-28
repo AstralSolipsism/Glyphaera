@@ -370,7 +370,16 @@ fn screening_and_near_matches_do_not_rewrite_seeds() -> anyhow::Result<()> {
     assert_ne!(first.links().len(), pose(&b).links().len());
     assert!(first.instances.iter().any(|(_, p)| p.instances.len() >= 2));
     assert!(c.skeleton.near(&d.skeleton) && d.skeleton.near(&c.skeleton));
-    assert!(!a.skeleton.near(&d.skeleton));
+    let five = draw::sample(5)?;
+    for (left, right) in [
+        (&a, &b),    // Only the radius difference exceeds the limit.
+        (&b, &five), // Only the mean span difference exceeds the limit.
+        (&c, &five), // Different counts must reject in both directions.
+        (&a, &d),
+    ] {
+        assert!(!left.skeleton.near(&right.skeleton));
+        assert!(!right.skeleton.near(&left.skeleton));
+    }
     for (seed, sample) in [(7, d), (6, c), (3, b), (2, a)] {
         assert_eq!(draw::generate(seed)?, sample.config);
     }
