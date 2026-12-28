@@ -2,8 +2,8 @@ mod formation;
 
 use bevy::prelude::*;
 pub use formation::{
-    Chain, Child, Circle, DEFAULT_FORMATION, DEFINITION, Drawing, Finial, Formation, Instance,
-    Motif, Path, Phase, Region, Shape, Weave,
+    Branch, Chain, Child, Circle, DEFAULT_FORMATION, DEFINITION, Drawing, Face, Finial, Formation,
+    Instance, Motif, Path, Phase, Region, Route, Shape, Weave,
 };
 use formation::{Mount, Power};
 use std::f32::consts::TAU;
@@ -344,10 +344,14 @@ impl Formation {
             // flat bridge frame: its XY axes are shared by every endpoint.
             let axis = Vec2::from_angle(parent.spin);
             let [x, y, z] = child.offset;
+            let xy = Vec2::new(x, y)
+                + Vec2::new(
+                    mix(child.shift.map(|v| v[0])),
+                    mix(child.shift.map(|v| v[1])),
+                );
             pose.satellites.push(Disc {
                 center: parent.center
-                    + parent.rotation
-                        * (axis.rotate(Vec2::new(x, y)).extend(z * extrude) * parent.radius),
+                    + parent.rotation * (axis.rotate(xy).extend(z * extrude) * parent.radius),
                 rotation: parent.rotation
                     * Quat::from_axis_angle(axis.extend(0.), child.fold_deg.to_radians() * extrude),
                 radius: parent.radius * child.scale,
@@ -541,6 +545,29 @@ impl Pose {
             Mount::Bowl => self.bowl.unwrap(),
             Mount::Iris => self.iris.unwrap(),
         }
+    }
+
+    /// Resolve all anchors against this instance and this frame only.
+    pub fn routes(&self) -> impl ExactSizeIterator<Item = (Link, Route<Disc>)> {
+        self.links().zip(self.formation.0.links.iter().map(|link| {
+            match &link.route {
+                Route::Tangent => Route::Tangent,
+                Route::Beam { gauge, branches } => Route::Beam {
+                    gauge: *gauge,
+                    branches: branches
+                        .iter()
+                        .map(|b| Branch {
+                            at: b.at,
+                            to: self.mount(&b.to),
+                        })
+                        .collect(),
+                },
+                Route::Arc { via, width } => Route::Arc {
+                    via: self.mount(via),
+                    width: *width,
+                },
+            }
+        }))
     }
 
     pub fn links(&self) -> impl ExactSizeIterator<Item = Link> {

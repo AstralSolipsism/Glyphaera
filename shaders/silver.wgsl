@@ -26,6 +26,8 @@ const CREST = 13.;
 const FEATHER = 17.;
 const SWIFT = 18.;
 const REGION = 19.;
+const PLATE = 20.;
+const BEAM = 21.;
 const ICE = vec3f(0.17,0.56,1.);
 const GOLD = vec3f(1.,0.54,0.13);
 
@@ -130,6 +132,19 @@ fn shade(in:Fragment) -> vec4f {
 
     if q.x < 0.5 {
         return vec4f(silver,weight*stroke(p.y,q.y,1.));
+    }
+    if q.x == BEAM {
+        return vec4f(DARK,in.ink.a);
+    }
+    if q.x == PLATE {
+        let inside = 1.-smoothstep(1.-unit,1.,r);
+        let rim = stroke(r-1.,1.8,unit);
+        if q.w > 0. {
+            let axis = vec2f(-sin(q.y),cos(q.y));
+            let gap = dot(p,axis)-r*cos(q.w);
+            return vec4f(silver,weight*rim*(1.-smoothstep(-tangent,tangent,gap)));
+        }
+        return engraved(silver*fade,max(rim,q.z*inside),inside,in.ink.a);
     }
     if q.x == REGION {
         // Difference of two discs in outer-radius units. The missing area

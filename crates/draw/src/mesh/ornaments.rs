@@ -158,12 +158,15 @@ impl Pen<'_> {
         for ((a, rim, outer), (key, glyph, offset)) in pose.signets().zip(stamps) {
             let b = outer.spin;
             let size = outer.radius;
-            self.bridge(Link {
-                start: rim,
-                end: outer,
-                bend: 0.48,
-                weight: rim.opacity,
-            });
+            self.bridge(
+                Link {
+                    start: rim,
+                    end: outer,
+                    bend: 0.48,
+                    weight: rim.opacity,
+                },
+                false,
+            );
             self.dial(outer, [2., outer.spin, pose.mask, GAUGE * 0.5 / size]);
             self.lunation(outer, 16.);
             self.inscription(concentric(outer, 0.82, 1.), RUNES, 5);
@@ -515,7 +518,14 @@ impl Pen<'_> {
         } else {
             GAUGE * 0.5 / d.radius
         };
-        self.dial(d, [2., d.spin, mask, rim]);
+        match child.face {
+            rig::Face::Glass => self.dial(d, [2., d.spin, mask, rim]),
+            rig::Face::Plate => self.dial(d, [super::PLATE, 0., 0., 0.]),
+            rig::Face::Dot => self.dial(d, [super::PLATE, 0., 1., 0.]),
+            rig::Face::Open { gap_deg } => {
+                self.dial(d, [super::PLATE, d.spin, 0., gap_deg.to_radians() * 0.5])
+            }
+        }
         if let Some(tile) = &child.tile {
             self.tile(d, tile);
         }
