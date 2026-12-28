@@ -760,12 +760,15 @@ impl Pen<'_> {
     }
 
     fn dial(&mut self, d: Disc, params: [f32; 4]) {
-        let extent = 1.06
-            + if matches!(params[0], 2. | WATCH) {
-                params[3]
-            } else {
-                0.
-            };
+        let extent = match params[0] {
+            // The rim width stays in pixels even on the smallest star points.
+            PLATE => {
+                let radius = self.camera.mounted(d).pixel_radius(self.size);
+                (1. + 2. / radius.max(1.)).max(1.06)
+            }
+            2. | WATCH => 1.06 + params[3],
+            _ => 1.06,
+        };
         self.quad(
             unit_square().map(|xy| d.point(xy * d.radius * extent)),
             [-extent, extent, extent, -extent],
@@ -863,7 +866,6 @@ impl Pen<'_> {
         match route {
             Route::Tangent => self.bridge(link, wire),
             Route::Beam { gauge, branches } => {
-                self.beam(a, b, link.start.rotation * Vec3::Z, gauge, w);
                 for branch in branches {
                     self.line(
                         a.lerp(b, branch.at),
@@ -872,6 +874,8 @@ impl Pen<'_> {
                         1.5,
                     );
                 }
+                // The opaque channel hides coplanar branches up to its rails.
+                self.beam(a, b, link.start.rotation * Vec3::Z, gauge, w);
             }
             Route::Arc { via, width } => {
                 self.arc(a, via.center, b, w.min(via.opacity), width);
@@ -916,12 +920,14 @@ impl Pen<'_> {
         let center = a
             + (v.cross(n) * u.length_squared() + n.cross(u) * v.length_squared())
                 / (2. * n.length_squared());
-        let normal = n.normalize();
-        for (start, end) in [(a, via), (via, b)] {
+        let twice_area = n.length();
+        let normal = n / twice_area;
+        for (start, end, opposite) in [(a, via, b), (via, b, a)] {
             let radius = start - center;
             let tangent = normal.cross(radius);
-            let chord = end - center;
-            let sweep = tangent.dot(chord).atan2(radius.dot(chord)).rem_euclid(TAU);
+            // Twice the inscribed angle stays positive even when roundoff
+            // would wrap a tiny signed central angle to a full turn.
+            let sweep = 2. * twice_area.atan2((start - opposite).dot(end - opposite));
             let mut prev = start;
             for i in 1..=48 {
                 let (sin, cos) = (sweep * i as f32 / 48.).sin_cos();

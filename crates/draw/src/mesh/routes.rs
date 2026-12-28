@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 const VAULT: &[u8] = include_bytes!("../../../rig/routes/vault.json");
 const FORK: &[u8] = include_bytes!("../../../rig/routes/fork.json");
 const BOW: &[u8] = include_bytes!("../../../rig/routes/bow.json");
+const DRIFT: &[u8] = include_bytes!("../../../rig/routes/drift.json");
 
 fn score(source: &[u8]) -> Rig {
     Rig::with_formation(Phase::New, Formation::parse(source).unwrap())
@@ -104,10 +105,13 @@ fn fork_tracks_both_ends_without_an_extra_seat() {
         let camera = Camera::new(&pose, POSTER_SIZE);
         let lines = strokes(&mut batch, &pose, 1.5);
         assert_eq!(lines.len(), 2);
-        let [tap, tip] = lines[1];
         let at = seats[0].center * 0.62 + seats[1].center * 0.38;
-        assert!(tap.abs_diff_eq(camera.clip(at), 1e-5));
-        assert!(tip.abs_diff_eq(camera.clip(seats[2].center), 1e-5));
+        assert!(
+            lines
+                .into_iter()
+                .any(|[tap, tip]| tap.abs_diff_eq(camera.clip(at), 1e-5)
+                    && tip.abs_diff_eq(camera.clip(seats[2].center), 1e-5))
+        );
     }
 }
 
@@ -142,7 +146,8 @@ fn shared_hub_moves_without_closing_the_chain() {
     let start = rig.pose(0.);
     rig.select(Phase::Quarter, 0.);
     let end = rig.pose(4.);
-    assert_ne!(start.satellites[0], end.satellites[0]);
+    let delta = end.satellites[0].center - start.satellites[0].center;
+    assert!(delta.abs_diff_eq(Vec3::new(0.145, 0.089, 0.), 1e-5));
     assert_eq!(start.satellites[1..], end.satellites[1..]);
     let mut rods = end.links();
     assert_eq!(rods.len(), 3);
@@ -154,4 +159,84 @@ fn shared_hub_moves_without_closing_the_chain() {
         );
     }
     assert_eq!(rods.next().unwrap().start, end.satellites[7]);
+}
+
+#[test]
+fn small_plate_quads_cover_the_outer_stroke() {
+    let mut pose = score(DRIFT).pose(0.);
+    let mut batch = fixture_batch();
+    for yaw in [0., 38_f32.to_radians()] {
+        pose.yaw = yaw;
+        let camera = Camera::new(&pose, POSTER_SIZE);
+        let size = Vec2::from_array(POSTER_SIZE.map(|n| n as f32));
+        let plates = batch
+            .build(&pose, POSTER_SIZE)
+            .iter()
+            .filter(|v| v.params[0] == PLATE)
+            .step_by(6);
+        for (i, filled, gap) in [(3, 1., 0.), (8, 0., 75.), (15, 0., 0.)] {
+            let d = pose.satellites[i];
+            let v = plates.clone().nth(i).unwrap();
+            assert_eq!(v.params[2], filled);
+            assert!((2. * v.params[3].to_degrees() - gap).abs() < 1e-5);
+            let pixel = |p: Vec3| {
+                let c = camera.clip(p);
+                c.xy() / c.w * size * 0.5
+            };
+            for axis in [Vec2::X, Vec2::Y] {
+                let at = |r| pixel(d.point(axis * d.radius * r));
+                // 1.8 px stroke plus the half-pixel antialiasing fringe.
+                assert!(at(v.uv[0].abs()).distance(at(1.)) >= 1.4);
+            }
+        }
+    }
+}
+
+#[test]
+fn solid_beam_covers_both_branch_roots() {
+    let pose = score(include_bytes!("../../../rig/routes/bough.json")).pose(0.);
+    let (link, route) = pose.routes().nth(1).unwrap();
+    let [_, layer, _] = layers_at(&pose, None, 1, |pen| pen.route(link, route, true));
+    let backing = layer.iter().position(|v| v.params[0] == BEAM).unwrap();
+    assert_eq!(backing, 2 * 6);
+    assert!(layer[..backing].iter().all(|v| v.params[0] == 0.));
+}
+
+#[test]
+fn open_ring_rejects_empty_or_full_gaps() {
+    let mut data: Value = serde_json::from_slice(DRIFT).unwrap();
+    for gap in [0, 360] {
+        data["children"][8]["face"]["open"]["gap_deg"] = json!(gap);
+        assert!(Formation::parse(&serde_json::to_vec(&data).unwrap()).is_err());
+    }
+}
+
+#[test]
+fn wire_routes_emit_only_geometry() {
+    let mut batch = fixture_batch();
+    for source in [
+        include_bytes!("../../../rig/routes/crossing.json").as_slice(),
+        include_bytes!("../../../rig/routes/junction.json"),
+    ] {
+        let mut rig = score(source);
+        rig.select(Phase::Quarter, 0.);
+        let vertices = batch.build(&rig.pose(1.6), POSTER_SIZE);
+        assert!(vertices.iter().any(|v| v.params[0] == BEAM));
+        assert!(
+            vertices
+                .iter()
+                .all(|v| matches!(v.params[0], 0. | BEAM | PLATE | drawing::REGION))
+        );
+    }
+}
+
+#[test]
+fn nearly_coincident_seats_do_not_add_a_full_turn() {
+    let mut pose = score(BOW).pose(0.);
+    pose.rings[0].center.z = -0.05;
+    // The first chord is subpixel. The intended arc stays on or above z=0.
+    let [behind, _, front] = layers_at(&pose, None, 0, |pen| {
+        pen.arc(Vec3::ZERO, Vec3::new(1., 0., 3.) * 1e-9, Vec3::ONE, 1., 1.);
+    });
+    assert!(behind.is_empty() && !front.is_empty());
 }
