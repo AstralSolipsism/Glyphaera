@@ -127,6 +127,12 @@ fn shade(in:Fragment) -> vec4f {
     let uv_size = max(fwidth(p),vec2f(0.000001));
     let silver = in.ink.rgb;
     let q = in.params;
+    // All fragments must reach the derivatives before any material returns.
+    var region_edge = r-1.;
+    if q.x == REGION && q.w > 0. {
+        region_edge = max(region_edge,q.w-length(p-q.yz));
+    }
+    let region_pixel = max(length(vec2f(dpdx(region_edge),dpdy(region_edge))),0.00001);
     let fade = 0.35 + 0.65*smoothstep(-0.21,0.035,in.depth);
     let weight = in.ink.a*fade;
 
@@ -149,13 +155,8 @@ fn shade(in:Fragment) -> vec4f {
     if q.x == REGION {
         // Difference of two discs in outer-radius units. The missing area
         // contributes neither pigment nor an opaque background.
-        var edge = r-1.;
-        if q.w > 0. {
-            edge = max(edge,q.w-length(p-q.yz));
-        }
-        let pixel = max(length(vec2f(dpdx(edge),dpdy(edge))),0.00001);
-        let rim = stroke(edge,1.85,pixel);
-        let wash = (1.-smoothstep(-pixel,0.,edge))*in.ink.a;
+        let rim = stroke(region_edge,1.85,region_pixel);
+        let wash = (1.-smoothstep(-region_pixel,0.,region_edge))*in.ink.a;
         return vec4f(silver,fade*max(rim,wash));
     }
     if q.x == CORONA {
