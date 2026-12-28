@@ -25,6 +25,23 @@ const CLOSE: f64 = 0.95;
 const ARRANGE: f64 = 1.3;
 const OPEN: f64 = 1.35;
 
+fn sample_radius(layout: Vec4, radii: [f32; 4], pull: f32) -> f32 {
+    let radii = Vec4::from_array(radii);
+    positive_radius(layout.dot(radii) - pull, radii.min_element() - pull)
+}
+
+// Inherited velocity can give a departing phase negative weight. Keep the
+// original path down to half the smallest radius, then approach zero with
+// a reciprocal curve matching both value and slope at the join.
+fn positive_radius(radius: f32, minimum: f32) -> f32 {
+    let join = (0.5 * minimum).max(f32::MIN_POSITIVE);
+    if radius >= join {
+        radius.min(f32::MAX)
+    } else {
+        (join / (2. - radius / join)).max(f32::MIN_POSITIVE)
+    }
+}
+
 // Blend directly between destinations, even when skipping phases.
 // A redirect inherits the current weights and their Hermite derivatives.
 #[derive(Clone, Copy, PartialEq)]
@@ -186,7 +203,7 @@ impl Rig {
                 center: Vec3::new(ring.offset * layout.y + twist * 0.14, height, 0.)
                     + Vec3::Z * mix(ring.depth) * extrude,
                 rotation: Quat::from_scaled_axis(turn * extrude),
-                radius: mix(ring.radius),
+                radius: sample_radius(layout, ring.radius, 0.),
                 spin: time * ring.speed + i as f32 * 0.34 + twist,
                 opacity: 1.,
             }
@@ -214,7 +231,8 @@ impl Rig {
                     radial.perp().extend(0.),
                     fold.to_radians() * extrude,
                 ),
-                radius: mix(satellite.radius) + if i == 1 { 0.043 * aperture } else { 0. },
+                radius: sample_radius(layout, satellite.radius, 0.)
+                    + if i == 1 { 0.043 * aperture } else { 0. },
                 spin: a - time * (0.12 + i as f32 * 0.02),
                 opacity: mix([1., 1., 1., 0.95]).clamp(0., 1.),
             }
@@ -365,12 +383,12 @@ impl Pose {
         let bezel = self.rings[5];
         self.formation.0.orbits.map(|orbit| {
             let axis = self.layout.dot(orbit.axis.into());
-            let radius = self.layout.dot(orbit.radius.into());
+            let pull = formation::ORBIT_PULL * self.sweep;
             let turn = self.swing(orbit.travel);
             let a = axis + 0.10 * bezel.spin.sin() + turn * 0.72;
             let track = Disc {
                 center: bezel.point(Vec2::from_angle(a) * 0.31),
-                radius: radius - formation::ORBIT_PULL * self.sweep,
+                radius: sample_radius(self.layout, orbit.radius, pull),
                 spin: a,
                 ..bezel
             };
@@ -393,7 +411,7 @@ impl Pose {
         let reach = 0.94 + (mix(self.formation.0.reach) - 0.32 * self.sweep) * self.extrude;
         self.formation.0.signets.map(|signet| {
             let bearing = mix(signet.bearing);
-            let radius = mix(signet.radius);
+            let radius = sample_radius(self.layout, signet.radius, 0.);
             let azimuth = mix(signet.azimuth);
             let turn = self.swing(signet.travel);
             let a = bearing + 0.09 * bezel.spin.sin() + turn * 0.32;
@@ -423,18 +441,20 @@ impl Pose {
             let mut center = Vec3::ZERO;
             let mut fold = Vec3::ZERO;
             let mut radius = 0.;
+            let mut minimum = f32::MAX;
             let mut span = 0.;
             for (weight, track) in self.layout.to_array().into_iter().zip(tracks) {
                 center += track.center * weight;
                 fold += track.rotation.to_scaled_axis() * weight;
                 radius += track.radius * weight;
+                minimum = minimum.min(track.radius);
                 span += weight * (band.scale / track.radius).min(3.08);
             }
             (
                 Disc {
                     center,
                     rotation: Quat::from_scaled_axis(fold),
-                    radius,
+                    radius: positive_radius(radius, minimum),
                     spin: seat.spin + band.angle,
                     opacity: seat.opacity,
                 },

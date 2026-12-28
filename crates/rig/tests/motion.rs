@@ -255,13 +255,16 @@ fn glass_engraving_slides_clear_before_tilting() {
 
 #[test]
 fn configured_mounts_follow_the_same_redirect() {
+    let configured = |config: &serde_json::Value| {
+        let formation = rig::Formation::parse(&serde_json::to_vec(config).unwrap()).unwrap();
+        Rig::with_formation(Phase::New, formation)
+    };
     let mut config: serde_json::Value = serde_json::from_slice(rig::DEFAULT_FORMATION).unwrap();
     config["rings"][0]["radius"][1] = 1.12.into();
     config["satellites"][3]["orbit"][1] = 1.31.into();
     config["links"][0]["to"] = "island".into();
     config["bands"][0]["tracks"][1] = "base".into();
-    let formation = rig::Formation::parse(&serde_json::to_vec(&config).unwrap()).unwrap();
-    let mut rig = Rig::with_formation(Phase::New, formation);
+    let mut rig = configured(&config);
     let new = rig.pose(0.);
     assert_eq!(new.bands()[3].0.center, new.rings[1].center);
     rig.select(Phase::Full, 0.);
@@ -277,6 +280,38 @@ fn configured_mounts_follow_the_same_redirect() {
     assert!((island.center.truncate().length() - 1.31).abs() < 1e-6);
     assert_eq!(pose.links()[0].end, island);
     assert_eq!(pose.bands()[0].0.radius, 1.12);
+
+    // Redirect during opening, while the departing phase still has velocity.
+    for group in ["rings", "satellites", "signets"] {
+        config[group][0]["radius"] = serde_json::json!([1, 0.05, 0.05, 0.5]);
+    }
+    config["orbits"][0]["radius"] = serde_json::json!([0.74, 0.15, 0.15, 0.88]);
+    config["orbits"][1]["radius"] = serde_json::json!([0.74, 0.15001, 0.15930492, 0.88]);
+    config["bands"][0]["tracks"] = serde_json::json!(["meridian", "base", "base", "base"]);
+    let mut rig = configured(&config);
+    rig.select(Phase::Quarter, 0.);
+    let before = rig.pose(3.);
+    rig.select(Phase::Gibbous, 3.);
+    assert_eq!(rig.pose(3.).orbits(), before.orbits());
+    // The first orbit keeps contracting as the second used to hit zero at 4.5s.
+    assert!(rig.pose(4.5).orbits()[0].0.radius > rig.pose(4.8).orbits()[0].0.radius);
+    for step in 30..=66 {
+        let t = step as f64 / 10.;
+        let pose = rig.pose(t);
+        let [(orbit, tip), (other, seal)] = pose.orbits();
+        for disc in [
+            orbit,
+            tip,
+            other,
+            seal,
+            pose.rings[0],
+            pose.satellites[0],
+            pose.signets()[0].1,
+            pose.bands()[0].0,
+        ] {
+            assert!(disc.radius.is_finite() && disc.radius > 0., "{t}: {disc:?}");
+        }
+    }
 }
 
 #[test]
