@@ -1,3 +1,6 @@
+mod composition;
+pub use composition::wireframes;
+
 use crate::mesh::{CROWN, LACE, SEALS, TILES};
 use anyhow::Result;
 use serde_json::{Value, json};

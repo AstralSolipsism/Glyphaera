@@ -1,0 +1,467 @@
+//! Compose ordinary formation JSON in local coordinates. No recipe or study
+//! identifiers survive into the renderer.
+use anyhow::Result;
+use bevy::math::Vec2;
+use serde_json::{Value, json};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
+
+fn plane(mut drawing: Value, fold: f32, axis: f32) -> Value {
+    drawing["wireframe"] = true.into();
+    json!({"radius":([1; 4]), "depth":([0; 4]), "offset":0,"height":0,
+        "fold_deg":([fold; 4]), "axis_deg":axis, "speed":0, "twist":0,
+        "motif":{"drawing":drawing}})
+}
+
+fn circle(radius: f32) -> Value {
+    json!({"outer":{"radius":([radius; 4])}})
+}
+
+fn offset_circle(center: Vec2, radius: f32) -> Value {
+    let mut region = circle(radius);
+    region["outer"]["x"] = [center.x; 4].into();
+    region["outer"]["y"] = [center.y; 4].into();
+    region
+}
+
+fn path(shape: Value, scale: f32, angle: f32, width: f32) -> Value {
+    json!({"shape":shape, "scale":([scale; 4]), "angle_deg":([angle; 4]), "width":width})
+}
+
+fn polygon(sides: u8, scale: f32, angle: f32) -> Value {
+    path(json!({"polygon":{"sides":sides}}), scale, angle, 1.8)
+}
+
+fn line(points: &[Vec2], width: f32) -> Value {
+    let fold: Vec<_> = points.iter().map(|p| p.to_array()).collect();
+    path(json!({"fold":fold}), 1., 0., width)
+}
+
+fn score(regions: Vec<Value>, paths: Vec<Value>) -> Value {
+    json!({"tilt_deg":([0; 4]),"arc_turns":([0; 4]),"shell_xyz_deg":([0; 3]),
+        "rings":[plane(json!({"regions":regions,"paths":paths}),0.,0.)],
+        "children":[], "links":[]})
+}
+
+fn load(bytes: &[u8]) -> Result<Value> {
+    let mut score: Value = serde_json::from_slice(bytes)?;
+    for ring in score["rings"].as_array_mut().unwrap() {
+        ring["motif"]["drawing"]["wireframe"] = true.into();
+    }
+    Ok(score)
+}
+
+fn mount<'a>(
+    score: &'a mut Value,
+    id: &str,
+    at: Vec2,
+    radius: f32,
+    depth: f32,
+    local: Option<Value>,
+) -> &'a mut Value {
+    let mut seat = json!({"id":id,"parent":"base","offset":[at.x,at.y,depth],
+        "scale":radius,"face":"plate"});
+    if let Some(local) = local {
+        seat["instance"] = json!({"formation":id});
+        score["formations"][id] = local;
+    }
+    let seats = score["children"].as_array_mut().unwrap();
+    seats.push(seat);
+    seats.last_mut().unwrap()
+}
+
+// A chain can run along an open spiral or a chord. The caller supplies the
+// trajectory and the local score, independently of how seats are linked.
+fn chain<const N: usize>(
+    score: &mut Value,
+    seats: [(f32, Option<Value>); N],
+    at: impl Fn(f32) -> Vec2,
+    gauge: Option<f32>,
+) {
+    for (i, (r, local)) in seats.into_iter().enumerate() {
+        let t = i as f32 / (N - 1).max(1) as f32;
+        let id = format!("node{i}");
+        // A beam terminates at the rim only when both plates share its plane.
+        let depth = if gauge.is_some() {
+            0.1
+        } else {
+            0.06 + 0.06 * t
+        };
+        mount(score, &id, at(t), r, depth, local);
+        if let Some(width) = gauge
+            && i > 0
+        {
+            score["links"].as_array_mut().unwrap().push(json!({
+                "from":format!("node{}",i-1),"to":id,"power":"always","route":{"beam":{"gauge":width}}
+            }));
+        }
+    }
+}
+
+fn dial(count: u8) -> Value {
+    let paths = (0..count)
+        .map(|i| {
+            let axis = Vec2::from_angle(TAU * f32::from(i) / f32::from(count));
+            line(&[axis * 0.36, axis * 0.85], 1.6)
+        })
+        .chain([
+            polygon(count, 0.75, 0.),
+            polygon(count, 0.48, 180. / f32::from(count)),
+        ])
+        .collect();
+    score([0.96, 0.85, 0.36, 0.23].map(circle).into(), paths)
+}
+
+// A closed fold with an explicit seam, also for off-centre eyes. Equal
+// radii give a regular polygon. Reuse vertex zero exactly for gap wrapping.
+fn radial(center: Vec2, start: f32, pairs: usize, radii: [f32; 2], width: f32) -> Value {
+    let vertices: Vec<_> = (0..=pairs * 2)
+        .map(|i| {
+            let j = i % (2 * pairs);
+            center + Vec2::from_angle(start + PI * j as f32 / pairs as f32) * radii[j % 2]
+        })
+        .collect();
+    line(&vertices, width)
+}
+
+fn woven(mut path: Value, with: usize) -> Value {
+    path["weave"] = json!({"with":with,"gap":0.026});
+    path
+}
+
+// Follow the star counterclockwise from a valley. Each strand has its own
+// seam: on the right arm the star passes below the petal and eye, above
+// the belt and inner frame. The left arm sees the opposite order.
+fn knot(count: u8, reach: f32, eye_radius: f32, lobe: f32, teeth: usize) -> Value {
+    let n = usize::from(count);
+    let half = PI / n as f32;
+    let valley = FRAC_PI_2 - half;
+    let petals = path(
+        json!({"petals":{"lobes":count,"inner":0.55/lobe}}),
+        lobe,
+        valley.to_degrees(),
+        2.6,
+    );
+    let star = radial(Vec2::ZERO, valley, n, [0.28, reach], 4.);
+    let mut paths = vec![
+        petals,
+        woven(star, 0),
+        woven(polygon(96, 0.73, valley.to_degrees()), 1),
+        woven(polygon(count * 4, 0.35, valley.to_degrees()), 1),
+    ];
+    for i in 0..n {
+        let angle = FRAC_PI_2 + 2. * half * i as f32;
+        let axis = Vec2::from_angle(angle);
+        let center = axis * 0.76;
+        // Both wings of the folded band run below the star, including
+        // the right-hand crossing where the neighbouring petal runs above it.
+        for sign in [-1., 1.] {
+            let wing = axis.rotate(Vec2::from_angle(sign * half)) * 0.46;
+            paths.push(woven(line(&[axis * 0.68, wing], 2.), 1));
+        }
+        paths.push(woven(radial(center, angle, 48, [eye_radius; 2], 4.), 1));
+        if teeth > 0 {
+            paths.push(radial(
+                center,
+                angle,
+                teeth,
+                [eye_radius * 0.72, eye_radius * 0.52],
+                2.1,
+            ));
+        }
+    }
+    paths.extend([
+        polygon(count, 0.27, 90.),
+        polygon(count, 0.27, valley.to_degrees()),
+    ]);
+    score(vec![circle(0.12)], paths)
+}
+
+fn astrolabe(slope: f32, offset: f32, floor: Value, floor_angle: f32) -> Value {
+    let mut sky = score(
+        vec![circle(0.09)],
+        vec![line(&[Vec2::NEG_Y * 0.94, Vec2::Y * 1.09], 2.8)],
+    );
+    let rings = sky["rings"].as_array_mut().unwrap();
+    rings.push(plane(json!({"regions":[circle(0.37)]}), 0., 0.));
+    for axis in [0., 60., 120.] {
+        rings.push(plane(
+            json!({"regions":[circle(0.37),circle(0.348)]}),
+            68.,
+            axis,
+        ));
+    }
+    mount(&mut sky, "floor", Vec2::NEG_Y * 0.65, 1., 0., Some(floor))["fold_deg"] =
+        floor_angle.into();
+    // Use the second ring's local axes so the tilted disc also has roll.
+    let high = mount(
+        &mut sky,
+        "ecliptic",
+        Vec2::new(offset, 0.535),
+        0.395,
+        -0.09,
+        Some(dial(7)),
+    );
+    high["parent"] = "meridian".into();
+    high["fold_deg"] = slope.into();
+    mount(&mut sky, "apex", Vec2::Y * 1.04, 0.19, 0., Some(dial(6)))["fold_deg"] = 65.into();
+    sky
+}
+
+fn spiral(hub: Vec2, start: f32, sweep: f32, reach: [f32; 2]) -> impl Fn(f32) -> Vec2 {
+    move |t| {
+        let radial = Vec2::from_angle((start + sweep * t).to_radians());
+        hub + radial * (reach[0] + (reach[1] - reach[0]) * t)
+    }
+}
+
+fn tangent_row(radii: &[f32], direction: Vec2) -> Value {
+    let mut row = score(vec![circle(1.), circle(0.92)], vec![]);
+    let mut cursor = -radii.iter().sum::<f32>();
+    for (i, &r) in radii.iter().enumerate() {
+        let id = format!("gear{i}");
+        mount(
+            &mut row,
+            &id,
+            direction * (cursor + r),
+            r,
+            0.,
+            Some(dial(6 + i as u8 * 2)),
+        );
+        cursor += 2. * r;
+    }
+    row
+}
+
+fn scallop(n: usize, wheel: Value) -> Value {
+    let mut cusp = score(vec![circle(0.83), circle(0.72)], vec![]);
+    cusp["formations"]["wheel"] = wheel;
+    for i in 0..n {
+        let angle = FRAC_PI_2 + TAU * i as f32 / n as f32;
+        let id = format!("seat{i}");
+        let via = format!("joint{i}");
+        mount(
+            &mut cusp,
+            &id,
+            Vec2::from_angle(angle) * 0.8,
+            0.24,
+            0.08,
+            None,
+        )["instance"] = json!({"formation":"wheel"});
+        let p = Vec2::from_angle(angle + PI / n as f32) * 0.39;
+        mount(&mut cusp, &via, p, 0.033, 0.08, None);
+        cusp["links"].as_array_mut().unwrap().push(json!({
+            "from":id,"to":format!("seat{}",(i+1)%n),"power":"always","route":{"arc":{"via":via,"width":3}}
+        }));
+    }
+    cusp
+}
+
+/// Editable control scores followed by the held-out compositions.
+pub fn wireframes() -> Result<Vec<(&'static str, Value)>> {
+    let bough = load(include_bytes!("../../../rig/routes/bough.json"))?;
+    let mut vault = load(include_bytes!("../../../rig/routes/vault.json"))?;
+    let mut dense = load(include_bytes!("../../../rig/routes/junction.json"))?;
+    let tide = load(include_bytes!("../../../rig/drawings/tide.json"))?;
+    let corners = load(include_bytes!("../../../rig/drawings/corners.json"))?;
+    let fold = load(include_bytes!("../../../rig/drawings/fold.json"))?;
+    let hinge = load(include_bytes!("../../../rig/routes/hinge.json"))?;
+    let drift = load(include_bytes!("../../../rig/routes/drift.json"))?;
+    let crossing = load(include_bytes!("../../../rig/routes/crossing.json"))?;
+    // Hold the two front plates still for the rear-beam occlusion control.
+    for seat in vault["children"].as_array_mut().unwrap() {
+        seat.as_object_mut().unwrap().remove("shift");
+    }
+    dense["formations"]["orrery"] = vault.clone();
+    let core = dense["children"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|s| s["id"] == "core")
+        .unwrap();
+    core["instance"] = json!({"formation":"tide"});
+    dense["formations"]["tide"] = tide.clone();
+    let mut nested = tide.clone();
+    nested["children"] = json!([]);
+    mount(
+        &mut nested,
+        "inner",
+        Vec2::new(0.265, 0.08),
+        0.44,
+        0.06,
+        Some(hinge.clone()),
+    );
+    let hub = Vec2::new(0.19, -0.15);
+    let mut curl = score(vec![offset_circle(hub, 0.53)], vec![]);
+    chain(
+        &mut curl,
+        [
+            (0.28, Some(knot(4, 0.9, 0.31, 0.93, 0))),
+            (0.26, Some(dial(6))),
+            (0.19, Some(dial(10))),
+            (0.08, None),
+        ],
+        spiral(hub, 215., -192., [0.98, 0.66]),
+        None,
+    );
+    mount(&mut curl, "hub", hub, 0.49, 0.15, Some(tide.clone()));
+    let mut chord = score(vec![circle(0.78), circle(0.68)], vec![]);
+    chain(
+        &mut chord,
+        [
+            (0.17, None),
+            (0.08, None),
+            (0.22, Some(dial(7))),
+            (0.1, None),
+        ],
+        |t| Vec2::new(-1., 0.38).lerp(Vec2::new(0.84, -0.87), t),
+        Some(0.035),
+    );
+    let mut studies = vec![
+        ("wf09-bough", bough),
+        ("g5-knot", knot(4, 0.9, 0.31, 0.93, 0)),
+        ("wf04-vault", vault.clone()),
+        ("e-nest", dense),
+        ("wf12-sky", astrolabe(62., 0.47, dial(12), 74.)),
+        ("wf01-dial", dial(12)),
+        ("wf02-corners", corners),
+        ("wf03-nested", nested),
+        ("wf05-hinge", hinge),
+        ("wf06-crossing", crossing),
+        ("wf07-chord", chord),
+        ("wf08-fold", fold),
+        ("wf10-drift", drift),
+        ("wf11-curl", curl),
+    ];
+    studies.extend(transfers(&vault, &tide));
+    Ok(studies)
+}
+
+// Run the same operators with different neighbours, spacing and occupancy.
+// The sample key is only an export label.
+fn transfers(vault: &Value, tide: &Value) -> Vec<(&'static str, Value)> {
+    let motifs = &vault["formations"];
+    let mut split = score(
+        vec![circle(1.), circle(0.94)],
+        vec![
+            polygon(3, 0.42, 90.),
+            polygon(3, 0.42, -90.),
+            line(&[Vec2::new(-0.96, -0.28), Vec2::new(0.28, 0.96)], 2.5),
+        ],
+    );
+    chain(
+        &mut split,
+        [(0.32, Some(tide.clone())), (0.24, Some(dial(8)))],
+        |t| Vec2::new(-0.42, 0.42).lerp(Vec2::new(0.48, -0.48), t),
+        None,
+    );
+
+    let diagonal = Vec2::new(-1., 1.).normalize();
+    let mut poles = score(vec![circle(0.82), circle(0.75), circle(0.47)], vec![]);
+    chain(
+        &mut poles,
+        [
+            (0.24, Some(motifs["iris"].clone())),
+            (0.35, Some(motifs["rose"].clone())),
+        ],
+        |t| diagonal * (0.58 - 1.4 * t),
+        Some(0.04),
+    );
+
+    let clock = tangent_row(&[0.16, 0.23, 0.31, 0.21], diagonal.perp());
+    let mut rings = vec![circle(0.94), circle(0.81)];
+    rings.extend((0..3).map(|i| {
+        offset_circle(
+            Vec2::from_angle(FRAC_PI_2 + TAU * i as f32 / 3.) * 0.21,
+            0.38,
+        )
+    }));
+    let mut venn = score(rings, vec![]);
+    chain(
+        &mut venn,
+        [(0.105, None), (0.043, None), (0.076, None)],
+        |t| Vec2::from_angle(0.2 + 3.9 * t) * 0.69,
+        None,
+    );
+
+    let void = Vec2::new(0.27, -0.23);
+    let mut open = score(vec![offset_circle(void, 0.55)], vec![]);
+    chain(
+        &mut open,
+        [
+            (0.21, Some(dial(6))),
+            (0.14, None),
+            (0.26, Some(motifs["rose"].clone())),
+            (0.12, None),
+            (0.22, Some(tide.clone())),
+            (0.13, None),
+        ],
+        spiral(Vec2::new(0.19, -0.15), 226., -170., [0.98, 0.70]),
+        Some(0.028),
+    );
+    mount(&mut open, "void", void, 0.51, 0.18, None);
+    mount(&mut open, "rim", Vec2::ZERO, 1.06, -0.02, None)["face"] = json!({"open":{"gap_deg":72}});
+
+    let mut cloud = score(vec![circle(0.14), circle(0.22)], vec![]);
+    chain(
+        &mut cloud,
+        [
+            (0.48, Some(motifs["iris"].clone())),
+            (0.36, Some(motifs["lune"].clone())),
+            (0.54, Some(motifs["rose"].clone())),
+            (0.41, Some(dial(8))),
+        ],
+        spiral(Vec2::ZERO, 165., -267., [0.63, 0.39]),
+        None,
+    );
+
+    let trefoil = knot(3, 0.87, 0.33, 0.65, 12);
+    let tiered = astrolabe(49., -0.34, clock.clone(), 59.);
+    vec![
+        ("s1-01", split),
+        ("s1-07", poles),
+        ("s1-08", clock),
+        ("s1-13", venn),
+        ("s1-18", open),
+        ("dic-02", scallop(5, motifs["rose"].clone())),
+        ("dic-08", cloud),
+        ("dic-19", trefoil),
+        ("dic-20", tiered),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rig::{Formation, Phase, Rig};
+
+    #[test]
+    fn the_open_chain_leaves_the_lower_right_disc_clear() {
+        let (_, score) = wireframes()
+            .unwrap()
+            .into_iter()
+            .find(|(key, _)| *key == "s1-18")
+            .unwrap();
+        let formation = Formation::parse(&serde_json::to_vec(&score).unwrap()).unwrap();
+        let pose = Rig::with_formation(Phase::Gibbous, formation).pose(0.);
+        let index = pose
+            .formation
+            .children()
+            .iter()
+            .position(|s| s.id == "void")
+            .unwrap();
+        let void = pose.satellites[index];
+        assert_eq!(pose.routes().len(), 5);
+        let center = void.center.truncate();
+        assert!(center.x > 0. && center.y < 0. && void.radius >= 0.5);
+        for (link, _) in pose.routes() {
+            assert_eq!(link.start.center.z, link.end.center.z);
+            let a = link.start.center.truncate();
+            let b = link.end.center.truncate();
+            let t = ((center - a).dot(b - a) / (b - a).length_squared()).clamp(0., 1.);
+            assert!(a.lerp(b, t).distance(center) > void.radius);
+            for node in [link.start, link.end] {
+                assert!(node.center.truncate().distance(center) > void.radius + node.radius);
+            }
+        }
+    }
+}

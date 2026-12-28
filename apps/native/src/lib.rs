@@ -121,6 +121,24 @@ pub async fn samples(root: &Path, seeds: std::ops::RangeInclusive<u64>) -> Resul
     Ok(())
 }
 
+/// Sample every study with the same camera and time. The third pose
+/// exposes the authored axes of the spherical rings.
+pub async fn wireframes(root: &Path) -> Result<()> {
+    let mut renderer = Renderer::new(load(root)?, None, POSTER_SIZE).await?;
+    let out = root.join("wireframes");
+    fs::create_dir(&out).with_context(|| format!("creating {}", out.display()))?;
+    for (name, score) in draw::wireframes()? {
+        let config = serde_json::to_vec_pretty(&score)?;
+        let scene = Scene::with_formation(Phase::Gibbous, 0., &Formation::parse(&config)?);
+        let dir = out.join(name);
+        fs::create_dir(&dir)?;
+        fs::write(dir.join("formation.json"), config)?;
+        let frame = capture(&mut renderer, scene.pose(), POSTER_SIZE)?;
+        image::imageops::grayscale(&frame).save(dir.join("wire.png"))?;
+    }
+    Ok(())
+}
+
 pub async fn export(root: &Path, frames: bool) -> Result<()> {
     let pack = load(root)?;
     let release = pack.release_id.clone();

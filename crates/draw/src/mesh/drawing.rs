@@ -89,6 +89,21 @@ struct Stroke {
 }
 
 impl Stroke {
+    fn trace(drawing: &Drawing, pose: &Pose) -> Vec<Self> {
+        let mut strokes: Vec<_> = drawing
+            .paths
+            .iter()
+            .map(|p| Self::sample(p, pose))
+            .collect();
+        for (i, path) in drawing.paths.iter().enumerate() {
+            if let Some(w) = &path.weave {
+                let (before, rest) = strokes.split_at_mut(i);
+                rest[0].weave(&mut before[w.with], w.gap);
+            }
+        }
+        strokes
+    }
+
     fn sample(path: &Path, pose: &Pose) -> Self {
         let scale = pose.radius(path.scale);
         let angle = pose.layout.dot(path.angle_deg.into()).to_radians();
@@ -278,17 +293,7 @@ impl Pen<'_> {
                 cut: r.cut.as_ref().map(|c| Disk::sample(c, pose)),
             })
             .collect();
-        let mut strokes: Vec<_> = drawing
-            .paths
-            .iter()
-            .map(|p| Stroke::sample(p, pose))
-            .collect();
-        for (i, path) in drawing.paths.iter().enumerate() {
-            if let Some(w) = &path.weave {
-                let (before, rest) = strokes.split_at_mut(i);
-                rest[0].weave(&mut before[w.with], w.gap);
-            }
-        }
+        let strokes = Stroke::trace(drawing, pose);
         let point = |xy: Vec2| d.point(xy * d.radius);
         for (stroke, path) in strokes.iter().zip(&drawing.paths) {
             let masks: Vec<_> = path.behind.iter().map(|&i| areas[i]).collect();
@@ -593,6 +598,78 @@ mod tests {
                 }
             });
             assert_eq!(crossings, vec![-x]);
+        }
+    }
+
+    #[test]
+    fn wireframes_use_only_strokes_and_masks_in_the_same_projection() {
+        let mut batch = super::super::fixture_batch();
+        for (name, score) in crate::wireframes().unwrap() {
+            let pack = load(&serde_json::to_vec(&score).unwrap()).unwrap();
+            let pose = Rig::with_formation(Phase::Gibbous, pack.formation).pose(0.);
+            assert_eq!((pose.tilt, pose.yaw), (0., 0.), "{name}");
+            let vertices = batch.build(&pose, crate::POSTER_SIZE);
+            assert!(!vertices.is_empty());
+            for v in vertices {
+                assert!(
+                    matches!(
+                        v.params[0],
+                        0. | REGION | super::super::PLATE | super::super::BEAM
+                    ),
+                    "{name}: {:?}",
+                    v.params
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn each_star_tip_keeps_the_eight_crossings_after_recomposition() {
+        let studies = crate::wireframes().unwrap();
+        for (key, count) in [("g5-knot", 4), ("dic-19", 3)] {
+            let (_, score) = studies.iter().find(|(name, _)| *name == key).unwrap();
+            let formation = Formation::parse(&serde_json::to_vec(score).unwrap()).unwrap();
+            let pose = Rig::with_formation(Phase::Gibbous, formation).pose(0.);
+            let Some(Motif::Drawing(d)) = pose.formation.motifs().next() else {
+                panic!()
+            };
+            let mut cuts = Vec::new();
+            for (i, stroke) in Stroke::trace(d, &pose).iter().enumerate() {
+                for (lo, hi) in &stroke.gaps {
+                    let mid = (lo + hi) * 0.5;
+                    let p = stroke
+                        .segments()
+                        .find_map(|(a, b, start, len)| {
+                            let t = (mid - start) / len;
+                            (0.0..1.).contains(&t).then(|| a.lerp(b, t))
+                        })
+                        .unwrap();
+                    // From the left valley through the tip to the right valley.
+                    let angle = (p.x.atan2(p.y) + PI / count as f32).rem_euclid(TAU);
+                    // Record S1..S8 separately from the two extra fold crossings.
+                    cuts.push((
+                        angle,
+                        if i == 1 {
+                            "under"
+                        } else if stroke.edges.len() == 1 {
+                            "wing"
+                        } else {
+                            "over"
+                        },
+                    ));
+                }
+            }
+            cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let order: Vec<_> = cuts.iter().map(|c| c.1).collect();
+            assert_eq!(
+                order,
+                [
+                    "under", "over", "over", "wing", "under", "over", "wing", "under", "under",
+                    "over"
+                ]
+                .repeat(count),
+                "{key}"
+            );
         }
     }
 }
