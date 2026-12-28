@@ -84,6 +84,7 @@ fn main() -> Result<()> {
         Some("--export") => pollster::block_on(native::export(&root, false)),
         Some("--frames") => pollster::block_on(native::export(&root, true)),
         Some("--replay") => pollster::block_on(native::replay_pack(&root)),
+        Some("--wireframes") => pollster::block_on(native::wireframes(&root)),
         Some("--samples") => {
             let mut number = || -> Result<u64> {
                 let value = args
@@ -103,7 +104,7 @@ fn main() -> Result<()> {
             pollster::block_on(native::samples(&root, first..=last))
         }
         Some(_) => anyhow::bail!(
-            "native [pack-directory] [--export | --frames | --replay | --samples FIRST COUNT]"
+            "native [pack-directory] [--export | --frames | --replay | --wireframes | --samples FIRST COUNT]"
         ),
         None => {
             let pack = native::load(&root)?;
