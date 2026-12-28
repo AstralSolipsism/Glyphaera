@@ -216,9 +216,10 @@ impl Rig {
             // Their XY projection alone would bury the watch in the moon.
             let flat = SHELL_RADIUS - 0.4 * globe_radius;
             let shell_orbit = flat + (SHELL_RADIUS * sin - flat) * extrude;
+            // Pull both glass seats inward together to clear the seal at full yaw.
             let xy = radial
                 * (mix(step_orbit, orbit, shell_orbit, distance)
-                    - [0.18, 0., 0.08, 0.26, 0.][i] * sweep);
+                    - [0.18, 0., 0.08, 0.26, 0.06][i] * sweep);
             let depth = mix(0.43, z, SHELL_RADIUS * cos, full_z);
             let fold = mix(0., angle, polar, 18.);
             Disc {

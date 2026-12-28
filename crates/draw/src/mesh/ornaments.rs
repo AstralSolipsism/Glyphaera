@@ -304,8 +304,7 @@ impl Pen<'_> {
         );
     }
 
-    // The iris turns inside its parent. Leave the wide side of the
-    // crescent for divisions and seat a small seal on the inner rim.
+    // Leave the wide side of the eccentric iris for divisions.
     fn iris(&mut self, d: Disc, pose: &Pose) {
         let mask = pose.mask;
         let r = d.radius;
@@ -331,8 +330,10 @@ impl Pen<'_> {
         self.dial(inner, [2., d.spin, mask, 0.]);
         self.tile(inner, "chart");
         self.star(concentric(inner, 1. + 0.6 * full, 1.), 6);
-        self.lunation(concentric(inner, 1., nested), 16.);
-        self.inscription(concentric(inner, 0.84, 0.96 * nested), RUNES, 7);
+        if nested > 0. {
+            self.lunation(concentric(inner, 1., nested), 16.);
+            self.inscription(concentric(inner, 0.84, 0.96 * nested), RUNES, 7);
+        }
         let core = inset(inner, d.spin + 1.58, 0.045, 0.62);
         self.dial(core, [2., d.spin, mask, 0.]);
         self.inscription(core, RUNES, 4);
