@@ -1,8 +1,10 @@
 mod bloom;
+mod generate;
 mod geometry;
 mod mesh;
 mod renderer;
 
+pub use generate::generate;
 pub use geometry::{Bridge, Camera, GAUGE};
 pub use renderer::Renderer;
 pub type Formation = rig::Formation;

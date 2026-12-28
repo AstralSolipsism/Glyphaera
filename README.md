@@ -82,6 +82,24 @@ target/debug/native target/trine
 
 装包时校验挂位与图集用途。直接读取 Rust 姿态的调用方可用 `pose.core()` 取得月框。`rings`、`satellites` 和定帧 `spin` 改为变长列表，`satellites` 先列专用位置再列自由子阵。`iris` 和 `bowl` 随对应构件可选，`links()`、`bands()`、`orbits()`、`signets()` 返回迭代器。
 
+## 按种子出样
+
+`draw::generate(seed: u64)` 输出可直接编辑的四态 JSON 字节。生成器沿用 `trine.json` 的运动轨道，选择 3 或 4 层主环，在 2–6 个方向布置子阵。两侧可伸得更远，底部给透视和桥弧留空。大盘可沿切线并排挂两枚子印，小盘只挂一枚。相邻盘可沿外缘直连、经小印转接或各自接回主环。选材与装包共用同一组图元清单。
+
+先按上文烘焙图集并构建原生程序。以下从种子 0 开始连续生成 100 份，选出 11 号单独调整。
+
+```sh
+mkdir -p target/study
+cp target/glyphaera/atlas.json target/glyphaera/atlas.png target/study/
+target/debug/native target/study --samples 0 100
+cp target/study/atlas.json target/study/atlas.png target/study/samples/11/
+target/debug/native target/study/samples/11
+```
+
+- `--samples FIRST COUNT` 共用一次渲染初始化，输出 `samples/<种子>/formation.json` 与 1344 × 960 的 `new.png`。所有样本使用朔态同机位、2.75 秒。遇到已有种子目录即停，保留此前输出和手工修改。复跑可换空目录。
+- 用同一版生成器、模板和图集复现，记录提交、`atlas.json` 的 `atlasId` 与构型种子。图集烘焙种子独立。批量命令只从包加载渲染资源，包内已有的 `formation.json` 不作为生成模板。
+- 编辑选中样本的 `children`、`links` 或纹样后用原生命令重新打开。原有 `new.png` 保留作对照。给包目录追加 `--export` 可重生成四态 WebP 和定帧索引。发布到 Web 时按上文用 `GLYPHAERA_FORMATION` 指定这一份配置，整包构建。
+
 ## 游戏端独立复用
 
 ```sh

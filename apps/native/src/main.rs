@@ -84,7 +84,27 @@ fn main() -> Result<()> {
         Some("--export") => pollster::block_on(native::export(&root, false)),
         Some("--frames") => pollster::block_on(native::export(&root, true)),
         Some("--replay") => pollster::block_on(native::replay_pack(&root)),
-        Some(_) => anyhow::bail!("native [pack-directory] [--export | --frames | --replay]"),
+        Some("--samples") => {
+            let mut number = || -> Result<u64> {
+                let value = args
+                    .next()
+                    .ok_or_else(|| anyhow::anyhow!("expected --samples FIRST COUNT"))?;
+                Ok(value.to_string_lossy().parse()?)
+            };
+            let first = number()?;
+            let count = number()?;
+            anyhow::ensure!(
+                count > 0 && args.next().is_none(),
+                "expected --samples FIRST COUNT"
+            );
+            let last = first
+                .checked_add(count - 1)
+                .ok_or_else(|| anyhow::anyhow!("seed overflow"))?;
+            pollster::block_on(native::samples(&root, first..=last))
+        }
+        Some(_) => anyhow::bail!(
+            "native [pack-directory] [--export | --frames | --replay | --samples FIRST COUNT]"
+        ),
         None => {
             let pack = native::load(&root)?;
             EventLoop::new()?.run_app(&mut Viewer {
