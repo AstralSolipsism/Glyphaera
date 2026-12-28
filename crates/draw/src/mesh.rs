@@ -273,12 +273,12 @@ impl Batch {
                 2 => {
                     for (key, weight) in LACE.into_iter().zip(pose.lace) {
                         if weight > 0. {
-                            pen.lace(d, &pen.sprites[key], weight);
+                            pen.lace(d, &pen.sprites[key], weight, pose.crests[0]);
                         }
                     }
                     pen.vine(pose, 1);
                 }
-                3 => pen.knot(d),
+                3 => pen.knot(d, pose),
                 4 => pen.star(d, 7),
                 _ => pen.bezel(d, pose),
             }
@@ -592,7 +592,7 @@ impl Pen<'_> {
         if power > 0. {
             let angle = d.spin + self.turns * TAU;
             let head = Vec2::from_angle(angle);
-            let width = 0.074 / d.radius;
+            let width = 0.055 / d.radius;
             let extent = 1. + width * 2.;
             self.quad(
                 unit_square().map(|xy| d.point(xy * d.radius * extent)),
@@ -691,12 +691,15 @@ impl Pen<'_> {
         }
     }
 
-    fn lace(&mut self, d: Disc, s: &Sprite, weight: f32) {
+    fn lace(&mut self, d: Disc, s: &Sprite, weight: f32, dark: f32) {
         let slice = s.slice.as_ref().unwrap();
         let [u, v, x, y] = s.uv;
         let sectors = lace_sectors(slice.span).unwrap();
         let span = TAU / sectors as f32;
         for k in 0..sectors {
+            let breath = 0.5 + 0.5 * (self.seconds * 1.55 - 0.8).cos();
+            let crown = 0.5 + 0.5 * (self.seconds * 1.22 + k as f32 * TAU / sectors as f32).cos();
+            let light = dark * (0.06 + 0.38 * breath) + self.full * (0.09 + 0.35 * crown * crown);
             for j in 0..32 {
                 let unit = |n| n as f32 / 32.;
                 let a = |n| d.spin + span * (k as f32 + unit(n) - slice.axis);
@@ -706,7 +709,7 @@ impl Pen<'_> {
                     [at(j, 0.98), at(j + 1, 0.98), at(j + 1, 0.83), at(j, 0.83)],
                     [tex(j), v, tex(j + 1), y],
                     0.8 * weight,
-                    [5., s.px_range, 0., 0.],
+                    [5., s.px_range, light, self.full],
                 );
             }
         }
