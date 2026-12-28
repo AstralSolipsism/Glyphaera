@@ -1,27 +1,31 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 100 100" fill-rule="evenodd">
   <defs>
-    <path id="swift" d="M-11 -6 Q-4 -6 -1 -1 L0 -3 2 -3 4 -2 2 -1 Q6 -6 12 -6
-      L6 -2 9 -3 Q4 1 2 1 L3 6 0 3 -3 6 -2 1 Q-6 0 -9 -3 L-5 -2Z"/>
+    <path id="swift" d="M-2 -1 C-6 -6 -11 -7 -15 -7
+      Q-10 -5 -7 -1 L-9 -2 Q-6 2 -2 2 L-4 8 0 4 4 8 2 2
+      Q6 2 9 -2 L7 -1 Q10 -5 15 -7 Q7 -8 2 -1
+      L4 -3 2 -3 Q0 -6 -2 -1Z"/>
     <path id="star" d="M0 -5 1 -1 4 0 1 1 0 5 -1 1 -4 0 -1 -1Z"/>
     <path id="branch" d="M9 57 Q20 83 49 86 L49 89 Q18 84 9 57Z
       M12 70 Q24 80 29 88 Q19 85 12 70Z M26 84 43 90 38 92Z
-      M8 52 Q5 28 32 13 Q10 30 11 47Z"/>
+      M6 50 Q3 25 27 14 Q7 29 9 46Z"/>
     <path id="orbit" d="M12 65 A38 12 0 1 0 88 65 A38 12 0 1 0 12 65Z
       M15 65 A35 10 0 1 0 85 65 A35 10 0 1 0 15 65Z"/>
   </defs>
   <use xlink:href="#branch"/>
   <use xlink:href="#branch" transform="translate(100 0) scale(-1 1)"/>
-  <use xlink:href="#swift" transform="translate(22 44) rotate(-33) scale(.78)"/>
-  <use xlink:href="#swift" transform="translate(33 29) rotate(-19) scale(.91)"/>
-  <use xlink:href="#swift" transform="translate(51 21) rotate(-3)"/>
-  <use xlink:href="#swift" transform="translate(69 30) rotate(21) scale(.9)"/>
-  <use xlink:href="#swift" transform="translate(79 44) rotate(34) scale(.74)"/>
-  <use xlink:href="#star" x="50" y="9"/>
-  <use xlink:href="#star" x="34" y="16"/>
-  <use xlink:href="#star" x="66" y="16"/>
-  <use xlink:href="#star" x="34" y="42"/>
-  <use xlink:href="#star" x="66" y="42"/>
-  <use xlink:href="#star" transform="translate(50 39) scale(1.7)"/>
+  <g id="luminous">
+    <use xlink:href="#swift" transform="translate(29 43) rotate(-10) scale(.57)"/>
+    <use xlink:href="#swift" transform="translate(32 27) rotate(-26) scale(.71)"/>
+    <use xlink:href="#swift" transform="translate(50 19) scale(.91)"/>
+    <use xlink:href="#swift" transform="translate(68 27) rotate(26) scale(.71)"/>
+    <use xlink:href="#swift" transform="translate(71 43) rotate(10) scale(.57)"/>
+  </g>
+  <use xlink:href="#star" x="50" y="7"/>
+  <use xlink:href="#star" x="30" y="11"/>
+  <use xlink:href="#star" x="70" y="11"/>
+  <use xlink:href="#star" x="40" y="33"/>
+  <use xlink:href="#star" x="60" y="33"/>
+  <use xlink:href="#star" transform="translate(50 40) scale(1.45)"/>
   <use xlink:href="#star" x="50" y="91"/>
   <use xlink:href="#orbit" transform="rotate(-15 50 65)"/>
   <use xlink:href="#orbit" transform="rotate(15 50 65)"/>

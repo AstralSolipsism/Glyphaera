@@ -1,3 +1,4 @@
+mod bloom;
 mod geometry;
 mod mesh;
 mod renderer;
@@ -31,6 +32,8 @@ impl Pack {
             atlas.id.as_bytes(),
             rig::SCORE,
             SHADER.as_bytes(),
+            bloom::SHADER.as_bytes(),
+            include_bytes!("bloom.rs"),
             include_bytes!("lib.rs"),
             include_bytes!("geometry.rs"),
             include_bytes!("mesh.rs"),

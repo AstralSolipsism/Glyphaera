@@ -214,7 +214,7 @@ impl Pen<'_> {
         self.signet_pair(pose);
     }
 
-    pub(super) fn knot(&mut self, d: Disc) {
+    pub(super) fn knot(&mut self, d: Disc, pose: &Pose) {
         self.star(d, 8);
         let r = d.radius;
         for side in [0., TAU * 0.5] {
@@ -252,12 +252,65 @@ impl Pen<'_> {
                 0.9,
             );
         }
-        self.lunation(d, 32.);
+        let flock = pose.crests[2];
+        // Both groups ride the existing inclined calendar, including the
+        // calendar's rotation and its crossings with the foreground seals.
+        let track = Disc {
+            // Give the calendar a steady gear ratio, independent of the
+            // current blend. Redirecting cannot wind it back through time.
+            spin: d.spin - 0.152 * pose.seconds + 1.18,
+            ..d
+        };
+        self.dial(track, [LUNATION, track.spin, 32., flock]);
+        if flock > 0. {
+            self.swifts(track, pose.seconds, flock);
+        }
         self.inscription(
             concentric(d, 1.165, 1.),
             ["quill", "S", "quill", "blackletter", "venus", "quill"],
             22,
         );
+    }
+
+    // Two opposed groups of lunar detents carry the swifts. The bird is
+    // sampled from the original luminous mask of the central nest.
+    fn swifts(&mut self, d: Disc, seconds: f32, weight: f32) {
+        let sprite = &self.sprites["nest"];
+        let [u, v, x, y] = sprite.uv;
+        let uv = |a: f32, b: f32| {
+            [
+                u + (x - u) * a,
+                v + (y - v) * 0.11,
+                u + (x - u) * b,
+                v + (y - v) * 0.275,
+            ]
+        };
+        let normal = d.rotation * Vec3::Z;
+        for (i, slot) in [18., 21., 24., 2., 8.].into_iter().enumerate() {
+            let k = i as f32;
+            let radial = Vec2::from_angle(d.spin + TAU * slot / 32.);
+            let forward = d.rotation * (-radial.perp()).extend(0.);
+            let across = d.rotation * radial.extend(0.);
+            let seat = d.point(radial * (0.945 * d.radius));
+            let light = (0.5 + 0.5 * (seconds * 1.48 + k * TAU / 5.).cos()).powi(3);
+            let scale = 0.118 * weight * (1. + 0.14 * (k * 2.4).cos());
+            let rise = 0.29 + 0.24 * (seconds * 2.64 + k * 1.5).sin();
+            for side in [-1., 1.] {
+                let tip = (across * side * rise.cos() + normal * rise.sin()) * scale;
+                let body = forward * (0.55 * scale);
+                self.quad(
+                    [
+                        seat + body,
+                        seat + body + tip,
+                        seat - body + tip,
+                        seat - body,
+                    ],
+                    uv(0.5, 0.5 + side * 0.15),
+                    weight,
+                    [18., sprite.px_range, light, 0.],
+                );
+            }
+        }
     }
 
     // The three strips wind through the gaps at different depths. Grow
@@ -268,14 +321,37 @@ impl Pen<'_> {
         let kind = if s.kind == Kind::Sdf { 8. } else { 5. };
         let [u, v, x, y] = s.uv;
         let d = pose.rings[0];
-        for (start, span, scale) in [(2.46, 1.12, 1.), (-0.58, 0.84, 0.84)] {
+        let wing = pose.crests[1];
+        let level = layer as f32;
+        for (start, span, scale, hand) in [(2.46, 1.12, 1., -1.), (-0.58, 0.84, 0.84, 1.)] {
             let point = |t: f32, side: f32| {
                 let phase = t * TAU + layer as f32 * 1.9;
                 let a = start + t * span + d.spin * 0.32 + layer as f32 * 0.085;
                 let r = 1.061 + scale * (0.085 * side + 0.045 * phase.sin());
                 // Normal offsets project downwards as the furnace base tilts.
                 let z = pose.extrude * 0.04 * (layer as f32 + phase.cos());
-                d.point(polar(a, r * d.radius)) + d.rotation * Vec3::Z * z
+                let vine = d.point(polar(a, r * d.radius)) + d.rotation * Vec3::Z * z;
+                if wing == 0. {
+                    return vine;
+                }
+                // Re-seat these very same three embossed ribbons on the bezel.
+                // The vane tips turn behind the outlying seals as they open.
+                let bezel = pose.rings[5];
+                let shoulder = 0.28 - 0.43 * level;
+                let root =
+                    bezel.point(Vec2::from_angle(shoulder) * Vec2::new(hand, 1.) * bezel.radius);
+                let lift = (1.76 * pose.seconds - 0.5 * level - 1.2 * t).sin();
+                let tip = Vec3::new(
+                    hand * (1.35 + level * 0.022),
+                    0.89 - 0.46 * level + 0.065 * lift,
+                    0.02 - 0.14 * level,
+                );
+                let arc = t * (1. - t);
+                let center = root.lerp(tip, t)
+                    + Vec3::new(hand * 0.5, -0.92 + 0.23 * level, 0.52 + 0.21 * lift) * arc;
+                let vane = Vec3::new(-hand * (0.27 - 0.12 * level), 1., 0.36 * lift);
+                let width = 0.092 * (0.36 + 2.2 * t) * (1. - t * t);
+                vine.lerp(center + vane * (side * width), wing)
             };
             for i in 0..40 {
                 let l = i as f32 / 40.;
@@ -286,8 +362,18 @@ impl Pen<'_> {
                 self.quad(
                     [point(l, 1.), point(r, 1.), point(r, -1.), point(l, -1.)],
                     [tex(l), v, tex(r), y],
-                    growth * [0.56, 0.86, 1.][layer],
-                    [kind, s.px_range, 0., 0.],
+                    growth * (1. - (1. - wing) * [0.44, 0.14, 0.][layer]),
+                    if wing > 0. {
+                        let phase = pose.seconds * 1.76 - 1.2 - 0.47 * level - 3. * (l + r) * 0.5;
+                        [
+                            17.,
+                            if kind == 8. { -s.px_range } else { s.px_range },
+                            phase,
+                            wing,
+                        ]
+                    } else {
+                        [kind, s.px_range, 0., 0.]
+                    },
                 );
             }
         }
@@ -412,7 +498,7 @@ impl Pen<'_> {
             self.quad(points, uv, d.opacity, [5., sprite.px_range, 0., 0.]);
             let lip = |x| d.point(Vec2::new(x, -side * 0.31) * d.radius);
             self.line(lip(-0.56), lip(0.56), d.opacity * split, 1.3);
-            self.flare(lip(0.), 0.046, split);
+            self.mark(lip(0.), 0.046, split, usize::from(side > 0.));
         }
         // The third petal stays nested on the shell and unrolls onto
         // the lower lip when the upper bowl departs.
@@ -480,7 +566,7 @@ impl Pen<'_> {
         };
         if let Some(scale) = scale {
             self.stamp(SEALS[i], d, Vec2::ZERO, d.spin, Vec2::splat(scale * r), 1.);
-            self.flare(d.center, r * 0.17, d.opacity);
+            self.mark(d.center, r * 0.17, d.opacity, i);
         }
         let bearing = d.center.y.atan2(d.center.x);
         if i == 0 || i == 2 {
@@ -545,7 +631,7 @@ impl Pen<'_> {
                         },
                         [2., angle, 0.8, 0.],
                     );
-                    self.flare(tip, radius * 0.58, opacity);
+                    self.mark(tip, radius * 0.58, opacity, i + usize::from(angle > a));
                 }
             }
             a -= half;

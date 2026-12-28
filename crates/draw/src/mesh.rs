@@ -32,7 +32,7 @@ const WATCH: f32 = 9.;
 const LUNATION: f32 = 10.;
 const INTAGLIO: f32 = 11.;
 const CORONA: f32 = 12.;
-const SPARK: f32 = 13.;
+const CREST: f32 = 13.;
 
 fn lace_sectors(span: f32) -> Option<u32> {
     [4, 6]
@@ -243,6 +243,8 @@ impl Batch {
             camera,
             bias: 0.,
             globe: pose.layout.z.clamp(0., 1.),
+            full: pose.crests[3],
+            seconds: pose.seconds,
             silver: pose.silver,
             accent: pose.accent,
             sweep: pose.sweep,
@@ -271,12 +273,12 @@ impl Batch {
                 2 => {
                     for (key, weight) in LACE.into_iter().zip(pose.lace) {
                         if weight > 0. {
-                            pen.lace(d, &pen.sprites[key], weight);
+                            pen.lace(d, &pen.sprites[key], weight, pose.crests[0]);
                         }
                     }
                     pen.vine(pose, 1);
                 }
-                3 => pen.knot(d),
+                3 => pen.knot(d, pose),
                 4 => pen.star(d, 7),
                 _ => pen.bezel(d, pose),
             }
@@ -300,14 +302,18 @@ impl Batch {
             },
             [3., pose.moon, pose.crests[0], pose.seconds],
         );
-        for (key, weight) in CRESTS.into_iter().zip(pose.crests) {
+        for (i, (key, weight)) in CRESTS.into_iter().zip(pose.crests).enumerate() {
             if weight > 0. {
                 let s = &pen.sprites[key];
                 let p = unit_square().map(|xy| core.point(xy * 0.246));
-                pen.quad(p, s.uv, pose.moon, [4., s.px_range, weight, pose.noise]);
+                pen.quad(
+                    p,
+                    s.uv,
+                    pose.moon,
+                    [CREST + i as f32, s.px_range, weight, pose.noise],
+                );
             }
         }
-        pen.lights(pose);
         self.vertices.clear();
         for layer in &mut self.layers {
             self.vertices.append(layer);
@@ -320,6 +326,8 @@ struct Pen<'a> {
     camera: Camera,
     bias: f32,
     globe: f32,
+    full: f32,
+    seconds: f32,
     sprites: &'a Sprites,
     silver: Vec3,
     accent: Vec3,
@@ -508,7 +516,7 @@ impl Pen<'_> {
         params: [f32; 4],
     ) {
         let uv = [[u, v], [s, v], [s, t], [u, t]];
-        let ink = if matches!(params[0], FLARE | CORONA | SPARK) {
+        let ink = if matches!(params[0], FLARE | CORONA) {
             self.accent
         } else {
             self.silver
@@ -550,17 +558,23 @@ impl Pen<'_> {
 
     fn ring_face(&mut self, d: Disc, i: usize, pose: &Pose) {
         let detail = if i == 1 { pose.mask } else { pose.arc };
-        let wave = lights::nest_wave(pose.seconds, i);
-        let opacity = d.opacity * (1. - 0.48 * pose.crests[2] * (1. - wave));
+        let wave = 0.5 + 0.5 * (pose.seconds * 1.5 - i as f32 * 1.4).cos();
+        let opacity = d.opacity * (1. - 0.24 * pose.crests[2] * (1. - wave));
         self.dial(Disc { opacity, ..d }, [1., d.spin, detail, i as f32]);
+    }
+
+    fn mark(&mut self, p: Vec3, r: f32, alpha: f32, index: usize) {
+        let wave = lights::star_light(self.seconds, self.full, index);
+        self.point_light(
+            p,
+            r * (1. + 0.17 * wave),
+            alpha * (1. - 0.19 * (self.full - wave)),
+            [FLARE, self.full, wave, 0.],
+        );
     }
 
     fn flare(&mut self, p: Vec3, r: f32, alpha: f32) {
         self.point_light(p, r, alpha, [FLARE, 0., 0., 0.]);
-    }
-
-    fn spark(&mut self, p: Vec3, r: f32, alpha: f32, rays: f32) {
-        self.point_light(p, r, alpha, [SPARK, rays, 0., 0.]);
     }
 
     fn point_light(&mut self, p: Vec3, r: f32, alpha: f32, params: [f32; 4]) {
@@ -578,7 +592,7 @@ impl Pen<'_> {
         if power > 0. {
             let angle = d.spin + self.turns * TAU;
             let head = Vec2::from_angle(angle);
-            let width = 0.074 / d.radius;
+            let width = 0.055 / d.radius;
             let extent = 1. + width * 2.;
             self.quad(
                 unit_square().map(|xy| d.point(xy * d.radius * extent)),
@@ -655,7 +669,7 @@ impl Pen<'_> {
                     Vec2::new(0.18, 0.23) * d.radius,
                     contrast,
                 );
-                self.flare(d.point(polar(a, 1.08 * d.radius)), 0.072, contrast);
+                self.mark(d.point(polar(a, 1.08 * d.radius)), 0.072, contrast, k / 3);
             } else {
                 self.stamp(
                     "corner",
@@ -673,16 +687,19 @@ impl Pen<'_> {
         for k in 0..n {
             let at = |i| d.point(polar(d.spin + TAU * i as f32 / n as f32, d.radius * 0.91));
             self.line(at(k), at(k + (n - 1) / 2), d.opacity * 0.82, 1.);
-            self.flare(at(k), d.radius * 0.069, d.opacity);
+            self.mark(at(k), d.radius * 0.069, d.opacity, k + n);
         }
     }
 
-    fn lace(&mut self, d: Disc, s: &Sprite, weight: f32) {
+    fn lace(&mut self, d: Disc, s: &Sprite, weight: f32, dark: f32) {
         let slice = s.slice.as_ref().unwrap();
         let [u, v, x, y] = s.uv;
         let sectors = lace_sectors(slice.span).unwrap();
         let span = TAU / sectors as f32;
         for k in 0..sectors {
+            let breath = 0.5 + 0.5 * (self.seconds * 1.55 - 0.8).cos();
+            let crown = 0.5 + 0.5 * (self.seconds * 1.22 + k as f32 * TAU / sectors as f32).cos();
+            let light = dark * (0.06 + 0.38 * breath) + self.full * (0.09 + 0.35 * crown * crown);
             for j in 0..32 {
                 let unit = |n| n as f32 / 32.;
                 let a = |n| d.spin + span * (k as f32 + unit(n) - slice.axis);
@@ -692,7 +709,7 @@ impl Pen<'_> {
                     [at(j, 0.98), at(j + 1, 0.98), at(j + 1, 0.83), at(j, 0.83)],
                     [tex(j), v, tex(j + 1), y],
                     0.8 * weight,
-                    [5., s.px_range, 0., 0.],
+                    [5., s.px_range, light, self.full],
                 );
             }
         }

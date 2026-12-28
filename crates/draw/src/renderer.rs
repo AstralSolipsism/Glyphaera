@@ -1,5 +1,5 @@
 use crate::{
-    Pack, Pose, SHADER,
+    Pack, Pose, SHADER, bloom,
     mesh::{Batch, Vertex},
 };
 use anyhow::{Context, Result, bail};
@@ -9,6 +9,7 @@ pub struct Renderer {
     pub device: gpu::Device,
     pub queue: gpu::Queue,
     pipeline: gpu::RenderPipeline,
+    bloom: bloom::Bloom,
     bind: gpu::BindGroup,
     batch: Batch,
     vertices: gpu::Buffer,
@@ -75,11 +76,13 @@ impl Renderer {
                 module: &shader,
                 entry_point: None,
                 compilation_options: Default::default(),
-                targets: &[Some(gpu::ColorTargetState {
-                    format,
-                    blend: Some(gpu::BlendState::ALPHA_BLENDING),
-                    write_mask: gpu::ColorWrites::ALL,
-                })],
+                targets: &[const {
+                    Some(gpu::ColorTargetState {
+                        format: bloom::FORMAT,
+                        blend: Some(gpu::BlendState::ALPHA_BLENDING),
+                        write_mask: gpu::ColorWrites::ALL,
+                    })
+                }; 2],
             }),
             primitive: Default::default(),
             depth_stencil: None,
@@ -129,7 +132,9 @@ impl Renderer {
             ],
         });
         let vertices = buffer(&device, 65536);
+        let bloom = bloom::Bloom::new(&device, [w, h], format, sampler);
         Ok(Self {
+            bloom,
             device,
             queue,
             pipeline,
@@ -156,6 +161,7 @@ impl Renderer {
     }
 
     pub fn paint(&mut self, pose: &Pose, size: [u32; 2], view: &gpu::TextureView) {
+        self.bloom.resize(&self.device, size);
         let vertices = self.batch.build(pose, size);
         let bytes = bytemuck::cast_slice(vertices);
         if self.vertices.size() < bytes.len() as u64 {
@@ -165,20 +171,21 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
-                color_attachments: &[Some(gpu::RenderPassColorAttachment {
-                    view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: gpu::Operations {
-                        load: gpu::LoadOp::Clear(gpu::Color {
+                color_attachments: &[
+                    Some(bloom::attachment(
+                        &self.bloom.targets.ink,
+                        gpu::Color {
                             r: 4. / 255.,
                             g: 6. / 255.,
                             b: 11. / 255.,
                             a: 1.,
-                        }),
-                        store: gpu::StoreOp::Store,
-                    },
-                })],
+                        },
+                    )),
+                    Some(bloom::attachment(
+                        &self.bloom.targets.emission,
+                        gpu::Color::BLACK,
+                    )),
+                ],
                 ..Default::default()
             });
             pass.set_pipeline(&self.pipeline);
@@ -186,6 +193,7 @@ impl Renderer {
             pass.set_vertex_buffer(0, self.vertices.slice(..));
             pass.draw(0..vertices.len() as u32, 0..1);
         }
+        self.bloom.finish(&mut encoder, view);
         self.queue.submit([encoder.finish()]);
     }
 }

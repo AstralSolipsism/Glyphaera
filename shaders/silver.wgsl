@@ -22,7 +22,11 @@ const WATCH = 9.;
 const LUNATION = 10.;
 const INTAGLIO = 11.;
 const CORONA = 12.;
-const SPARK = 13.;
+const CREST = 13.;
+const FEATHER = 17.;
+const SWIFT = 18.;
+const ICE = vec3f(0.17,0.56,1.);
+const GOLD = vec3f(1.,0.54,0.13);
 
 fn hash(p: vec3f) -> f32 {
     var h = fract(p*vec3f(0.1031,0.1030,0.0973));
@@ -75,13 +79,48 @@ fn engraved(silver: vec3f, line: f32, backing: f32, opacity: f32) -> vec4f {
     return vec4f(mix(DARK,silver,line/max(alpha,0.001)),opacity*alpha);
 }
 
+// Local coordinates stay attached to the authored SVG, even as the
+// moon tilts. The alpha distance field restricts light to its selected cuts.
+fn engraving_light(kind: f32, xy: vec2f, seconds: f32) -> f32 {
+    if kind == CREST {
+        return 0.5 + 0.5*cos(seconds*1.55);
+    }
+    if kind == CREST+1. {
+        // Both banks of primaries catch light from the shoulder to the tip.
+        let feather = (abs(xy.x)-0.35)*2.8 - xy.y*1.55;
+        let gleam = 0.5 + 0.5*cos(seconds*1.76-feather);
+        return gleam*gleam*gleam;
+    }
+    if kind == CREST+2. {
+        // The five swifts form an arc across the upper half of the nest.
+        let bearing = atan2(xy.x,xy.y+0.1);
+        let gleam = 0.5 + 0.5*cos(seconds*1.48-1.52*bearing);
+        return gleam*gleam*gleam;
+    }
+    return 0.5 + 0.5*cos(seconds*1.22);
+}
+
+// Both targets use identical source alpha, so a foreground seal masks
+// radiance from the rear rings exactly as it masks their visible strokes.
+var<private> emission: vec3f;
+struct Paint {
+    @location(0) ink: vec4f,
+    @location(1) light: vec4f,
+}
+
 @fragment
-fn fragment(in:Fragment) -> @location(0) vec4f {
+fn fragment(in:Fragment) -> Paint {
+    let ink = shade(in);
+    return Paint(ink,vec4f(emission,ink.a));
+}
+
+fn shade(in:Fragment) -> vec4f {
     let p = in.uv;
     let r = length(p);
     let unit = max(length(vec2f(dpdx(r),dpdy(r))),0.00001);
     let tangent_dir = vec2f(-p.y,p.x)/max(r,0.0001);
     let tangent = max(length(vec2f(dot(dpdx(p),tangent_dir),dot(dpdy(p),tangent_dir))),0.00001);
+    let local_pixel = max(fwidth(in.local.y),0.001);
     let uv_size = max(fwidth(p),vec2f(0.000001));
     let silver = in.ink.rgb;
     let q = in.params;
@@ -91,16 +130,10 @@ fn fragment(in:Fragment) -> @location(0) vec4f {
     if q.x < 0.5 {
         return vec4f(silver,weight*stroke(p.y,q.y,1.));
     }
-    if q.x == SPARK {
-        let cross = max(abs(p.x),abs(p.y)) + 13.*min(abs(p.x),abs(p.y));
-        let ray = q.y*(1.-smoothstep(0.15,1.+unit,cross));
-        let core = 1.-smoothstep(0.04,0.14+unit,r);
-        let halo = exp2(-6.*r*r);
-        let tint = mix(silver*silver,vec3f(1.),max(core,ray));
-        return vec4f(tint,weight*max(max(core,ray),0.68*halo));
-    }
     if q.x == CORONA {
         // A narrow leading edge and a fading arc in the disc's own plane.
+        // The original arc already includes its own soft skirt. Only its
+        // leading stroke and the moving point feed the wider bloom.
         let head = q.yz;
         let ahead = dot(p,vec2f(-head.y,head.x));
         let tail = smoothstep(-0.65,0.98,dot(p,head))*(1.-smoothstep(0.,0.18,ahead));
@@ -108,7 +141,8 @@ fn fragment(in:Fragment) -> @location(0) vec4f {
         let halo = exp2(-2.5*offset*offset);
         let glint = exp2(-8.*dot(p-head,p-head));
         let line = stroke(r-1.,3.,unit);
-        let glow = (0.73*halo+line)*tail+glint*halo;
+        let glow = (0.48*halo+line)*tail+0.69*glint*halo;
+        emission = ICE*(0.16+0.28*line+0.11*glint);
         let tint = mix(silver*silver,vec3f(1.),max(line,glint));
         return vec4f(tint,weight*min(glow,1.));
     }
@@ -130,7 +164,15 @@ fn fragment(in:Fragment) -> @location(0) vec4f {
         let bead = 1.-smoothstep(0.,edge,gap-size*0.13);
         let rim = max(stroke(r-1.,3.8,unit),stroke(r-0.89,1.7,unit));
         let backing = 1.-smoothstep(0.06,0.06+unit,abs(r-0.95));
-        return engraved(silver*fade,max(rim,max(moon,bead)),backing,in.ink.a);
+        // Two swifts bracketing slot 5, three centred opposite at 21.
+        let slot = abs(fract((round(cell)-5.)/32.+0.5)-0.5)*32.;
+        let span = select(16.-slot,slot,slot<8.);
+        let occupied = span==3. || slot==16.;
+        let open = select(0.,q.w,occupied);
+        let line = max(rim,max(moon*(1.-open),bead));
+        let trail = q.w*(1.-smoothstep(1.,5.,span))*rim;
+        emission = ICE*trail*0.62;
+        return engraved(mix(silver,ICE,0.62*trail)*fade,line,backing,in.ink.a);
     }
     if q.x < 2.5 || q.x == WATCH {
         let a = (atan2(p.y,p.x)-q.y)/TAU;
@@ -189,6 +231,7 @@ fn fragment(in:Fragment) -> @location(0) vec4f {
                        silver*(0.64+0.23*r+grain),lit);
         let rim = stroke(r-1.,1.65-0.55*q.z,unit);
         let frost = q.z*exp2(-56.*abs(r-1.))*(0.16+0.09*cos(q.w*1.9));
+        emission = ICE * (0.19+q.z*(0.48+0.29*cos(q.w*1.55)))*rim;
         return vec4f(mix(moon,silver,rim)+frost*vec3f(0.55,0.8,1.),1.-smoothstep(1.,1.+unit,r));
     }
     if q.x == 7. {
@@ -202,18 +245,45 @@ fn fragment(in:Fragment) -> @location(0) vec4f {
         return vec4f(silver,weight*alpha*annulus*sector);
     }
     if q.x != 6. {
-        let rgb = textureSampleLevel(page,linear_sampler,p,0.).rgb;
+        let sample = textureSampleLevel(page,linear_sampler,p,0.);
+        let rgb = sample.rgb;
         let median = max(min(rgb.r,rgb.g), min(max(rgb.r,rgb.g),rgb.b));
-        let pixel_range = vec2f(q.y)/vec2f(textureDimensions(page));
+        let pixel_range = vec2f(abs(q.y))/vec2f(textureDimensions(page));
         let screen_range = max(1.,dot(pixel_range/uv_size,vec2f(0.5)));
-        let dist = (select(median,rgb.r,q.x==8.)-0.5)*screen_range;
+        let dist = (select(median,rgb.r,q.x==8. || q.y<0.)-0.5)*screen_range;
         let coverage = clamp(dist+0.5,0.,1.);
+        if q.x == FEATHER {
+            let cross = abs(in.local.y);
+            let pixel = local_pixel;
+            let vane = stroke(cross-0.88,1.2,pixel);
+            let spine = stroke(cross,1.1,pixel);
+            let pulse = 0.5+0.5*cos(q.z-0.0375*in.local.x);
+            let glint = pulse*pulse*pulse;
+            let filigree = max(vane,max(0.76*coverage,spine));
+            let alpha = mix(coverage,0.17+0.83*filigree,q.w);
+            emission = ICE*q.w*(0.12+0.52*glint)*filigree;
+            let ice = mix(vec3f(0.24,0.40,0.60),vec3f(0.72,0.95,1.),glint);
+            return vec4f(mix(silver,ice*(0.42+0.58*filigree),q.w),weight*alpha);
+        }
+        if q.x == SWIFT {
+            let body = (sample.a-0.5)*screen_range;
+            // The adjacent two birds share this atlas cell. Keep only the
+            // central swift's tapered silhouette, down to its forked tail.
+            let taper = 0.5+0.5*in.local.x;
+            let wing = 1.-smoothstep(max(0.30,0.61+0.54*in.local.y),max(0.31,0.62+0.54*in.local.y),taper);
+            let fill = clamp(body+0.5,0.,1.)*wing;
+            let edge = 1.-smoothstep(0.,1.2,abs(body));
+            emission = ICE*(0.28+0.70*q.z+0.14*edge);
+            return vec4f(mix(vec3f(0.36,0.67,0.97),vec3f(0.98,1.,1.),max(q.z,edge)),weight*fill);
+        }
         if q.x == INTAGLIO {
             let disk = 1.-smoothstep(0.95,1.,length(in.local));
             return vec4f(mix(silver*fade,DARK,coverage),disk*in.ink.a);
         }
-        if q.x > 4.5 {
-            return vec4f(silver,weight*coverage);
+        if q.x < CREST {
+            let hue = mix(ICE,GOLD,q.w);
+            emission = hue*q.z;
+            return vec4f(mix(silver,hue,q.z),weight*coverage);
         }
         let field = noise(vec3f(p*37.,q.w))*0.7+noise(vec3f(p*97.,q.w))*0.3;
         let d = q.z*1.22-field-0.11;
@@ -221,11 +291,22 @@ fn fragment(in:Fragment) -> @location(0) vec4f {
         let lunar = in.local*(0.246/0.285);
         let edge = sqrt(max(0.,1.-lunar.y*lunar.y))*(1.-2.*in.ink.a);
         let on_light = smoothstep(-0.01,0.01,lunar.x-edge);
-        let intensity = mix(mix(silver,DARK,on_light),vec3f(1.),shine);
+        let mask = smoothstep(-0.5,0.5,(sample.a-0.5)*screen_range);
+        let glow = engraving_light(q.x,in.local,q.w*4.)*mask;
+        let hue = select(ICE,GOLD,q.x==CREST+3.);
+        emission = hue*(0.09*mask+0.82*glow+0.36*shine);
+        if q.x == CREST { emission += ICE*(0.15*mask+0.32*glow); }
+        let cut = mix(silver*(1.-0.24*mask),DARK,on_light);
+        let enamel = select(vec3f(0.12,0.43,0.68),vec3f(0.70,0.48,0.18),q.x==CREST+3.);
+        let lit = mix(vec3f(0.91,0.98,1.),enamel,on_light);
+        let intensity = mix(mix(cut,lit,glow),vec3f(1.),shine);
         return vec4f(intensity,coverage*smoothstep(-0.06,0.04,d));
     }
     let diamond = max(abs(p.x),abs(p.y)) + 8.*min(abs(p.x),abs(p.y));
     let ray = 1.-smoothstep(0.8,1.+unit,diamond);
     let halo = 0.6*max(0.,1.-abs(p.x*p.y)*26.)*(1.-smoothstep(0.02,1.,r));
-    return vec4f(silver,weight*max(ray,halo));
+    let peak = 0.5*(q.y+q.z);
+    emission = mix(ICE,GOLD,q.y)*(0.51+0.48*peak);
+    let warmth = mix(silver,vec3f(1.,0.92,0.71),peak*ray);
+    return vec4f(warmth,weight*max(ray,halo));
 }

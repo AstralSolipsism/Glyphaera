@@ -100,7 +100,13 @@ fn field(svg: &[u8], master: &Master, recipe: &Recipe) -> Result<(RgbaImage, [f3
         recipe.range
     };
     let framing = Framing::new(range as f64 / scale, scale, 0.);
-    let image = if master.kind == Kind::Msdf {
+    let distance = |shape: &Shape| -> Bitmap<Gray<u8>> {
+        let mut pixels = Bitmap::<Gray<f32>>::new(size, size);
+        shape.generate_sdf(&mut pixels, framing, msdfgen::GeneratorConfig::default());
+        shape.correct_sign(&mut pixels, framing, FillRule::Odd);
+        pixels.convert()
+    };
+    let mut image = if master.kind == Kind::Msdf {
         shape.edge_coloring_simple(3.0, recipe.seed);
         let mut pixels = Bitmap::<Rgb<f32>>::new(size, size);
         let config = msdfgen::MsdfGeneratorConfig::default();
@@ -113,10 +119,7 @@ fn field(svg: &[u8], master: &Master, recipe: &Recipe) -> Result<(RgbaImage, [f3
             Rgba([p.r, p.g, p.b, 255])
         })
     } else {
-        let mut pixels = Bitmap::<Gray<f32>>::new(size, size);
-        shape.generate_sdf(&mut pixels, framing, msdfgen::GeneratorConfig::default());
-        shape.correct_sign(&mut pixels, framing, FillRule::Odd);
-        let bytes: Bitmap<Gray<u8>> = pixels.convert();
+        let bytes = distance(&shape);
         RgbaImage::from_fn(size, size, |x, y| {
             let v = bytes.pixel(x, y).v;
             if master.kind == Kind::Alpha {
@@ -126,6 +129,20 @@ fn field(svg: &[u8], master: &Master, recipe: &Recipe) -> Result<(RgbaImage, [f3
             }
         })
     };
+    // F6 keeps its entire engraving in RGB. Alpha selects only the authored
+    // luminous paths, in exactly the same coordinates as the original ink.
+    if master.family == "F6" {
+        let Some(usvg::Node::Group(group)) = tree.node_by_id("luminous") else {
+            bail!("missing luminous group in {}", master.id);
+        };
+        let mut mask = Shape::default();
+        outlines(group, &mut mask)?;
+        mask.normalize();
+        let bytes = distance(&mask);
+        for (x, y, pixel) in image.enumerate_pixels_mut() {
+            pixel[3] = bytes.pixel(x, y).v;
+        }
+    }
     Ok((
         image,
         [b.left, b.bottom, b.right, b.top].map(|x| x as f32 / 100.),
