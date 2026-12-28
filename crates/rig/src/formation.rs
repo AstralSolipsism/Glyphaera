@@ -124,6 +124,8 @@ pub struct Path {
 pub enum Shape {
     Polygon {
         sides: u8,
+        #[serde(default = "unit_step")]
+        step: u8,
         #[serde(default)]
         opening: f32,
         #[serde(default)]
@@ -138,6 +140,22 @@ pub enum Shape {
         lobes: u8,
         inner: f32,
     },
+    Rose {
+        frequency: u8,
+    },
+    Hypotrochoid {
+        lobes: u8,
+        reach: f32,
+    },
+    Spiral {
+        turns: f32,
+        inner: f32,
+    },
+    Arches {
+        lobes: u8,
+        inner: f32,
+        shoulder: f32,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -145,6 +163,22 @@ pub enum Shape {
 pub struct Weave {
     pub with: usize,
     pub gap: f32,
+}
+
+fn unit_step() -> u8 {
+    1
+}
+
+// One path is one continuous circuit. Compound stars use multiple paths
+// so each circuit has its own seam and crossing order.
+fn single_circuit(mut sides: u8, mut step: u8) -> bool {
+    if step == 0 || step >= sides {
+        return false;
+    }
+    while step != 0 {
+        (sides, step) = (step, sides % step);
+    }
+    sides == 1
 }
 
 impl Drawing {
@@ -166,9 +200,30 @@ impl Drawing {
             let valid = match &path.shape {
                 Shape::Polygon {
                     sides,
+                    step,
                     opening,
                     anchor,
-                } => *sides >= 3 && (0.0..1.).contains(opening) && *anchor >= 0.,
+                } => {
+                    *sides >= 3
+                        && single_circuit(*sides, *step)
+                        && (0.0..1.).contains(opening)
+                        && *anchor >= 0.
+                }
+                Shape::Rose { frequency } => (1..=32).contains(frequency),
+                Shape::Hypotrochoid { lobes, reach } => (3..=32).contains(lobes) && *reach > 0.,
+                Shape::Spiral { turns, inner } => {
+                    turns.abs() > 0. && turns.abs() <= 32. && (0.0..1.).contains(inner)
+                }
+                Shape::Arches {
+                    lobes,
+                    inner,
+                    shoulder,
+                } => {
+                    (3..=32).contains(lobes)
+                        && *inner > 0.
+                        && *inner < 1.
+                        && (0.0..=1.).contains(shoulder)
+                }
                 Shape::Fold(points) => points.len() >= 2,
                 Shape::Star { tips, inner } | Shape::Petals { lobes: tips, inner } => {
                     *tips >= 3 && *inner > 0. && *inner < 1.

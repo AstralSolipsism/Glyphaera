@@ -4,6 +4,7 @@ use rig::{Circle, Disc, Drawing, Path, Pose, Shape};
 use std::f32::consts::{PI, TAU};
 
 pub(super) const REGION: f32 = 19.;
+const LOBE_STEPS: usize = 48;
 
 #[derive(Clone, Copy)]
 struct Disk {
@@ -106,22 +107,32 @@ impl Stroke {
 
     fn sample(path: &Path, pose: &Pose) -> Self {
         let scale = pose.radius(path.scale);
-        let angle = pose.layout.dot(path.angle_deg.into()).to_radians();
+        let degrees = pose.layout.dot(path.angle_deg.into());
+        let angle = degrees.to_radians();
         let mut anchors = Vec::new();
         let mut edges = Vec::new();
         let mut closed = |n: usize, at: &dyn Fn(usize) -> Vec2| {
-            for i in 0..n {
-                edges.push([at(i), at((i + 1) % n)]);
+            let first = at(0);
+            let mut prev = first;
+            for i in 1..n {
+                let next = at(i);
+                edges.push([prev, next]);
+                prev = next;
             }
+            edges.push([prev, first]);
         };
         match &path.shape {
             Shape::Polygon {
                 sides,
+                step,
                 opening,
                 anchor,
             } => {
-                let at = |i| polar(angle + TAU * i as f32 / *sides as f32, scale);
-                closed(*sides as usize, &at);
+                let n = *sides as usize;
+                closed(n, &|i| {
+                    let vertex = i * *step as usize % n;
+                    polar(angle + TAU * vertex as f32 / n as f32, scale)
+                });
                 if *anchor > 0. {
                     anchors.extend(edges.iter().map(|[center, _]| Disk {
                         center: *center,
@@ -148,8 +159,60 @@ impl Stroke {
                     )
                 });
             }
+            Shape::Rose { frequency } => {
+                // Odd frequencies retrace the same petals after half a turn.
+                let sweep = if frequency % 2 == 0 { TAU } else { PI };
+                let n = *frequency as usize * LOBE_STEPS;
+                closed(n, &|i| {
+                    let t = sweep * i as f32 / n as f32;
+                    polar(angle + t, scale * (t * *frequency as f32).cos())
+                });
+            }
+            Shape::Hypotrochoid { lobes, reach } => {
+                // Fixed radius N, rolling radius 1, pen distance 'reach'.
+                let n = *lobes as usize * LOBE_STEPS;
+                let orbit = *lobes as f32 - 1.;
+                closed(n, &|i| {
+                    let t = TAU * i as f32 / n as f32;
+                    (polar(angle + t, orbit) + polar(angle - orbit * t, *reach)) / (orbit + reach)
+                        * scale
+                });
+            }
+            Shape::Spiral { turns, inner } => {
+                let at = crate::geometry::spiral(
+                    Vec2::ZERO,
+                    degrees,
+                    turns * 360.,
+                    [inner * scale, scale],
+                );
+                let n = (turns.abs() * 96.).ceil() as usize;
+                let mut prev = at(0.);
+                for i in 1..=n {
+                    let next = at(i as f32 / n as f32);
+                    edges.push([prev, next]);
+                    prev = next;
+                }
+            }
+            Shape::Arches {
+                lobes,
+                inner,
+                shoulder,
+            } => {
+                // Two mirrored quadratic spans per arch, meeting at a sharp apex.
+                let n = *lobes as usize * LOBE_STEPS;
+                closed(n, &|i| {
+                    let apex = angle + TAU * (i / LOBE_STEPS) as f32 / *lobes as f32;
+                    let side = (i % LOBE_STEPS) as f32 / (LOBE_STEPS / 2) as f32 - 1.;
+                    let base = apex + side.signum() * PI / *lobes as f32;
+                    let foot = polar(base, scale * inner);
+                    let control = polar(base, scale * (inner + (1. - inner) * shoulder));
+                    let tip = polar(apex, scale);
+                    let t = side.abs();
+                    tip.lerp(control, t).lerp(control.lerp(foot, t), t)
+                });
+            }
             Shape::Petals { lobes, inner } => {
-                let n = *lobes as usize * 48;
+                let n = *lobes as usize * LOBE_STEPS;
                 closed(n, &|i| {
                     let a = TAU * i as f32 / n as f32;
                     let t = 0.5 + 0.5 * (a * *lobes as f32).cos();
@@ -299,7 +362,10 @@ impl Pen<'_> {
             let masks: Vec<_> = path.behind.iter().map(|&i| areas[i]).collect();
             stroke.visible(&masks, |a, b| {
                 // Cover the subpixel wedges between consecutive chords of a curve.
-                let fringe = if matches!(path.shape, Shape::Petals { .. }) {
+                let fringe = if !matches!(
+                    path.shape,
+                    Shape::Fold(_) | Shape::Polygon { .. } | Shape::Star { .. }
+                ) {
                     (b - a).normalize_or_zero() / (d.radius * self.size.y)
                 } else {
                     Vec2::ZERO
@@ -436,6 +502,32 @@ mod tests {
             (fold, "/regions/0/fill", json!(1.1)),
             (fold, "/regions/1/seals/0", json!("wing")),
             (fold, "/paths/0/shape/polygon/sides", json!(2)),
+            (
+                fold,
+                "/paths/0/shape",
+                json!({"polygon":{"sides":6,"step":2}}),
+            ),
+            (
+                fold,
+                "/paths/0/shape",
+                json!({"spiral":{"turns":0,"inner":0.2}}),
+            ),
+            (
+                fold,
+                "/paths/0/shape",
+                json!({"polygon":{"sides":5,"step":6}}),
+            ),
+            (
+                fold,
+                "/paths/0/shape",
+                json!({"hypotrochoid":{"lobes":6,"reach":0}}),
+            ),
+            (
+                fold,
+                "/paths/0/shape",
+                json!({"arches":{"lobes":7,"inner":0,"shoulder":0.5}}),
+            ),
+            (fold, "/paths/0/shape", json!({"rose":{"frequency":0}})),
             (fold, "/paths/0/shape/polygon/opening", json!(1)),
             (fold, "/paths/1/behind/0", json!(3)),
             (fold, "/paths/1/scale/3", json!(-1)),
@@ -553,21 +645,130 @@ mod tests {
         assert_eq!(through, [-1.5, 0.5]);
     }
 
-    #[test]
-    fn axis_crosses_each_diamond_vertex_once() {
-        let shape = rig::Path {
-            shape: Shape::Polygon {
-                sides: 4,
-                opening: 0.,
-                anchor: 0.,
-            },
-            scale: [1.; 4],
+    fn sample(shape: Shape) -> Stroke {
+        sample_scaled(1., shape)
+    }
+
+    fn sample_scaled(scale: f32, shape: Shape) -> Stroke {
+        let path = Path {
+            shape,
+            scale: [scale; 4],
             angle_deg: [0.; 4],
             width: 1.,
             behind: vec![],
             weave: None,
         };
-        let mut diamond = Stroke::sample(&shape, &Rig::new(Phase::New).pose(0.));
+        Stroke::sample(&path, &Rig::new(Phase::New).pose(0.))
+    }
+
+    #[test]
+    fn stepped_polygon_visits_each_vertex_and_spiral_stays_open() {
+        let star = sample(Shape::Polygon {
+            sides: 7,
+            step: 3,
+            opening: 0.,
+            anchor: 0.,
+        });
+        assert_eq!(star.edges.len(), 7);
+        for (edge, vertex) in star.edges.iter().zip([3, 6, 2, 5, 1, 4, 0]) {
+            assert!(edge[1].abs_diff_eq(polar(TAU * vertex as f32 / 7., 1.), 1e-6));
+        }
+        let spiral = sample_scaled(
+            0.5,
+            Shape::Spiral {
+                turns: -1.25,
+                inner: 0.2,
+            },
+        );
+        assert_eq!(spiral.edges[0][0], Vec2::X * 0.1);
+        assert!(spiral.edges.last().unwrap()[1].abs_diff_eq(-Vec2::Y * 0.5, 1e-6));
+    }
+
+    #[test]
+    fn odd_and_even_roses_trace_every_petal_once() {
+        for (frequency, petals) in [(5, 5), (4, 8)] {
+            let rose = sample(Shape::Rose { frequency });
+            assert_eq!(rose.edges[0][0], rose.edges.last().unwrap()[1]);
+            assert_eq!(
+                rose.edges
+                    .iter()
+                    .filter(|[a, _]| a.length() > 0.9999)
+                    .count(),
+                petals
+            );
+        }
+    }
+
+    #[test]
+    fn rolling_pen_and_arch_shoulders_preserve_their_radial_limits() {
+        let radii = |shape, lobes| {
+            let stroke = sample(shape);
+            assert_eq!(stroke.edges[0][0], stroke.edges.last().unwrap()[1]);
+            let r: Vec<_> = stroke.edges.iter().map(|[a, _]| a.length()).collect();
+            assert!(r.iter().all(|&v| v <= 1. + 1e-6));
+            assert_eq!(r.iter().filter(|&&v| v >= 1. - 1e-6).count(), lobes);
+            r
+        };
+        for reach in [1., 2.8] {
+            let r = radii(Shape::Hypotrochoid { lobes: 6, reach }, 6);
+            // Halfway between tips the pen points back toward the centre.
+            assert!((r[LOBE_STEPS / 2] - (5. - reach).abs() / (5. + reach)).abs() < 1e-6);
+        }
+        let shoulder_radius = |shoulder| {
+            let r = radii(
+                Shape::Arches {
+                    lobes: 7,
+                    inner: 0.38,
+                    shoulder,
+                },
+                7,
+            );
+            assert!(r.iter().all(|&v| v >= 0.38 - 1e-6));
+            assert_eq!(r.iter().filter(|&&v| v <= 0.38 + 1e-6).count(), 7);
+            r[LOBE_STEPS / 4]
+        };
+        assert!(shoulder_radius(0.95) > shoulder_radius(0.));
+    }
+
+    #[test]
+    fn editing_a_nested_rose_preserves_its_sibling_and_moving_seat() {
+        let studies = crate::wireframes().unwrap();
+        let rig = |name| {
+            let (_, config) = studies.iter().find(|(key, _)| *key == name).unwrap();
+            Rig::with_formation(
+                Phase::New,
+                Formation::parse(&serde_json::to_vec(config).unwrap()).unwrap(),
+            )
+        };
+        let mut original = rig("local-nested");
+        let mut edited = rig("local-edited");
+        for r in [&mut original, &mut edited] {
+            r.select(Phase::Quarter, 0.);
+            let before = r.pose(1.6);
+            r.select(Phase::Gibbous, 1.6);
+            assert_eq!(before.satellites, r.pose(1.6).satellites);
+        }
+        let mut batch = super::super::fixture_batch();
+        for t in [1.6, 2.4, 5.3] {
+            let (a, b) = (original.pose(t), edited.pose(t));
+            assert_eq!(a.satellites, b.satellites);
+            assert_eq!(a.instances[0], b.instances[0]);
+            assert_eq!(a.instances[1].1.satellites, b.instances[1].1.satellites);
+            assert_ne!(
+                batch.build(&a, crate::POSTER_SIZE).len(),
+                batch.build(&b, crate::POSTER_SIZE).len()
+            );
+        }
+    }
+
+    #[test]
+    fn axis_crosses_each_diamond_vertex_once() {
+        let mut diamond = sample(Shape::Polygon {
+            sides: 4,
+            step: 1,
+            opening: 0.,
+            anchor: 0.,
+        });
         assert_eq!(diamond.edges.len(), 4); // No extra seam when opening is zero.
         let mut axis = stroke(&[[0., -1.5], [0., 1.5]]);
         axis.weave(&mut diamond, 0.125);

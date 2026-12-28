@@ -129,3 +129,10 @@ impl Camera {
             })
     }
 }
+
+pub(crate) fn spiral(hub: Vec2, start: f32, sweep: f32, reach: [f32; 2]) -> impl Fn(f32) -> Vec2 {
+    move |t| {
+        let radial = Vec2::from_angle((start + sweep * t).to_radians());
+        hub + radial * (reach[0] + (reach[1] - reach[0]) * t)
+    }
+}
