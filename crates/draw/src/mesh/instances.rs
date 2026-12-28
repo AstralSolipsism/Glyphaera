@@ -144,24 +144,120 @@ fn repeated_instances_share_one_expansion_budget() {
     assert_eq!(pose.instances[5].0, 10);
 }
 
-#[test]
-fn folded_views_lose_area_and_flat_views_keep_their_local_stack() {
-    let mut rig = Rig::with_formation(Phase::New, load(&oriel()).unwrap().formation);
+fn flat_pose(config: &Value) -> Pose {
+    let mut rig = Rig::with_formation(Phase::New, load(config).unwrap().formation);
     rig.select(Phase::Full, 0.);
-    let mut pose = rig.pose(1.6);
+    let pose = rig.pose(1.6);
+    assert_eq!(pose.extrude, 0.);
+    pose
+}
+
+// Keep all clipping planes, but isolate one instance's emitted vertices.
+fn paint_only(batch: &mut Batch, view: View) {
+    for layer in &mut batch.layers {
+        layer.clear();
+    }
+    batch.paint(view, POSTER_SIZE);
+}
+
+fn layer(batch: &Batch, matches: impl Fn(&Vertex) -> bool) -> usize {
+    let mut hits = batch
+        .layers
+        .iter()
+        .enumerate()
+        .filter(|(_, vertices)| vertices.iter().any(&matches));
+    let (index, _) = hits.next().expect("missing geometry");
+    assert!(hits.next().is_none(), "flat geometry split across layers");
+    index
+}
+
+#[test]
+fn flat_paint_keeps_nested_rings_and_rails_above_their_seats() {
+    let mut config = oriel();
+    // Leave just the cut tide and uncut track as the two region primitives.
+    config["formations"]["haven"]["rings"][0]["motif"]["drawing"]["regions"][0]["seals"] =
+        json!([]);
+    let pose = flat_pose(&config);
+    let mut batch = fixture_batch();
+    let views = batch.views(&pose, POSTER_SIZE);
+    let discs = |v: &Vertex| v.params[0] == 2.;
+    paint_only(&mut batch, views[0]);
+    let west = layer(&batch, discs);
+    paint_only(&mut batch, views[1]);
+    let tide = layer(&batch, |v| {
+        v.params[0] == drawing::REGION && v.params[3] > 0.
+    });
+    let rim = layer(&batch, |v| v.params[0] == 1.);
+    let track = layer(&batch, |v| v.params == [drawing::REGION, 0., 0., 0.]);
+    let rails = layer(&batch, |v| v.params[0] == 0.);
+    let star = layer(&batch, discs);
+    assert_eq!(west, tide);
+    assert!(tide < rim && rim < track);
+    assert_eq!(track, rails);
+    assert!(rails < star);
+    paint_only(&mut batch, views[2]);
+    assert_eq!(star, layer(&batch, |v| v.params[0] == drawing::REGION));
+    assert!(star < layer(&batch, discs));
+}
+
+#[test]
+fn flat_paint_places_vines_and_moon_on_the_local_outer_and_inner_rings() {
+    let mut config = oriel();
+    for ring in config["formations"]["rose"]["rings"]
+        .as_array_mut()
+        .unwrap()
+    {
+        ring["motif"] = "star".into();
+    }
+    let pose = flat_pose(&config);
+    let mut batch = fixture_batch();
+    let views = batch.views(&pose, POSTER_SIZE);
+    paint_only(&mut batch, views[0]);
+    let seat = layer(&batch, |v| v.params[0] == 2.);
+    let rose = *views.last().unwrap();
+    paint_only(&mut batch, rose);
+    let ring = |i: usize| {
+        layer(&batch, |v| {
+            v.params[0] == 1. && v.params[1] == rose.pose.rings[i].spin
+        })
+    };
+    assert_eq!(seat, ring(0));
+    assert_eq!(ring(0), layer(&batch, |v| matches!(v.params[0], 5. | 8.)));
+    assert!(ring(0) < ring(1));
+    assert_eq!(ring(1), layer(&batch, |v| v.params[0] == 3.));
+}
+
+#[test]
+fn projection_keeps_the_minimum_size_but_culls_edge_on_and_rear_seats() {
+    let mut pose = flat_pose(&oriel());
     pose.yaw = 0.;
     pose.tilt = 0.;
     let mut batch = fixture_batch();
-    let views = batch.views(&pose, POSTER_SIZE);
-    let west = views[1].base;
-    let well = views[2].base;
-    assert_eq!(batch.planes[west].bias, batch.planes[1].bias);
-    assert!(batch.planes[west + 1].bias > batch.planes[west].bias);
-    assert_eq!(batch.planes[well].bias, batch.planes[west + 3].bias);
-    let seat = &mut pose.satellites[0];
-    seat.center = Vec3::ZERO;
-    seat.rotation = Quat::from_rotation_x(TAU / 4.);
-    let views = batch.views(&pose, POSTER_SIZE);
-    assert_eq!(views.len(), 4);
-    assert!(std::ptr::eq(views[1].pose, &pose.instances[1].1));
+    let size = [512, 512];
+    let camera = Camera::new(&pose, size);
+    let radius = |seat| camera.mounted(seat).pixel_radius(Vec2::splat(512.));
+    let west = &mut pose.satellites[0];
+    west.center = Vec3::ZERO;
+    west.rotation = Quat::IDENTITY;
+    west.spin = 0.;
+    west.radius = 48. / (0.81 * 256.);
+    assert_eq!(radius(*west), 48.);
+    assert!(std::ptr::eq(
+        batch.views(&pose, size)[1].pose,
+        &pose.instances[0].1
+    ));
+
+    for (z, rotation) in [
+        (0., Quat::from_rotation_x(TAU / 4.)),
+        (5., Quat::IDENTITY),
+        (6., Quat::IDENTITY),
+    ] {
+        let seat = &mut pose.satellites[0];
+        seat.center = Vec3::Z * z;
+        seat.rotation = rotation;
+        assert!(radius(*seat) < 1., "seat z={z}");
+        let views = batch.views(&pose, size);
+        assert_eq!(views.len(), 4, "seat z={z}");
+        assert!(std::ptr::eq(views[1].pose, &pose.instances[1].1));
+    }
 }

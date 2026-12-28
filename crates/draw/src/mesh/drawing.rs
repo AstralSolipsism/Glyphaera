@@ -3,7 +3,7 @@ use bevy::math::Vec2;
 use rig::{Circle, Disc, Drawing, Path, Pose, Shape};
 use std::f32::consts::{PI, TAU};
 
-const REGION: f32 = 19.;
+pub(super) const REGION: f32 = 19.;
 
 #[derive(Clone, Copy)]
 struct Disk {

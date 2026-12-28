@@ -100,6 +100,9 @@ impl Camera {
     /// Radius of an equal-area circle, from the projected unit axes at the seat.
     pub(crate) fn pixel_radius(self, size: Vec2) -> f32 {
         let c = self.projection.w_axis;
+        if c.w <= 0. {
+            return 0.;
+        }
         let axis = |v: Vec4| (v.xy() - c.xy() * (v.w / c.w)) * size / (2. * c.w);
         axis(self.projection.x_axis)
             .perp_dot(axis(self.projection.y_axis))
