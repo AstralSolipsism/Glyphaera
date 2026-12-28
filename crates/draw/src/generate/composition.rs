@@ -1,5 +1,6 @@
 //! Compose ordinary formation JSON in local coordinates. No recipe or study
 //! identifiers survive into the renderer.
+use crate::geometry::spiral;
 use anyhow::Result;
 use bevy::math::Vec2;
 use serde_json::{Value, json};
@@ -205,13 +206,6 @@ fn astrolabe(slope: f32, offset: f32, floor: Value, floor_angle: f32) -> Value {
     high["fold_deg"] = slope.into();
     mount(&mut sky, "apex", Vec2::Y * 1.04, 0.19, 0., Some(dial(6)))["fold_deg"] = 65.into();
     sky
-}
-
-fn spiral(hub: Vec2, start: f32, sweep: f32, reach: [f32; 2]) -> impl Fn(f32) -> Vec2 {
-    move |t| {
-        let radial = Vec2::from_angle((start + sweep * t).to_radians());
-        hub + radial * (reach[0] + (reach[1] - reach[0]) * t)
-    }
 }
 
 fn tangent_row(radii: &[f32], direction: Vec2) -> Value {
@@ -451,7 +445,87 @@ pub fn wireframes() -> Result<Vec<(&'static str, Value)>> {
         ("wf11-curl", curl),
     ];
     studies.extend(transfers(&vault, &tide));
+    studies.extend(contours());
     Ok(studies)
+}
+
+// Keep the rim and two seats fixed while changing only the interior.
+fn contours() -> Vec<(&'static str, Value)> {
+    let frame = |paths| {
+        let mut base = score(vec![circle(0.96), circle(1.)], paths);
+        for (id, x) in [("west", -0.98), ("east", 0.98)] {
+            mount(&mut base, id, Vec2::new(x, 0.), 0.065, 0.04, None);
+        }
+        base
+    };
+    let mut studies = Vec::new();
+    for (name, shape) in [
+        ("local-polygon", json!({"polygon":{"sides":7}})),
+        ("local-step2", json!({"polygon":{"sides":7,"step":2}})),
+        ("local-step3", json!({"polygon":{"sides":7,"step":3}})),
+        ("local-star", json!({"star":{"tips":9,"inner":0.48}})),
+        ("local-rose5", json!({"rose":{"frequency":5}})),
+        ("local-rose8", json!({"rose":{"frequency":4}})),
+        ("local-cusp", json!({"hypotrochoid":{"lobes":6,"reach":1}})),
+        (
+            "local-loop",
+            json!({"hypotrochoid":{"lobes":6,"reach":2.8}}),
+        ),
+        ("local-loose", json!({"spiral":{"turns":2.5,"inner":0.08}})),
+        ("local-tight", json!({"spiral":{"turns":6.5,"inner":0.36}})),
+        ("local-petals", json!({"petals":{"lobes":6,"inner":0.35}})),
+        ("local-buds", json!({"petals":{"lobes":10,"inner":0.72}})),
+        (
+            "local-narrow",
+            json!({"arches":{"lobes":7,"inner":0.38,"shoulder":0.1}}),
+        ),
+        (
+            "local-wide",
+            json!({"arches":{"lobes":7,"inner":0.38,"shoulder":0.95}}),
+        ),
+    ] {
+        studies.push((name, frame(vec![path(shape, 0.86, 90., 3.)])));
+    }
+    let layers = vec![polygon(3, 0.86, 90.), polygon(3, 0.86, -90.)];
+    studies.push(("local-pair", frame(layers.clone())));
+    let mut crossed = layers;
+    crossed[1] = woven(crossed[1].take(), 0);
+    studies.push(("local-woven", frame(crossed)));
+
+    let mut pair = frame(vec![]);
+    let mut flower = path(json!({"rose":{"frequency":5}}), 0.86, 90., 2.);
+    flower["angle_deg"] = json!([90, 144, 180, 216]);
+    let local = score(vec![], vec![flower]);
+    let mut carrier = score(vec![circle(0.92)], vec![]);
+    mount(
+        &mut carrier,
+        "bud",
+        Vec2::ZERO,
+        0.83,
+        0.04,
+        Some(local.clone()),
+    );
+    mount(
+        &mut pair,
+        "left",
+        Vec2::new(-0.46, 0.),
+        0.36,
+        0.06,
+        Some(local),
+    )["shift"] = json!([[0, 0], [0, 0.26], [0, -0.2], [0, 0]]);
+    mount(
+        &mut pair,
+        "right",
+        Vec2::new(0.46, 0.),
+        0.43,
+        0.06,
+        Some(carrier),
+    );
+    studies.push(("local-nested", pair.clone()));
+    pair["formations"]["right"]["formations"]["bud"]["rings"][0]["motif"]["drawing"]["paths"][0]
+        ["shape"]["rose"]["frequency"] = 4.into();
+    studies.push(("local-edited", pair));
+    studies
 }
 
 // Run the same operators with different neighbours, spacing and occupancy.
