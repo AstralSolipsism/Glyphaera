@@ -114,7 +114,7 @@ pub async fn export(root: &Path, frames: bool) -> Result<()> {
         // Measured qualities within the 150 kB landing budget per pose.
         let quality = match id {
             Phase::New => 54.,
-            Phase::Quarter => 56.,
+            Phase::Quarter => 54.,
             Phase::Gibbous => 52.,
             Phase::Full => 41.,
         };

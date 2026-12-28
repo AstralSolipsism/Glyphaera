@@ -202,6 +202,7 @@ impl Rig {
                 opacity: 1.,
             }
         });
+        let aperture = (0.5 + 0.5 * (time * 2.4).sin()) * crests.y;
         let mut satellites = std::array::from_fn(|i| {
             let (azimuth, step_orbit, radius) = STEPS[i];
             let (wing, orbit, z, angle, wing_radius) = WINGS[i];
@@ -226,21 +227,52 @@ impl Rig {
                     radial.perp().extend(0.),
                     fold.to_radians() * extrude,
                 ),
-                radius: mix(radius, wing_radius, globe_radius, full_radius),
+                radius: mix(radius, wing_radius, globe_radius, full_radius)
+                    + if i == 1 { 0.043 * aperture } else { 0. },
                 spin: a - time * (0.12 + i as f32 * 0.02),
                 opacity: mix(1., 1., 1., 0.95).clamp(0., 1.),
             }
         });
+        // Carry the upper bowl around the outside of the lunar disc. Unwrap
+        // the two wing bearings through the bottom on the way to the crown.
+        let glass = satellites[4];
+        let split = (layout.y + layout.w).clamp(0., 1.);
+        let angle = mix(0., -1.54, 0., 1.08);
+        let swing = Quat::from_rotation_z(angle);
+        // Slide on the engraved face until the halves clear each other.
+        // Tilting earlier would put one half behind the other's mask.
+        let offset =
+            swing * glass.center * Vec3::new(1. + 0.43 * sweep * split, 1., 1.) - glass.center;
+        let u = (offset.length() / glass.radius - 1.5).clamp(0., 1.);
+        let lift = u * u * (3. - 2. * u);
+        let turn = Quat::from_rotation_z(angle * lift);
+        let mut bowl = Disc {
+            center: glass.center + (glass.rotation * offset).lerp(offset, lift),
+            rotation: turn * glass.rotation * turn.inverse(),
+            spin: glass.spin + split * 0.86,
+            ..glass
+        };
         // Tip the globe as a unit around the upright moon. The inscribed
         // meridian grazes its lower half, the other two frame the crest.
         let shell = crests.z;
         let orbit = Quat::from_rotation_z(8_f32.to_radians() * shell)
             * Quat::from_rotation_x(-9_f32.to_radians() * shell)
             * Quat::from_rotation_y(-55_f32.to_radians() * shell);
-        for disc in rings[..5].iter_mut().chain(&mut satellites) {
+        for disc in rings[..5]
+            .iter_mut()
+            .chain(&mut satellites)
+            .chain([&mut bowl])
+        {
             disc.center = orbit * disc.center;
             disc.rotation = orbit * disc.rotation;
         }
+        let eye = satellites[1];
+        let eccentricity = -0.18 * (layout.y + layout.z).clamp(0., 1.);
+        let iris = Disc {
+            center: eye.point(Vec2::from_angle(eye.spin) * (eye.radius * eccentricity)),
+            radius: eye.radius * (0.69 - 0.16 * aperture),
+            ..eye
+        };
         let silver = (Vec3::new(174., 184., 204.) * light.x
             + Vec3::new(196., 212., 236.) * light.y
             + Vec3::new(210., 222., 240.) * light.z
@@ -255,6 +287,10 @@ impl Rig {
             light_turn: (now / ARRANGE).fract() as f32,
             rings,
             satellites,
+            bowl,
+            iris,
+            split,
+            seconds: time,
             tilt: mix(24., 19., 17., 22.).to_radians(),
             yaw: 0.14 * (time * 0.31).sin(),
             arc: mix(0.82, 0.59, 0.72, 0.93) * TAU,
@@ -287,18 +323,18 @@ const RINGS: [(f32, f32, f32, f32, f32); 6] = [
 // leaving the dark central axis open in front.
 const STEPS: [(f32, f32, f32); 5] = [
     (0.54, 1.02, 0.185),
-    (1.81, 0.84, 0.276),
+    (1.81, 0.83, 0.122),
     (3.02, 0.94, 0.229),
     (4.76, 0.84, 0.085),
-    (5.75, 0.86, 0.344),
+    (5.75, 0.86, 0.122),
 ];
 // Azimuth (rad), orbit, axial offset, fold (degrees), radius.
 const WINGS: [(f32, f32, f32, f32, f32); 5] = [
     (0.29, 1.26, 0.19, 25., 0.176),
-    (2.20, 0.76, 0.24, 19., 0.406),
+    (2.20, 0.76, 0.24, 19., 0.384),
     (3.38, 1.08, 0.18, 24., 0.235),
-    (4.06, 1.12, 0.16, 15., 0.111),
-    (5.57, 0.84, 0.31, 15., 0.296),
+    (4.32, 1.12, 0.16, 15., 0.111),
+    (5.57, 0.99, 0.31, 15., 0.174),
 ];
 
 // Radius, axis azimuth, fold (degrees), depth. Three great circles
@@ -316,10 +352,10 @@ const SHELL: [(f32, f32, f32, f32); 6] = [
 // share the near hemisphere, leaving the meridian free between them.
 const GLOBE: [(f32, f32, f32); 5] = [
     (25., 96., 0.246),
-    (75., 50., 0.46),
+    (75., 50., 0.421),
     (186., 4., 0.232),
     (299., 38., 0.103),
-    (336., 76., 0.38),
+    (336., 76., 0.35),
 ];
 // Radius, height, fold (degrees). The top assembly faces the lower
 // one across the moon, a half turn from the base in its local frame.
@@ -334,11 +370,11 @@ const FURNACE: [(f32, f32, f32); 6] = [
 // Bearing (degrees), distance, depth, radius. Hang the eye and
 // hourglass on opposite shoulders of the inverted crown and base.
 const OUTRIGGERS: [(f32, f32, f32, f32); 5] = [
-    (15., 1.16, 0.09, 0.202),
-    (133., 0.94, 0.102, 0.334),
+    (7., 1.28, 0.09, 0.193),
+    (133., 0.94, 0.102, 0.157),
     (177., 1.13, 0.156, 0.181),
     (216., 1.23, 0.13, 0.11),
-    (334., 1.11, 0.29, 0.308),
+    (329., 1.087, 0.43, 0.208),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -362,6 +398,10 @@ pub struct Pose {
     pub beat: Beat,
     pub rings: [Disc; 6],
     pub satellites: [Disc; 5],
+    pub bowl: Disc,
+    pub iris: Disc,
+    pub split: f32,
+    pub seconds: f32,
     pub tilt: f32,
     pub yaw: f32,
     pub arc: f32,
@@ -447,7 +487,7 @@ impl Pose {
             (
                 mix(0.34, 1.20, 1.25, 0.55),
                 mix(0.212, 0.243, 0.268, 0.275),
-                mix(0.18, 0.63, 0.19, 0.67),
+                mix(0.18, 0.63, 0.19, 0.74),
                 0.214,
                 -1.31,
             ),
@@ -479,10 +519,44 @@ impl Pose {
         })
     }
 
-    /// Fixed slots keep their endpoints through redirects. The chord and arc
-    /// persist, spurs follow the same planar weights as the lace, and only
-    /// the two uprights wait for the crown to lift. The fourth seal floats.
-    pub fn links(&self) -> [Link; 7] {
+    /// The two halves of each engraved rim can seat independently. Keep
+    /// the same letters and shorten the span as they join a larger orbit.
+    pub fn bands(&self) -> [(Disc, f32); 4] {
+        let [base, meridian, crown, weave, nest, _] = self.rings;
+        let [_, eye, _, _, glass] = self.satellites;
+        let band = |seat: Disc, tracks: [Disc; 4], scale: f32, angle: f32| {
+            let mut center = Vec3::ZERO;
+            let mut fold = Vec3::ZERO;
+            let mut radius = 0.;
+            let mut span = 0.;
+            for (weight, track) in self.layout.to_array().into_iter().zip(tracks) {
+                center += track.center * weight;
+                fold += track.rotation.to_scaled_axis() * weight;
+                radius += track.radius * weight;
+                span += weight * (scale / track.radius).min(3.08);
+            }
+            (
+                Disc {
+                    center,
+                    rotation: Quat::from_scaled_axis(fold),
+                    radius,
+                    spin: seat.spin + angle,
+                    opacity: seat.opacity,
+                },
+                span,
+            )
+        };
+        [
+            band(eye, [crown, eye, meridian, crown], 1.35, 0.),
+            band(eye, [base, eye, nest, base], 1.35, TAU * 0.5),
+            band(self.bowl, [weave, self.bowl, base, self.bowl], 0.94, 0.),
+            band(glass, [meridian, glass, weave, glass], 0.94, TAU * 0.5),
+        ]
+    }
+
+    /// The chord persists. Arc and spurs reconnect in the flat beat.
+    /// Only the uprights and glass conduit wait for the crown to lift.
+    pub fn links(&self) -> [Link; 8] {
         let [base, _, crown, _, _, bezel] = self.rings;
         let [tip, iris, west, _, glass] = self.satellites;
         let [new, quarter, gibbous, full] = self.lace;
@@ -496,12 +570,13 @@ impl Pose {
         [
             link(west, tip, 0., 1.),
             // Bow around the moon even when the globe flattens.
-            link(glass, iris, 0.88 + 0.60 * gibbous, 1.),
+            link(glass, iris, 0.88 + 0.60 * gibbous, quarter + gibbous),
             link(tip, glass, 0., quarter + full),
             link(bezel, west, 0., new + full),
             link(tip, bezel, 0., quarter + gibbous + full),
             link(base, crown, 0., power),
             link(crown, base, 0., power),
+            link(glass, self.bowl, 0., power),
         ]
     }
 }

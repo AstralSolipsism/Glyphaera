@@ -35,6 +35,7 @@ impl Pack {
             include_bytes!("geometry.rs"),
             include_bytes!("mesh.rs"),
             include_bytes!("mesh/ornaments.rs"),
+            include_bytes!("mesh/lights.rs"),
             include_bytes!("renderer.rs"),
         ] {
             hash.update(bytes);

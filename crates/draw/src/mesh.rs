@@ -5,6 +5,7 @@ use bevy::math::{Vec2, Vec3, Vec4, Vec4Swizzles};
 use rig::{Disc, Link, Pose};
 use std::{collections::BTreeMap, f32::consts::TAU};
 
+mod lights;
 mod ornaments;
 
 type Sprites = BTreeMap<String, Sprite>;
@@ -31,6 +32,7 @@ const WATCH: f32 = 9.;
 const LUNATION: f32 = 10.;
 const INTAGLIO: f32 = 11.;
 const CORONA: f32 = 12.;
+const SPARK: f32 = 13.;
 
 fn lace_sectors(span: f32) -> Option<u32> {
     [4, 6]
@@ -218,8 +220,10 @@ impl Batch {
 
     fn pen(&mut self, pose: &Pose, size: [u32; 2]) -> Pen<'_> {
         let camera = Camera::new(pose, size);
-        self.planes
-            .resize_with(pose.rings.len() + pose.satellites.len(), Splitter::default);
+        self.planes.resize_with(
+            pose.rings.len() + pose.satellites.len() + 1,
+            Splitter::default,
+        );
         // Resolve the flat stack gradually, before all the planes tie.
         // Shift only sorting depth (z/w), never the projected geometry.
         // The bezel and bridges share zero, satellites sit above the rings.
@@ -286,6 +290,7 @@ impl Batch {
         for (i, &d) in pose.satellites.iter().enumerate() {
             pen.satellite(d, i, pose);
         }
+        pen.bands(pose);
         pen.bias = 0.;
         let core = pose.rings[5];
         pen.dial(
@@ -293,7 +298,7 @@ impl Batch {
                 radius: 0.285,
                 ..core
             },
-            [3., pose.moon, 0., 0.],
+            [3., pose.moon, pose.crests[0], pose.seconds],
         );
         for (key, weight) in CRESTS.into_iter().zip(pose.crests) {
             if weight > 0. {
@@ -302,6 +307,7 @@ impl Batch {
                 pen.quad(p, s.uv, pose.moon, [4., s.px_range, weight, pose.noise]);
             }
         }
+        pen.lights(pose);
         self.vertices.clear();
         for layer in &mut self.layers {
             self.vertices.append(layer);
@@ -502,7 +508,7 @@ impl Pen<'_> {
         params: [f32; 4],
     ) {
         let uv = [[u, v], [s, v], [s, t], [u, t]];
-        let ink = if matches!(params[0], FLARE | CORONA) {
+        let ink = if matches!(params[0], FLARE | CORONA | SPARK) {
             self.accent
         } else {
             self.silver
@@ -544,17 +550,27 @@ impl Pen<'_> {
 
     fn ring_face(&mut self, d: Disc, i: usize, pose: &Pose) {
         let detail = if i == 1 { pose.mask } else { pose.arc };
-        self.dial(d, [1., d.spin, detail, i as f32]);
+        let wave = lights::nest_wave(pose.seconds, i);
+        let opacity = d.opacity * (1. - 0.48 * pose.crests[2] * (1. - wave));
+        self.dial(Disc { opacity, ..d }, [1., d.spin, detail, i as f32]);
     }
 
     fn flare(&mut self, p: Vec3, r: f32, alpha: f32) {
+        self.point_light(p, r, alpha, [FLARE, 0., 0., 0.]);
+    }
+
+    fn spark(&mut self, p: Vec3, r: f32, alpha: f32, rays: f32) {
+        self.point_light(p, r, alpha, [SPARK, rays, 0., 0.]);
+    }
+
+    fn point_light(&mut self, p: Vec3, r: f32, alpha: f32, params: [f32; 4]) {
         // The glow spreads in world XY, but only its center sits on the disc.
         self.emit(
             [self.camera.clip(p); 4],
             unit_square().map(|xy| self.camera.clip(p + xy.extend(0.) * r)),
             [-1., 1., 1., -1.],
             alpha,
-            [FLARE, 0., 0., 0.],
+            params,
         );
     }
 

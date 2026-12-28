@@ -92,10 +92,14 @@ impl Camera {
     /// approaching the camera (decreasing z/w) increases its signed distance.
     pub(crate) fn planes(self, pose: &Pose) -> impl Iterator<Item = Vec4> + '_ {
         let transform = self.projection.inverse().transpose();
-        pose.rings.iter().chain(&pose.satellites).map(move |d| {
-            let normal = d.rotation * Vec3::Z;
-            let plane = transform * normal.extend(-normal.dot(d.center));
-            if plane.z > 0. { -plane } else { plane }
-        })
+        pose.rings
+            .iter()
+            .chain(&pose.satellites)
+            .chain([&pose.bowl])
+            .map(move |d| {
+                let normal = d.rotation * Vec3::Z;
+                let plane = transform * normal.extend(-normal.dot(d.center));
+                if plane.z > 0. { -plane } else { plane }
+            })
     }
 }

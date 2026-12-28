@@ -78,7 +78,7 @@ fn rails_follow_discs() {
         for to in Phase::ALL.into_iter().filter(|&id| id != from) {
             let mut rig = Rig::new(from);
             rig.select(to, 0.);
-            let mut prior = [Vec3::ZERO; 7];
+            let mut prior = rig.pose(0.).links().map(|_| Vec3::ZERO);
             for frame in 0..=108 {
                 let pose = rig.pose(frame as f64 / 30.);
                 for (link, side) in pose.links().into_iter().zip(&mut prior) {
@@ -198,6 +198,30 @@ fn furnace_stays_in_frame() {
                     .point(Vec2::from_angle(std::f32::consts::TAU * i as f32 / 64.) * dial.radius);
                 let p = camera.clip(point);
                 assert!(p.y.abs() < p.w, "cropped at frame {frame}");
+            }
+        }
+    }
+}
+
+#[test]
+fn bowls_stay_in_frame_when_they_split() {
+    for from in Phase::ALL {
+        for to in Phase::ALL.into_iter().filter(|&id| id != from) {
+            let mut rig = Rig::new(from);
+            rig.select(to, 0.);
+            for frame in 0..=108 {
+                let pose = rig.pose(frame as f64 / 30.);
+                let camera = Camera::new(&pose, POSTER_SIZE);
+                for d in [pose.bowl, pose.satellites[4]] {
+                    for k in 0..16 {
+                        let radial = Vec2::from_angle(k as f32 * std::f32::consts::TAU / 16.);
+                        let p = camera.clip(d.point(radial * d.radius));
+                        assert!(
+                            p.x.abs().max(p.y.abs()) < p.w,
+                            "{from:?} -> {to:?} at {frame}: {p:?}"
+                        );
+                    }
+                }
             }
         }
     }
