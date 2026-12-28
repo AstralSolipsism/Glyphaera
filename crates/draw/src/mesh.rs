@@ -12,6 +12,8 @@ mod lights;
 mod ornaments;
 #[cfg(test)]
 mod routes;
+#[cfg(test)]
+mod styles;
 
 type Sprites = BTreeMap<String, Sprite>;
 const LETTERS: [&str; 9] = ["L", "U", "N", "A", "A", "S", "T", "R", "A"];
@@ -342,6 +344,7 @@ impl Batch {
             globe: pose.layout.z.clamp(0., 1.),
             full: pose.crests[3],
             seconds: pose.seconds,
+            style: None,
             silver: pose.silver,
             accent: pose.accent,
             sweep: pose.sweep,
@@ -372,6 +375,16 @@ impl Batch {
             Some(Motif::Drawing(d)) => (false, d.wireframe),
             _ => (true, false),
         };
+        if !vines
+            && !wire
+            && let Some(style) = pose.formation.style()
+        {
+            pen.style = Some(style);
+            pen.silver = match style {
+                rig::Style::Amber => Vec3::new(1., 0.73, 0.39),
+                rig::Style::Frost => Vec3::new(0.55, 0.88, 1.),
+            };
+        }
         if vines {
             pen.vine(pose, 0);
         }
@@ -418,7 +431,7 @@ impl Batch {
             pen.satellite(d, i, pose, chain);
         }
         for (d, child) in discs.zip(pose.formation.children()) {
-            pen.child(d, child, pose.mask);
+            pen.child(d, child, pose.mask, wire);
         }
         pen.bands(pose);
         pen.bias = origin;
@@ -455,6 +468,7 @@ struct Pen<'a> {
     full: f32,
     seconds: f32,
     sprites: &'a Sprites,
+    style: Option<rig::Style>,
     silver: Vec3,
     accent: Vec3,
     sweep: f32,
@@ -527,6 +541,16 @@ fn configured_motif_and_chain_change_the_vertex_batch() {
     assert!(vertices(&config) > letters);
 }
 
+#[cfg(test)]
+fn sprite_params(batch: &Batch, key: &str, kind: f32) -> Option<[f32; 4]> {
+    let uv = &batch.sprites[key].uv[..2];
+    batch
+        .vertices
+        .iter()
+        .find(|v| v.params[0] == kind && v.uv == uv && v.ink[3] > 0.)
+        .map(|v| v.params)
+}
+
 #[test]
 fn configured_faces_and_ornaments_follow_their_motifs() {
     let render = |config: &serde_json::Value, slots: &[f32]| {
@@ -553,17 +577,11 @@ fn configured_faces_and_ornaments_follow_their_motifs() {
         }
         batch
     };
-    let sprite = |batch: &Batch, key: &str, kind| {
-        let uv = &batch.sprites[key].uv[..2];
-        batch
-            .vertices
-            .iter()
-            .find(|v| v.params[0] == kind && v.uv == uv && v.ink[3] > 0.)
-            .unwrap_or_else(|| panic!("missing {key}"))
-            .params
-    };
     let mut config: serde_json::Value =
         serde_json::from_slice(include_bytes!("../../rig/trine.json")).unwrap();
+    let sprite = |batch: &Batch, key: &str, kind| {
+        sprite_params(batch, key, kind).unwrap_or_else(|| panic!("missing {key}"))
+    };
     let trine = render(&config, &[0., 1., 2., 5.]);
     assert!(sprite(&trine, "rosette", 5.)[2] > 0.);
     sprite(&trine, "chart", 7.);
@@ -731,8 +749,20 @@ impl Pen<'_> {
         points: [Vec4; 4],
         [u, v, s, t]: [f32; 4],
         alpha: f32,
-        params: [f32; 4],
+        mut params: [f32; 4],
     ) {
+        // Light only the surviving strokes and MSDF coverage. The same
+        // depth partition therefore masks the ink and its bloom source.
+        if let Some(style) = self.style
+            && matches!(params[0], 0. | 5. | INTAGLIO)
+        {
+            params[2] = match params[0] {
+                0. => 0.12 * params[1].min(3.),
+                INTAGLIO => 0.46,
+                _ => 0.28,
+            };
+            params[3] = (style == rig::Style::Amber) as u8 as f32;
+        }
         let uv = [[u, v], [s, v], [s, t], [u, t]];
         let ink = if matches!(params[0], FLARE | CORONA) {
             self.accent
@@ -875,7 +905,7 @@ impl Pen<'_> {
                     );
                 }
                 // The opaque channel hides coplanar branches up to its rails.
-                self.beam(a, b, link.start.rotation * Vec3::Z, gauge, w);
+                self.beam(link, gauge);
             }
             Route::Arc { via, width } => {
                 self.arc(a, via.center, b, w.min(via.opacity), width);
@@ -885,7 +915,13 @@ impl Pen<'_> {
 
     // Keep the entire span. Partition and the foreground plates determine
     // which parts of both rails survive in the current camera.
-    fn beam(&mut self, a: Vec3, b: Vec3, normal: Vec3, gauge: f32, weight: f32) {
+    fn beam(&mut self, link: Link, gauge: f32) {
+        let (a, b, normal, weight) = (
+            link.start.center,
+            link.end.center,
+            link.start.rotation * Vec3::Z,
+            link.weight,
+        );
         if gauge == 0. {
             self.line(a, b, weight, 1.5);
             return;
@@ -901,6 +937,17 @@ impl Pen<'_> {
             weight,
             [BEAM, 0., 0., 0.],
         );
+        if self.style.is_some()
+            && gauge >= 0.025
+            && a.distance(b) > link.start.radius + link.end.radius + gauge * 4.
+        {
+            // A ferrule just outside each plate, on the beam plane.
+            let axis = (b - a).normalize_or_zero();
+            for (seat, dir) in [(link.start, axis), (link.end, -axis)] {
+                let p = seat.center + dir * (seat.radius + gauge);
+                self.cap(seat, [p - side * 0.35, p + side * 0.35], weight);
+            }
+        }
         for offset in [side, -side] {
             self.line(a + offset, b + offset, weight, 1.35);
         }
@@ -967,7 +1014,7 @@ impl Pen<'_> {
         if !wire {
             self.cap(link.end, pair, weight);
         }
-        if power > 0. {
+        if power > 0. && self.style.is_none() {
             let [l, r] = bridge.rails(progress);
             self.flare((l + r) * 0.5, 0.12, power);
         }

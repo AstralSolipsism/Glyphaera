@@ -38,6 +38,7 @@ pub(super) struct Layout {
     pub shell_xyz_deg: [f32; 3],
     #[serde(default)]
     pub bowl_turn: [f32; 4],
+    pub style: Option<Style>,
     pub rings: Vec<Ring>,
     #[serde(default)]
     pub satellites: Vec<Satellite>,
@@ -73,12 +74,22 @@ pub enum Motif {
     Drawing(Drawing),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Style {
+    Frost,
+    Amber,
+}
+
 /// All coordinates are in the spinning mount's local plane, in units of its radius.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Drawing {
     #[serde(default)]
     pub wireframe: bool,
+    /// Reserve the outer fifth for a border, leaving the interior paths intact.
+    #[serde(default)]
+    pub border: bool,
     #[serde(default)]
     pub regions: Vec<Region>,
     #[serde(default)]
@@ -591,6 +602,10 @@ impl TryFrom<Layout> for Formation {
 impl Formation {
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         Ok(serde_json::from_slice(bytes)?)
+    }
+
+    pub fn style(&self) -> Option<Style> {
+        self.0.style
     }
 
     pub fn definitions(&self) -> impl Iterator<Item = &Formation> {
