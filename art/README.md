@@ -13,3 +13,5 @@
 | F4 子印 | 五座子盘的双钥匙、眼、杯、塔、沙漏为 `latch / iris / chalice / spireSeal / hourglass`。五串首珠分别为 `oracle / trident / eclipse / lyre / gate` 羽谕、戟、月蚀、琴、门。后续小珠沿用印池。 |
 | F5 | 西侧怀表装 `wheel / hand / roman` 辐条、指针与 XII。外圈剪纸角花 `corner`，编织带饰片 `braid`，双轨两端嵌 `cap`。子盘扇区裁出双向平铺的 `hatch / chart` 铜版排线和古星图，均用 Alpha。 |
 | F6 | 星犬 `hound`、林鸮翼星 `owl`、五鸟七星三重巢环 `nest`、二十四刻浑天环与八芒心星 `sphere` 各自镂空。月体、线色与生灭由场景独立驱动。 |
+
+F6 母版用 `<g id="luminous">` 包住参与明暗变化的原有路径。RGB 保存完整刻纹，Alpha 保存该组同坐标的单通道距离场。星犬双眼、林鸮飞羽、五鸟、八芒心星都在原刻纹的覆盖范围内着色。望态环上的金星沿用各自的盘面顶点与盘缘刻度。

@@ -22,7 +22,7 @@ const WATCH = 9.;
 const LUNATION = 10.;
 const INTAGLIO = 11.;
 const CORONA = 12.;
-const SPARK = 13.;
+const CREST = 13.;
 
 fn hash(p: vec3f) -> f32 {
     var h = fract(p*vec3f(0.1031,0.1030,0.0973));
@@ -75,6 +75,27 @@ fn engraved(silver: vec3f, line: f32, backing: f32, opacity: f32) -> vec4f {
     return vec4f(mix(DARK,silver,line/max(alpha,0.001)),opacity*alpha);
 }
 
+// Local coordinates stay attached to the authored SVG, even as the
+// moon tilts. The alpha distance field restricts light to its selected cuts.
+fn engraving_light(kind: f32, xy: vec2f, seconds: f32) -> f32 {
+    if kind == CREST {
+        return 0.5 + 0.5*cos(seconds*1.55);
+    }
+    if kind == CREST+1. {
+        // Both banks of primaries catch light from the shoulder to the tip.
+        let feather = (abs(xy.x)-0.35)*2.8 - xy.y*1.55;
+        let gleam = 0.5 + 0.5*cos(seconds*1.76-feather);
+        return gleam*gleam*gleam;
+    }
+    if kind == CREST+2. {
+        // The five swifts form an arc across the upper half of the nest.
+        let bearing = atan2(xy.x,xy.y+0.1);
+        let gleam = 0.5 + 0.5*cos(seconds*1.48-1.52*bearing);
+        return gleam*gleam*gleam;
+    }
+    return 0.5 + 0.5*cos(seconds*1.22);
+}
+
 @fragment
 fn fragment(in:Fragment) -> @location(0) vec4f {
     let p = in.uv;
@@ -90,14 +111,6 @@ fn fragment(in:Fragment) -> @location(0) vec4f {
 
     if q.x < 0.5 {
         return vec4f(silver,weight*stroke(p.y,q.y,1.));
-    }
-    if q.x == SPARK {
-        let cross = max(abs(p.x),abs(p.y)) + 13.*min(abs(p.x),abs(p.y));
-        let ray = q.y*(1.-smoothstep(0.15,1.+unit,cross));
-        let core = 1.-smoothstep(0.04,0.14+unit,r);
-        let halo = exp2(-6.*r*r);
-        let tint = mix(silver*silver,vec3f(1.),max(core,ray));
-        return vec4f(tint,weight*max(max(core,ray),0.68*halo));
     }
     if q.x == CORONA {
         // A narrow leading edge and a fading arc in the disc's own plane.
@@ -202,7 +215,8 @@ fn fragment(in:Fragment) -> @location(0) vec4f {
         return vec4f(silver,weight*alpha*annulus*sector);
     }
     if q.x != 6. {
-        let rgb = textureSampleLevel(page,linear_sampler,p,0.).rgb;
+        let sample = textureSampleLevel(page,linear_sampler,p,0.);
+        let rgb = sample.rgb;
         let median = max(min(rgb.r,rgb.g), min(max(rgb.r,rgb.g),rgb.b));
         let pixel_range = vec2f(q.y)/vec2f(textureDimensions(page));
         let screen_range = max(1.,dot(pixel_range/uv_size,vec2f(0.5)));
@@ -212,7 +226,7 @@ fn fragment(in:Fragment) -> @location(0) vec4f {
             let disk = 1.-smoothstep(0.95,1.,length(in.local));
             return vec4f(mix(silver*fade,DARK,coverage),disk*in.ink.a);
         }
-        if q.x > 4.5 {
+        if q.x < CREST {
             return vec4f(silver,weight*coverage);
         }
         let field = noise(vec3f(p*37.,q.w))*0.7+noise(vec3f(p*97.,q.w))*0.3;
@@ -221,11 +235,18 @@ fn fragment(in:Fragment) -> @location(0) vec4f {
         let lunar = in.local*(0.246/0.285);
         let edge = sqrt(max(0.,1.-lunar.y*lunar.y))*(1.-2.*in.ink.a);
         let on_light = smoothstep(-0.01,0.01,lunar.x-edge);
-        let intensity = mix(mix(silver,DARK,on_light),vec3f(1.),shine);
+        let mask = smoothstep(-0.5,0.5,(sample.a-0.5)*screen_range);
+        let glow = engraving_light(q.x,in.local,q.w*4.)*mask;
+        let cut = mix(silver*(1.-0.24*mask),DARK,on_light);
+        let enamel = select(vec3f(0.12,0.43,0.68),vec3f(0.70,0.48,0.18),q.x==CREST+3.);
+        let lit = mix(vec3f(0.91,0.98,1.),enamel,on_light);
+        let intensity = mix(mix(cut,lit,glow),vec3f(1.),shine);
         return vec4f(intensity,coverage*smoothstep(-0.06,0.04,d));
     }
     let diamond = max(abs(p.x),abs(p.y)) + 8.*min(abs(p.x),abs(p.y));
     let ray = 1.-smoothstep(0.8,1.+unit,diamond);
     let halo = 0.6*max(0.,1.-abs(p.x*p.y)*26.)*(1.-smoothstep(0.02,1.,r));
-    return vec4f(silver,weight*max(ray,halo));
+    let peak = 0.5*(q.y+q.z);
+    let warmth = mix(silver,vec3f(1.,0.92,0.71),peak*ray);
+    return vec4f(warmth,weight*max(ray,halo));
 }

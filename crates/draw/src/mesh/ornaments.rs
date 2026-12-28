@@ -412,7 +412,7 @@ impl Pen<'_> {
             self.quad(points, uv, d.opacity, [5., sprite.px_range, 0., 0.]);
             let lip = |x| d.point(Vec2::new(x, -side * 0.31) * d.radius);
             self.line(lip(-0.56), lip(0.56), d.opacity * split, 1.3);
-            self.flare(lip(0.), 0.046, split);
+            self.mark(lip(0.), 0.046, split, usize::from(side > 0.));
         }
         // The third petal stays nested on the shell and unrolls onto
         // the lower lip when the upper bowl departs.
@@ -480,7 +480,7 @@ impl Pen<'_> {
         };
         if let Some(scale) = scale {
             self.stamp(SEALS[i], d, Vec2::ZERO, d.spin, Vec2::splat(scale * r), 1.);
-            self.flare(d.center, r * 0.17, d.opacity);
+            self.mark(d.center, r * 0.17, d.opacity, i);
         }
         let bearing = d.center.y.atan2(d.center.x);
         if i == 0 || i == 2 {
@@ -545,7 +545,7 @@ impl Pen<'_> {
                         },
                         [2., angle, 0.8, 0.],
                     );
-                    self.flare(tip, radius * 0.58, opacity);
+                    self.mark(tip, radius * 0.58, opacity, i + usize::from(angle > a));
                 }
             }
             a -= half;
