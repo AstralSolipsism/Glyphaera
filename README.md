@@ -51,7 +51,8 @@ target/debug/native target/variant
 
 - 四列按朔、弦、盈、望排列。长度以基准主环半径为单位，角度默认弧度，`_deg` 表示度。环层的 `offset` 控制弦态水平偏移，`height` 控制望态高度，`axis_deg` 控制盈态翻折轴。子阵的 `orbit` 和 `depth` 只有朔、弦、望三列，盈态按首环半径和 `fold_deg` 极角贴球。方位角保留跨零时的展开方向。
 - 六环依次为 `base / meridian / crown / weave / nest / bezel`，五座子阵依次为 `tip / eye / west / island / glass`。另可引用上半沙漏 `bowl` 和眼心 `iris`。`rings[].motif` 选择随环绘制的纹样，`chain` 控制子印链，`bands[].tracks` 给出字带在四态的挂位，`seat` 决定自转和透明度。
-- 八条连桥的 `from / to` 指向上述挂位。`power` 可常驻（`"always"`）、随重排接续（`{"lace":[false,true,true,false]}`）或跟随指定徽记展开（`{"crest":"04"}`）。`bend` 为弧张角的一半，盈态叠加 `shell_add`，结果在 0 到 π/2 之间。槽位数量和三拍演出沿用四态骨架。
+- 八条连桥的 `from / to` 指向上述两个不同的挂位。`power` 可常驻（`"always"`）、随重排接续（`{"lace":[false,true,true,false]}`）或跟随指定徽记展开（`{"crest":"04"}`）。`bend` 为弧张角的一半，盈态叠加 `shell_add`，结果在 0 到 π/2 之间。槽位数量和三拍演出沿用四态骨架。
+- 浮点参数须能表示为有限的 `f32`。半径、印章尺寸和字带长度须为正。`orbits[].radius` 各列均须大于 `0.13 × 16/15`，给中途改选时的最大收缩留出余量。
 
 ## 游戏端独立复用
 

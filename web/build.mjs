@@ -18,7 +18,7 @@ function compress(file) {
 
 function buildNative() {
   run('cargo', 'run', '--locked', '-p', 'bake')
-  copyFileSync(process.env.GLYPHAERA_FORMATION ?? 'crates/rig/formation.json', pack + '/formation.json')
+  copyFileSync(process.env.GLYPHAERA_FORMATION || 'crates/rig/formation.json', pack + '/formation.json')
   run('cargo', 'run', '--locked', '-p', 'native', '--', pack, '--export')
   const [{ releaseId }] = JSON.parse(readFileSync(pack + '/posters.json'))
   const html = readFileSync('web/index.html', 'utf8')

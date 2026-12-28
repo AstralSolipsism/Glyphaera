@@ -259,7 +259,7 @@ impl Batch {
     pub fn build(&mut self, pose: &Pose, size: [u32; 2]) -> &[Vertex] {
         let mut pen = self.pen(pose, size);
         pen.vine(pose, 0);
-        for (i, d) in pose.rings.iter().copied().enumerate() {
+        for (i, (&d, motif)) in pose.rings.iter().zip(pose.formation.motifs()).enumerate() {
             pen.bias = pen.planes[i].bias;
             pen.ring_face(d, i, pose);
             // Stay on the ring's plane before the vine switches to the rear dial.
@@ -267,7 +267,7 @@ impl Batch {
                 let opening = pose.extrude * (1. - pose.extrude);
                 pen.corona(d, 0.45 * pen.sweep + 2.6 * opening);
             }
-            match pose.formation.motif(i) {
+            match motif {
                 Motif::Spokes => pen.spokes(d),
                 Motif::Letters => pen.inscription(d, LETTERS, 12),
                 Motif::Lace => {
@@ -291,8 +291,13 @@ impl Batch {
             pen.bridge(link);
         }
         pen.bias = pen.planes[pose.rings.len()].bias;
-        for (i, &d) in pose.satellites.iter().enumerate() {
-            pen.satellite(d, i, pose);
+        for (i, (&d, chain)) in pose
+            .satellites
+            .iter()
+            .zip(pose.formation.chains())
+            .enumerate()
+        {
+            pen.satellite(d, i, pose, chain);
         }
         pen.bands(pose);
         pen.bias = 0.;
@@ -369,6 +374,28 @@ fn layers_at(
     pen.planes = &mut pen.planes[plane..=plane];
     paint(&mut pen);
     std::array::from_fn(|i| std::mem::take(&mut batch.layers[i]))
+}
+
+#[test]
+fn configured_motif_and_chain_change_the_vertex_batch() {
+    let atlas = atlas::Atlas::open(
+        include_bytes!("../tests/fixture/atlas.json"),
+        include_bytes!("../tests/fixture/atlas.png"),
+    )
+    .unwrap();
+    let mut batch = Batch::new(atlas.sprites);
+    let mut vertices = |config: &serde_json::Value| {
+        let formation = rig::Formation::parse(&serde_json::to_vec(config).unwrap()).unwrap();
+        let pose = rig::Rig::with_formation(rig::Phase::Quarter, formation).pose(5.25);
+        batch.build(&pose, crate::POSTER_SIZE).len()
+    };
+    let mut config: serde_json::Value = serde_json::from_slice(rig::DEFAULT_FORMATION).unwrap();
+    let original = vertices(&config);
+    config["rings"][4]["motif"] = "letters".into();
+    let letters = vertices(&config);
+    assert!(letters > original);
+    config["satellites"][3]["chain"]["count"] = 3.into();
+    assert!(vertices(&config) > letters);
 }
 
 #[test]

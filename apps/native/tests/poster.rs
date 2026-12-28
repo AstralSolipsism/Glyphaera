@@ -61,3 +61,43 @@ fn redirect_after_poster_takeover() {
     assert_eq!(scene.pose().moon, 0.);
     assert_eq!(scene.pose().crests, [1., 0., 0., 0.]);
 }
+
+#[test]
+fn external_formation_binds_the_release_to_the_loaded_pack() -> anyhow::Result<()> {
+    use std::{fs, path::Path};
+
+    // Real bake output, with 12px masters, 2px padding/range and a 128px page.
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("pack-{}", std::process::id()));
+    fs::create_dir(&root)?;
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/draw/tests/fixture");
+    for name in ["atlas.json", "atlas.png"] {
+        fs::copy(fixture.join(name), root.join(name))?;
+    }
+
+    let path = root.join("formation.json");
+    let fallback = native::load(&root)?;
+    let bundled = include_bytes!("../../../crates/rig/formation.json");
+    fs::write(&path, bundled)?;
+    assert_eq!(native::load(&root)?.release_id, fallback.release_id);
+
+    // A radius isn't a poster field. Only binding the bytes to the release can catch this mix.
+    let mut config: serde_json::Value = serde_json::from_slice(bundled)?;
+    config["rings"][0]["radius"][0] = 1.12.into();
+    fs::write(&path, serde_json::to_vec(&config)?)?;
+    let pack = native::load(&root)?;
+    assert_ne!(pack.release_id, fallback.release_id);
+    let scene = native::still_with(Phase::New, &pack.formation);
+    let poster = scene.poster(&pack.release_id);
+    let restored = poster.restore_with(&pack.release_id, &pack.formation)?;
+    assert_eq!(restored.pose().rings[0].radius, 1.12);
+    assert!(
+        poster
+            .restore_with(&fallback.release_id, &fallback.formation)
+            .is_err()
+    );
+
+    fs::write(path, b"{")?;
+    assert!(native::load(&root).is_err());
+    fs::remove_dir_all(root)?;
+    Ok(())
+}

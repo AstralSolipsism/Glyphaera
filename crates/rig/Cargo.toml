@@ -6,5 +6,6 @@ version.workspace = true
 [dependencies]
 bevy.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+# Deserialize directly to f32 so overflow is rejected before it reaches a pose.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 anyhow.workspace = true

@@ -1,28 +1,13 @@
 mod formation;
 
 use bevy::prelude::*;
-pub use formation::{Chain, DEFAULT_FORMATION, DEFINITION, Formation, Motif};
+pub use formation::{Chain, DEFAULT_FORMATION, DEFINITION, Formation, Motif, Phase};
 use formation::{Mount, Power};
-use serde::{Deserialize, Serialize};
 use std::f32::consts::TAU;
 
 pub const SCORE: &[u8] = include_bytes!("lib.rs");
 
-#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
-pub enum Phase {
-    #[serde(rename = "01")]
-    New,
-    #[serde(rename = "02")]
-    Quarter,
-    #[serde(rename = "03")]
-    Gibbous,
-    #[serde(rename = "04")]
-    Full,
-}
-
 impl Phase {
-    pub const ALL: [Self; 4] = [Self::New, Self::Quarter, Self::Gibbous, Self::Full];
-
     fn weights(self) -> Vec4 {
         Vec4::AXES[self as usize]
     }
@@ -385,7 +370,7 @@ impl Pose {
             let a = axis + 0.10 * bezel.spin.sin() + turn * 0.72;
             let track = Disc {
                 center: bezel.point(Vec2::from_angle(a) * 0.31),
-                radius: radius - 0.13 * self.sweep,
+                radius: radius - formation::ORBIT_PULL * self.sweep,
                 spin: a,
                 ..bezel
             };

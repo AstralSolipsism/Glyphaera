@@ -262,6 +262,8 @@ fn configured_mounts_follow_the_same_redirect() {
     config["bands"][0]["tracks"][1] = "base".into();
     let formation = rig::Formation::parse(&serde_json::to_vec(&config).unwrap()).unwrap();
     let mut rig = Rig::with_formation(Phase::New, formation);
+    let new = rig.pose(0.);
+    assert_eq!(new.bands()[3].0.center, new.rings[1].center);
     rig.select(Phase::Full, 0.);
     let before = rig.pose(1.6);
     rig.select(Phase::Quarter, 1.6);
@@ -280,6 +282,15 @@ fn configured_mounts_follow_the_same_redirect() {
 #[test]
 fn reject_invalid_mounts_before_sampling() {
     for (path, invalid) in [
+        ("/rings/0/offset", 1e40.into()),
+        ("/tilt_deg/0", (-1e40).into()),
+        ("/satellites/1/chain/angle", 1e40.into()),
+        (
+            "/orbits/0/radius",
+            serde_json::json!([0.135, 0.135, 0.135, 0.135]),
+        ),
+        ("/links/0/to", "west".into()),
+        ("/links/1/bend", (-0.1).into()),
         ("/links/0/to", "unknown".into()),
         ("/links/1/bend", 1.1.into()), // exceeds a semicircle when the globe opens
         ("/rings/2/radius/2", 0.into()),

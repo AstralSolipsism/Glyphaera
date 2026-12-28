@@ -1,10 +1,29 @@
-use super::Phase;
 use anyhow::{Result, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{f32::consts::FRAC_PI_2, sync::Arc};
 
 pub const DEFAULT_FORMATION: &[u8] = include_bytes!("../formation.json");
 pub const DEFINITION: &[u8] = include_bytes!("formation.rs");
+
+pub(super) const ORBIT_PULL: f32 = 0.13;
+// A redirect can reach the peak of x(1.6 - 0.6x) at x = 4/3.
+const MAX_ORBIT_PULL: f32 = ORBIT_PULL * (16. / 15.);
+
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub enum Phase {
+    #[serde(rename = "01")]
+    New,
+    #[serde(rename = "02")]
+    Quarter,
+    #[serde(rename = "03")]
+    Gibbous,
+    #[serde(rename = "04")]
+    Full,
+}
+
+impl Phase {
+    pub const ALL: [Self; 4] = [Self::New, Self::Quarter, Self::Gibbous, Self::Full];
+}
 
 /// Stable slots, each with four destinations in Phase::ALL order.
 #[derive(Clone, Debug, PartialEq)]
@@ -150,21 +169,16 @@ impl Formation {
             .chain(data.satellites.iter().map(|s| s.radius))
             .chain(data.signets.iter().map(|s| s.radius));
         ensure!(
-            radii.flatten().all(|r| r > 0. && r.is_finite())
-                && data
-                    .signets
-                    .iter()
-                    .all(|s| s.size > 0. && s.size.is_finite())
+            radii.flatten().all(|r| r > 0.)
+                && data.signets.iter().all(|s| s.size > 0.)
                 && data
                     .orbits
                     .iter()
-                    .all(|o| o.radius.iter().all(|&r| r > 0.13 && r.is_finite())),
+                    .all(|o| o.radius.iter().all(|&r| r > MAX_ORBIT_PULL)),
             "invalid disc or contracting orbit radius"
         );
         ensure!(
-            data.bands
-                .iter()
-                .all(|b| b.scale > 0. && b.scale.is_finite()),
+            data.bands.iter().all(|b| b.scale > 0.),
             "invalid band length"
         );
         for link in data.links {
@@ -179,12 +193,12 @@ impl Formation {
         Ok(Self(Arc::new(data)))
     }
 
-    pub fn motif(&self, i: usize) -> Motif {
-        self.0.rings[i].motif
+    pub fn motifs(&self) -> impl Iterator<Item = Motif> {
+        self.0.rings.iter().map(|r| r.motif)
     }
 
-    pub fn chain(&self, i: usize) -> Chain {
-        self.0.satellites[i].chain
+    pub fn chains(&self) -> impl Iterator<Item = Chain> {
+        self.0.satellites.iter().map(|s| s.chain)
     }
 }
 
