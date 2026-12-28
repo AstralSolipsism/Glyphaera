@@ -296,7 +296,7 @@ fn seeded_scores_replay_and_keep_inscriptions_clear() -> anyhow::Result<()> {
             &config,
         )?;
         let children = pack.formation.children();
-        let direct = children.iter().filter(|c| c.parent == "frame").count();
+        let direct = children.iter().filter(|c| c.parent == "base").count();
         seals.insert(children.iter().find_map(|c| c.seal.clone()).unwrap());
         for (id, time) in Phase::ALL.into_iter().zip([2.75, 5.25, 7.75, 10.25]) {
             let pose = Rig::with_formation(id, pack.formation.clone()).pose(time);
@@ -331,7 +331,10 @@ fn seeded_scores_replay_and_keep_inscriptions_clear() -> anyhow::Result<()> {
                     marks.push((center, ink));
                 }
             }
-            for link in pose.links() {
+            for (link, route) in pose.routes() {
+                if link.weight == 0. || !matches!(route, rig::Route::Tangent) {
+                    continue;
+                }
                 let bridge = Bridge::arc(link.start, link.end, link.bend);
                 for k in 0..=40 {
                     for p in bridge.rails(k as f32 / 40.) {
@@ -347,5 +350,38 @@ fn seeded_scores_replay_and_keep_inscriptions_clear() -> anyhow::Result<()> {
         }
     }
     assert!(shapes.len() > 1 && seals.len() > 1);
+    Ok(())
+}
+
+#[test]
+fn screening_and_near_matches_do_not_rewrite_seeds() -> anyhow::Result<()> {
+    let [a, b, c, d] = [
+        draw::sample(2)?,
+        draw::sample(3)?,
+        draw::sample(6)?,
+        draw::sample(7)?,
+    ];
+    assert_eq!(a.rejected.first(), Some(&"clipped seat"));
+    assert_ne!(a.first_rejected.as_ref().unwrap(), &a.wire);
+    assert_eq!(a.distribution, b.distribution);
+    let pose =
+        |sample: &draw::Sample| Rig::with_formation(Phase::New, sample.wire.clone()).pose(2.75);
+    let first = pose(&a);
+    assert_ne!(first.links().len(), pose(&b).links().len());
+    assert!(first.instances.iter().any(|(_, p)| p.instances.len() >= 2));
+    assert!(c.skeleton.near(&d.skeleton) && d.skeleton.near(&c.skeleton));
+    let five = draw::sample(5)?;
+    for (left, right) in [
+        (&a, &b),    // Only the radius difference exceeds the limit.
+        (&b, &five), // Only the mean span difference exceeds the limit.
+        (&c, &five), // Different counts must reject in both directions.
+        (&a, &d),
+    ] {
+        assert!(!left.skeleton.near(&right.skeleton));
+        assert!(!right.skeleton.near(&left.skeleton));
+    }
+    for (seed, sample) in [(7, d), (6, c), (3, b), (2, a)] {
+        assert_eq!(draw::generate(seed)?, sample.config);
+    }
     Ok(())
 }

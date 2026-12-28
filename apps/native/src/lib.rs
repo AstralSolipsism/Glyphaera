@@ -18,16 +18,7 @@ pub fn still(id: Phase) -> Scene {
 }
 
 pub fn still_with(id: Phase, formation: &Formation) -> Scene {
-    Scene::with_formation(
-        id,
-        match id {
-            Phase::New => 2.75,
-            Phase::Quarter => 5.25,
-            Phase::Gibbous => 7.75,
-            Phase::Full => 10.25,
-        },
-        formation,
-    )
+    Scene::with_formation(id, draw::still_time(id), formation)
 }
 
 pub fn replay(index: &[u8], release: &str) -> Result<Vec<Scene>> {
@@ -110,14 +101,50 @@ pub async fn samples(root: &Path, seeds: std::ops::RangeInclusive<u64>) -> Resul
     let mut renderer = Renderer::new(load(root)?, None, POSTER_SIZE).await?;
     let out = root.join("samples");
     fs::create_dir_all(&out)?;
+    let mut selected = Vec::new();
+    let mut failed = 0;
     for seed in seeds {
-        let config = draw::generate(seed)?;
-        let scene = still_with(Phase::New, &Formation::parse(&config)?);
         let dir = out.join(seed.to_string());
         fs::create_dir(&dir).with_context(|| format!("creating sample {}", dir.display()))?;
-        fs::write(dir.join("formation.json"), config)?;
+        let sample = match draw::sample(seed) {
+            Ok(sample) => sample,
+            Err(error) => {
+                fs::write(dir.join("failure.txt"), format!("{error:#}"))?;
+                failed += 1;
+                continue;
+            }
+        };
+        let near: Vec<_> = selected
+            .iter()
+            .filter_map(|(id, prior)| sample.skeleton.near(prior).then_some(*id))
+            .collect();
+        selected.push((seed, sample.skeleton));
+        let report = serde_json::json!({
+            "seed":seed, "distribution":sample.distribution,
+            "rejected":sample.rejected, "nearEarlier":near
+        });
+        fs::write(
+            dir.join("quality.json"),
+            serde_json::to_vec_pretty(&report)?,
+        )?;
+        let scene = still_with(Phase::New, &Formation::parse(&sample.config)?);
+        fs::write(dir.join("formation.json"), sample.config)?;
         capture(&mut renderer, scene.pose(), POSTER_SIZE)?.save(dir.join("new.png"))?;
+        let mut wire = |score: &Formation, name: &str| -> Result<()> {
+            let scene = still_with(Phase::New, score);
+            let frame = capture(&mut renderer, scene.pose(), POSTER_SIZE)?;
+            image::imageops::grayscale(&frame).save(dir.join(name))?;
+            Ok(())
+        };
+        wire(&sample.wire, "wire.png")?;
+        if let Some(first) = sample.first_rejected {
+            wire(&first, "rejected.png")?;
+        }
     }
+    anyhow::ensure!(
+        failed == 0,
+        "{failed} seeds failed, see failure.txt in their directories"
+    );
     Ok(())
 }
 
