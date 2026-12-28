@@ -73,10 +73,18 @@ fn rails_follow_discs() {
     let [l, r] = arc.rails(0.5);
     assert!(((l + r) * 0.5).distance(Vec3::new(0.5, 0.5 + a.radius, 0.)) < 1e-6);
 
-    // Sample the actual routed links, including the shared arc and uprights.
+    for config in [
+        rig::DEFAULT_FORMATION,
+        include_bytes!("../../rig/trine.json"),
+    ] {
+        check_routes(rig::Formation::parse(config).unwrap());
+    }
+}
+
+fn check_routes(formation: rig::Formation) {
     for from in Phase::ALL {
         for to in Phase::ALL.into_iter().filter(|&id| id != from) {
-            let mut rig = Rig::new(from);
+            let mut rig = Rig::with_formation(from, formation.clone());
             rig.select(to, 0.);
             let mut prior = vec![Vec3::ZERO; rig.pose(0.).links().len()];
             for frame in 0..=108 {

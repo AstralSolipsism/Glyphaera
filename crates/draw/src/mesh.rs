@@ -283,9 +283,9 @@ impl Batch {
         pen.vine(pose, 0);
         for (i, (&d, motif)) in pose.rings.iter().zip(pose.formation.motifs()).enumerate() {
             pen.bias = pen.planes[i].bias;
-            pen.ring_face(d, i, pose);
+            pen.ring_face(d, i, motif, pose);
             // Stay on the ring's plane before the vine switches to the rear dial.
-            if i == 0 || i == 2 {
+            if matches!(motif, Motif::Spokes | Motif::Lace | Motif::Slice(_)) {
                 let opening = pose.extrude * (1. - pose.extrude);
                 pen.corona(d, 0.45 * pen.sweep + 2.6 * opening);
             }
@@ -304,7 +304,7 @@ impl Batch {
                 Motif::Star => pen.star(d, 7),
                 Motif::Bezel => pen.bezel(d, pose),
             }
-            if i == 2 {
+            if i == 2.min(pose.rings.len() - 1) {
                 pen.vine(pose, 1);
             }
         }
@@ -400,14 +400,19 @@ fn layers_at(
     std::array::from_fn(|i| std::mem::take(&mut batch.layers[i]))
 }
 
-#[test]
-fn configured_motif_and_chain_change_the_vertex_batch() {
+#[cfg(test)]
+fn fixture_batch() -> Batch {
     let atlas = atlas::Atlas::open(
         include_bytes!("../tests/fixture/atlas.json"),
         include_bytes!("../tests/fixture/atlas.png"),
     )
     .unwrap();
-    let mut batch = Batch::new(atlas.sprites);
+    Batch::new(atlas.sprites)
+}
+
+#[test]
+fn configured_motif_and_chain_change_the_vertex_batch() {
+    let mut batch = fixture_batch();
     let mut vertices = |config: &serde_json::Value| {
         let formation = rig::Formation::parse(&serde_json::to_vec(config).unwrap()).unwrap();
         let pose = rig::Rig::with_formation(rig::Phase::Quarter, formation).pose(5.25);
@@ -423,6 +428,66 @@ fn configured_motif_and_chain_change_the_vertex_batch() {
 }
 
 #[test]
+fn configured_faces_and_ornaments_follow_their_motifs() {
+    let render = |config: &serde_json::Value, slots: &[f32]| {
+        let mut batch = fixture_batch();
+        let formation = rig::Formation::parse(&serde_json::to_vec(config).unwrap()).unwrap();
+        let mut pose = rig::Rig::with_formation(rig::Phase::New, formation).pose(2.75);
+        pose.sweep = 1.;
+        let vertices = batch.build(&pose, crate::POSTER_SIZE);
+        assert_eq!(pose.rings.len(), slots.len());
+        for (ring, &slot) in pose.rings.iter().zip(slots) {
+            let detail = if slot == 1. { pose.mask } else { pose.arc };
+            assert!(
+                vertices
+                    .iter()
+                    .any(|v| v.params == [1., ring.spin, detail, slot]),
+                "slot {slot}"
+            );
+            assert_eq!(
+                vertices
+                    .iter()
+                    .any(|v| v.params[0] == CORONA && v.params[3] == 0.055 / ring.radius),
+                matches!(slot, 0. | 2.)
+            );
+        }
+        batch
+    };
+    let sprite = |batch: &Batch, key: &str, kind| {
+        let uv = &batch.sprites[key].uv[..2];
+        batch
+            .vertices
+            .iter()
+            .find(|v| v.params[0] == kind && v.uv == uv && v.ink[3] > 0.)
+            .unwrap_or_else(|| panic!("missing {key}"))
+            .params
+    };
+    let mut config: serde_json::Value =
+        serde_json::from_slice(include_bytes!("../../rig/trine.json")).unwrap();
+    let trine = render(&config, &[0., 1., 2., 5.]);
+    assert!(sprite(&trine, "rosette", 5.)[2] > 0.);
+    sprite(&trine, "chart", 7.);
+    sprite(&trine, "oracle", INTAGLIO);
+    sprite(&trine, "needle", 5.);
+
+    // Remove the spokes so only the north child's finial can supply the needle.
+    let original: serde_json::Value = serde_json::from_slice(rig::DEFAULT_FORMATION).unwrap();
+    config["satellites"] = serde_json::json!([original["satellites"][0]]);
+    config["rings"][0]["motif"] = "star".into();
+    config["rings"].as_array_mut().unwrap().swap(1, 2);
+    let mixed = render(&config, &[4., 2., 1., 5.]);
+    sprite(&mixed, "latch", 5.);
+    sprite(&mixed, "needle", 5.);
+
+    for key in ["satellites", "children", "bands", "links"] {
+        config[key] = serde_json::json!([]);
+    }
+    config["rings"] = serde_json::json!([config["rings"][3]]);
+    let minimal = render(&config, &[5.]);
+    sprite(&minimal, "thorn", 5.);
+}
+
+#[test]
 fn meridian_splits_around_the_lunar_plane() {
     let mut pose = rig::Rig::new(rig::Phase::Gibbous).pose(7.75);
     let ring = pose.rings[1];
@@ -430,7 +495,7 @@ fn meridian_splits_around_the_lunar_plane() {
         pose.yaw = yaw;
         let camera = Camera::new(&pose, crate::POSTER_SIZE);
         let [back, moon, front] = layers_at(&pose, None, 5, |pen| {
-            pen.ring_face(ring, 1, &pose);
+            pen.ring_face(ring, 1, &Motif::Letters, &pose);
             pen.dial(pose.rings[5], [3., pose.moon, 0., 0.]);
         });
         assert_eq!(moon.len(), 6);
@@ -456,7 +521,7 @@ fn rings_and_satellites_keep_their_order_across_the_flat_beat() {
     rig.select(rig::Phase::Quarter, 0.);
     for t in [0.95 - 1. / 60., 0.95, 2.25, 2.25 + 1. / 60.] {
         let pose = rig.pose(t);
-        let lace = |pen: &mut Pen| pen.ring_face(pose.rings[2], 2, &pose);
+        let lace = |pen: &mut Pen| pen.ring_face(pose.rings[2], 2, &Motif::Lace, &pose);
         for (plane, expected) in [(2, [0, 6, 0]), (3, [6, 0, 0])] {
             let layers = layers_at(&pose, Some(2), plane, lace);
             assert_eq!(
@@ -466,7 +531,7 @@ fn rings_and_satellites_keep_their_order_across_the_flat_beat() {
             );
         }
         let [behind, tied, front] = layers_at(&pose, None, 3, |pen| {
-            pen.ring_face(pose.rings[5], 5, &pose);
+            pen.ring_face(pose.rings[5], 5, &Motif::Bezel, &pose);
         });
         assert!(behind.is_empty() && tied.is_empty());
         assert_eq!(front.len(), 6, "bezel split at {t}");
@@ -609,11 +674,19 @@ impl Pen<'_> {
         );
     }
 
-    fn ring_face(&mut self, d: Disc, i: usize, pose: &Pose) {
-        let detail = if i == 1 { pose.mask } else { pose.arc };
+    fn ring_face(&mut self, d: Disc, i: usize, motif: &Motif, pose: &Pose) {
+        // silver.wgsl selects the dial by motif. Only the pulse follows stack order.
+        let (slot, detail) = match motif {
+            Motif::Spokes => (0., pose.arc),
+            Motif::Letters => (1., pose.mask),
+            Motif::Lace | Motif::Slice(_) => (2., pose.arc),
+            Motif::Knot => (3., pose.arc),
+            Motif::Star => (4., pose.arc),
+            Motif::Bezel => (5., pose.arc),
+        };
         let wave = 0.5 + 0.5 * (pose.seconds * 1.5 - i as f32 * 1.4).cos();
         let opacity = d.opacity * (1. - 0.24 * pose.crests[2] * (1. - wave));
-        self.dial(Disc { opacity, ..d }, [1., d.spin, detail, i as f32]);
+        self.dial(Disc { opacity, ..d }, [1., d.spin, detail, slot]);
     }
 
     fn mark(&mut self, p: Vec3, r: f32, alpha: f32, index: usize) {

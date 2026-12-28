@@ -367,7 +367,10 @@ fn nested_mounts_follow_the_moving_parent_and_reconnect() {
         let gate = pose.satellites[3];
         let local = west.rotation.inverse() * (gate.center - west.center) / west.radius;
         let offset = Vec3::new(-0.18, 0.09, 0.09 * pose.extrude);
-        let turn = bevy::math::Quat::from_rotation_z(west.spin);
+        let west_spin = pose.rings[0].spin + t as f32 * 0.5;
+        assert_eq!(west.spin, west_spin);
+        assert_eq!(gate.spin, west_spin + t as f32 * 0.14);
+        let turn = bevy::math::Quat::from_rotation_z(west_spin);
         assert!(local.abs_diff_eq(turn * offset, 1e-5));
         assert_eq!(gate.radius, west.radius * 0.69);
         assert_eq!(gate.rotation, west.rotation);
@@ -387,6 +390,15 @@ fn nested_mounts_follow_the_moving_parent_and_reconnect() {
 
 #[test]
 fn reject_unresolved_or_ambiguous_hierarchy() {
+    for key in ["rings", "satellites", "bands", "orbits", "signets"] {
+        let mut config: serde_json::Value = serde_json::from_slice(rig::DEFAULT_FORMATION).unwrap();
+        let slots = config[key].as_array_mut().unwrap();
+        slots.push(slots[0].clone());
+        assert!(
+            rig::Formation::parse(&serde_json::to_vec(&config).unwrap()).is_err(),
+            "{key}"
+        );
+    }
     for (path, invalid) in [
         ("/rings", serde_json::json!([])),
         ("/children/1/parent", "gate".into()),
