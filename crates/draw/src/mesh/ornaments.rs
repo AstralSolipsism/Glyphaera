@@ -128,7 +128,7 @@ impl Pen<'_> {
     }
 
     // The cutout uses the same seal as a positive stamp, turned with its seat.
-    fn intaglio(&mut self, d: Disc, key: &str) {
+    pub(super) fn intaglio(&mut self, d: Disc, key: &str) {
         let s = &self.sprites[key];
         let points = stamp_points(d, Vec2::ZERO, d.spin, Vec2::splat(2. * d.radius));
         self.quad(points, s.uv, d.opacity, [INTAGLIO, s.px_range, 0., 0.]);

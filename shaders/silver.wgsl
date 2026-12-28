@@ -28,6 +28,7 @@ const SWIFT = 18.;
 const REGION = 19.;
 const PLATE = 20.;
 const BEAM = 21.;
+const REVERSE = 22.;
 const ICE = vec3f(0.17,0.56,1.);
 const GOLD = vec3f(1.,0.54,0.13);
 
@@ -129,7 +130,8 @@ fn shade(in:Fragment) -> vec4f {
     let q = in.params;
     // All fragments must reach the derivatives before any material returns.
     var region_edge = r-1.;
-    if q.x == REGION && q.w > 0. {
+    let region = q.x == REGION || q.x == REVERSE;
+    if region && q.w > 0. {
         region_edge = max(region_edge,q.w-length(p-q.yz));
     }
     let region_pixel = max(length(vec2f(dpdx(region_edge),dpdy(region_edge))),0.00001);
@@ -152,11 +154,15 @@ fn shade(in:Fragment) -> vec4f {
         }
         return engraved(silver*fade,max(rim,q.z*inside),inside,in.ink.a);
     }
-    if q.x == REGION {
+    if region {
         // Difference of two discs in outer-radius units. The missing area
         // contributes neither pigment nor an opaque background.
         let rim = stroke(region_edge,1.85,region_pixel);
-        let wash = (1.-smoothstep(-region_pixel,0.,region_edge))*in.ink.a;
+        let inside = 1.-smoothstep(-region_pixel,0.,region_edge);
+        if q.x == REVERSE {
+            return vec4f(mix(silver*fade,DARK,rim),inside);
+        }
+        let wash = inside*in.ink.a;
         return vec4f(silver,fade*max(rim,wash));
     }
     if q.x == CORONA {

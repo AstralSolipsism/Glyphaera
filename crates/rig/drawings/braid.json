@@ -1,0 +1,17 @@
+{
+  "tilt_deg": [0,0,0,0], "arc_turns": [0,0,0,0], "shell_xyz_deg": [0,0,0],
+  "rings": [{
+    "radius": [1,1,1,1], "depth": [0,0,0,0], "offset": 0, "height": 0,
+    "fold_deg": [0,0,0,0], "axis_deg": 0, "speed": 0, "twist": 0,
+    "motif": {"drawing": {
+      "regions": [
+        {"outer":{"radius":[0.23,0.23,0.23,0.23]},"fill":0.15,"seals":["iris","gate","lyre"]},
+        {"outer":{"radius":[0.97,0.97,0.97,0.97]}},
+        {"outer":{"radius":[0.993,0.993,0.993,0.993]}}
+      ],
+      "paths": [
+        {"shape":{"knot":{"lobes":5,"inner":[0.36,0.58,0.44,0.31],"gap":0.045}},"scale":[0.93,0.81,0.91,0.84],"width":8,"angle_deg":[0,30,67,-24]}
+      ]
+    }}
+  }]
+}

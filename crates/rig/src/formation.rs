@@ -103,6 +103,8 @@ pub struct Region {
     #[serde(default)]
     pub fill: f32,
     #[serde(default)]
+    pub reverse: bool,
+    #[serde(default)]
     pub seals: Vec<String>,
 }
 
@@ -132,6 +134,25 @@ pub enum Shape {
         anchor: f32,
     },
     Fold(Vec<[f32; 2]>),
+    Knot {
+        lobes: u8,
+        inner: [f32; 4],
+        gap: f32,
+    },
+    Gears {
+        driver: u8,
+        follower: u8,
+        speed: f32,
+    },
+    Ratchet {
+        teeth: u8,
+        inner: f32,
+    },
+    Ticks {
+        count: u8,
+        major: u8,
+        inner: f32,
+    },
     Star {
         tips: u8,
         inner: f32,
@@ -224,10 +245,30 @@ impl Drawing {
                         && *inner < 1.
                         && (0.0..=1.).contains(shoulder)
                 }
-                Shape::Fold(points) => points.len() >= 2,
-                Shape::Star { tips, inner } | Shape::Petals { lobes: tips, inner } => {
-                    *tips >= 3 && *inner > 0. && *inner < 1.
+                Shape::Knot { lobes, inner, gap } => {
+                    (3..=31).contains(lobes)
+                        && lobes % 2 == 1
+                        && inner.iter().all(|&r| r > 0. && r < 1.)
+                        && *gap > 0.
                 }
+                Shape::Gears {
+                    driver, follower, ..
+                } => *driver >= 18 && *follower >= 18,
+                Shape::Ticks {
+                    count,
+                    major,
+                    inner,
+                } => {
+                    *major > 0
+                        && count.is_multiple_of(*major)
+                        && *count >= 3
+                        && *inner > 0.
+                        && *inner < 1.
+                }
+                Shape::Fold(points) => points.len() >= 2,
+                Shape::Ratchet { teeth: tips, inner }
+                | Shape::Star { tips, inner }
+                | Shape::Petals { lobes: tips, inner } => *tips >= 3 && *inner > 0. && *inner < 1.,
             };
             ensure!(
                 valid
