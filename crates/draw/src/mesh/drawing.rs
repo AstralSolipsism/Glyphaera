@@ -512,6 +512,21 @@ mod tests {
                 "/paths/0/shape",
                 json!({"spiral":{"turns":0,"inner":0.2}}),
             ),
+            (
+                fold,
+                "/paths/0/shape",
+                json!({"polygon":{"sides":5,"step":6}}),
+            ),
+            (
+                fold,
+                "/paths/0/shape",
+                json!({"hypotrochoid":{"lobes":6,"reach":0}}),
+            ),
+            (
+                fold,
+                "/paths/0/shape",
+                json!({"arches":{"lobes":7,"inner":0,"shoulder":0.5}}),
+            ),
             (fold, "/paths/0/shape", json!({"rose":{"frequency":0}})),
             (fold, "/paths/0/shape/polygon/opening", json!(1)),
             (fold, "/paths/1/behind/0", json!(3)),
@@ -631,9 +646,13 @@ mod tests {
     }
 
     fn sample(shape: Shape) -> Stroke {
+        sample_scaled(1., shape)
+    }
+
+    fn sample_scaled(scale: f32, shape: Shape) -> Stroke {
         let path = Path {
             shape,
-            scale: [1.; 4],
+            scale: [scale; 4],
             angle_deg: [0.; 4],
             width: 1.,
             behind: vec![],
@@ -654,12 +673,15 @@ mod tests {
         for (edge, vertex) in star.edges.iter().zip([3, 6, 2, 5, 1, 4, 0]) {
             assert!(edge[1].abs_diff_eq(polar(TAU * vertex as f32 / 7., 1.), 1e-6));
         }
-        let spiral = sample(Shape::Spiral {
-            turns: -1.25,
-            inner: 0.2,
-        });
-        assert_eq!(spiral.edges[0][0], Vec2::X * 0.2);
-        assert!(spiral.edges.last().unwrap()[1].abs_diff_eq(-Vec2::Y, 1e-6));
+        let spiral = sample_scaled(
+            0.5,
+            Shape::Spiral {
+                turns: -1.25,
+                inner: 0.2,
+            },
+        );
+        assert_eq!(spiral.edges[0][0], Vec2::X * 0.1);
+        assert!(spiral.edges.last().unwrap()[1].abs_diff_eq(-Vec2::Y * 0.5, 1e-6));
     }
 
     #[test]
@@ -675,6 +697,37 @@ mod tests {
                 petals
             );
         }
+    }
+
+    #[test]
+    fn rolling_pen_and_arch_shoulders_preserve_their_radial_limits() {
+        let radii = |shape, lobes| {
+            let stroke = sample(shape);
+            assert_eq!(stroke.edges[0][0], stroke.edges.last().unwrap()[1]);
+            let r: Vec<_> = stroke.edges.iter().map(|[a, _]| a.length()).collect();
+            assert!(r.iter().all(|&v| v <= 1. + 1e-6));
+            assert_eq!(r.iter().filter(|&&v| v >= 1. - 1e-6).count(), lobes);
+            r
+        };
+        for reach in [1., 2.8] {
+            let r = radii(Shape::Hypotrochoid { lobes: 6, reach }, 6);
+            // Halfway between tips the pen points back toward the centre.
+            assert!((r[LOBE_STEPS / 2] - (5. - reach).abs() / (5. + reach)).abs() < 1e-6);
+        }
+        let shoulder_radius = |shoulder| {
+            let r = radii(
+                Shape::Arches {
+                    lobes: 7,
+                    inner: 0.38,
+                    shoulder,
+                },
+                7,
+            );
+            assert!(r.iter().all(|&v| v >= 0.38 - 1e-6));
+            assert_eq!(r.iter().filter(|&&v| v <= 0.38 + 1e-6).count(), 7);
+            r[LOBE_STEPS / 4]
+        };
+        assert!(shoulder_radius(0.95) > shoulder_radius(0.));
     }
 
     #[test]
