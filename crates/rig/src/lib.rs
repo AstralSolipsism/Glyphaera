@@ -3,7 +3,7 @@ mod formation;
 use bevy::prelude::*;
 pub use formation::{
     Chain, Child, Circle, DEFAULT_FORMATION, DEFINITION, Drawing, Finial, Formation, Motif, Path,
-    Phase, Shape,
+    Phase, Region, Shape, Weave,
 };
 use formation::{Mount, Power};
 use std::f32::consts::TAU;

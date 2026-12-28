@@ -178,9 +178,13 @@ impl Stroke {
     fn weave(&mut self, other: &mut Self, gap: f32) {
         let mut hits = Vec::new();
         for (a, b, offset, len) in self.segments() {
-            let u = b - a;
+            // Subtract in f64 too: rounding a near-vertex hit to t=1 on
+            // one edge can leave it outside both half-open intervals.
+            let a = a.as_dvec2();
+            let u = b.as_dvec2() - a;
             for (c, d, base, span) in other.segments() {
-                let v = d - c;
+                let c = c.as_dvec2();
+                let v = d.as_dvec2() - c;
                 let det = u.perp_dot(v);
                 if det == 0. {
                     continue;
@@ -188,7 +192,7 @@ impl Stroke {
                 let t = (c - a).perp_dot(v) / det;
                 let s = (c - a).perp_dot(u) / det;
                 if (0.0..1.).contains(&t) && (0.0..1.).contains(&s) {
-                    hits.push((offset + len * t, base + span * s));
+                    hits.push((offset + len * t as f32, base + span * s as f32));
                 }
             }
         }
@@ -383,9 +387,16 @@ mod tests {
         }
     }
 
+    fn load(config: &[u8]) -> anyhow::Result<crate::Pack> {
+        crate::Pack::with_formation(
+            include_bytes!("../../tests/fixture/atlas.json"),
+            include_bytes!("../../tests/fixture/atlas.png"),
+            config,
+        )
+    }
+
     #[test]
     fn drawing_variants_keep_only_geometry_in_wireframe() {
-        let mut batch = super::super::fixture_batch();
         for raw in [
             include_bytes!("../../../rig/drawings/tide.json").as_slice(),
             include_bytes!("../../../rig/drawings/eclipse.json"),
@@ -396,8 +407,10 @@ mod tests {
             let mut config: serde_json::Value = serde_json::from_slice(raw).unwrap();
             config["rings"][0]["motif"]["drawing"]["wireframe"] = true.into();
             let wire = serde_json::to_vec(&config).unwrap();
-            let geometry = |bytes: &[u8], batch: &mut super::super::Batch| {
-                let rig = Rig::with_formation(Phase::Quarter, Formation::parse(bytes).unwrap());
+            let geometry = |bytes: &[u8]| {
+                let pack = load(bytes).unwrap();
+                let mut batch = super::super::Batch::new(pack.atlas.sprites);
+                let rig = Rig::with_formation(Phase::Quarter, pack.formation);
                 let vertices = batch.build(&rig.pose(0.), crate::POSTER_SIZE);
                 let lines: Vec<_> = vertices
                     .iter()
@@ -406,11 +419,42 @@ mod tests {
                     .collect();
                 (vertices.len(), lines)
             };
-            let (total, decorated) = geometry(raw, &mut batch);
-            let (count, outlines) = geometry(&wire, &mut batch);
+            let (total, decorated) = geometry(raw);
+            let (count, outlines) = geometry(&wire);
             assert!(total > count && count > 0);
             assert_eq!(count, outlines.len());
             assert_eq!(outlines, decorated);
+        }
+    }
+
+    #[test]
+    fn pack_rejects_invalid_drawing_geometry_references_and_art() {
+        use serde_json::{Value, json};
+        let fold = include_bytes!("../../../rig/drawings/fold.json").as_slice();
+        let weave = include_bytes!("../../../rig/drawings/weave.json").as_slice();
+        for (source, field, value) in [
+            (fold, "", json!({})),
+            (fold, "/regions/0/cut/radius/2", json!(0)),
+            (fold, "/regions/0/fill", json!(1.1)),
+            (fold, "/regions/1/seals/0", json!("wing")),
+            (fold, "/paths/0/shape/polygon/sides", json!(2)),
+            (fold, "/paths/0/shape/polygon/opening", json!(1)),
+            (fold, "/paths/1/behind/0", json!(3)),
+            (fold, "/paths/1/scale/3", json!(-1)),
+            (fold, "/paths/1/width", json!(0)),
+            (weave, "/paths/0/shape/petals/inner", json!(0)),
+            (weave, "/paths/1/shape/star/inner", json!(1)),
+            (weave, "/paths/1/weave/with", json!(1)),
+            (weave, "/paths/1/weave/gap", json!(0)),
+        ] {
+            let mut config: Value = serde_json::from_slice(source).unwrap();
+            *config["rings"][0]["motif"]["drawing"]
+                .pointer_mut(field)
+                .unwrap() = value;
+            assert!(
+                load(&serde_json::to_vec(&config).unwrap()).is_err(),
+                "{field}"
+            );
         }
     }
 
@@ -449,6 +493,88 @@ mod tests {
             assert_eq!(spans, expected);
         }
         assert_eq!(outer.chord(Vec2::new(-2., 1.), Vec2::new(2., 1.)), None);
+    }
+
+    #[test]
+    fn a_covering_cut_removes_both_fill_and_seats() {
+        let pose = Rig::new(Phase::New).pose(0.);
+        let outer = Disk {
+            center: Vec2::ZERO,
+            radius: 1.,
+        };
+        for (x, covered) in [(0.5, true), (3., false)] {
+            let cut = Some(Disk {
+                center: Vec2::X * x,
+                radius: 1.5,
+            });
+            let seats = Area { outer, cut }.seats(3);
+            assert_eq!(seats.len(), if covered { 0 } else { 3 });
+            let layers = super::super::layers_at(&pose, None, 0, |pen| {
+                pen.area(pose.core(), outer, cut, 0.5)
+            });
+            assert_eq!(layers.iter().all(Vec::is_empty), covered);
+        }
+    }
+
+    #[test]
+    fn gap_wraps_both_ways_across_a_closed_seam() {
+        for (at, start, end) in [(0.125, 0.375, 0.125), (3.875, 0.125, 0.375)] {
+            let mut ring = stroke(&[[0., 0.], [1., 0.], [1., 1.], [0., 1.], [0., 0.]]);
+            ring.interrupt(at, 0.25, 4.);
+            let mut ends = vec![];
+            ring.visible(&[], |a, b| ends.push((a, b)));
+            assert_eq!(ends[0].0, Vec2::X * start);
+            assert_eq!(ends.last().unwrap().1, Vec2::Y * end);
+        }
+    }
+
+    #[test]
+    fn four_crossings_alternate_without_extending_earlier_edges() {
+        let mut a = stroke(&[[-2., 0.], [0., 0.], [2., 0.]]);
+        let mut b = stroke(&[
+            [-1.5, -1.],
+            [-1.5, 1.],
+            [-0.5, 1.],
+            [-0.5, -1.],
+            [0.5, -1.],
+            [0.5, 1.],
+            [1.5, 1.],
+            [1.5, -1.],
+        ]);
+        a.weave(&mut b, 0.25);
+        let mut spans = vec![];
+        a.visible(&[], |p, q| spans.push((p.x, q.x)));
+        assert_eq!(spans, [(-2., -1.75), (-1.25, 0.), (0., 0.25), (0.75, 2.)]);
+        let mut through = vec![];
+        b.visible(&[], |p, q| {
+            assert!(p.y.abs() <= 1. && q.y.abs() <= 1.);
+            if p.y * q.y < 0. {
+                through.push(p.x);
+            }
+        });
+        assert_eq!(through, [-1.5, 0.5]);
+    }
+
+    #[test]
+    fn axis_crosses_each_diamond_vertex_once() {
+        let shape = rig::Path {
+            shape: Shape::Polygon {
+                sides: 4,
+                opening: 0.,
+                anchor: 0.,
+            },
+            scale: [1.; 4],
+            angle_deg: [0.; 4],
+            width: 1.,
+            behind: vec![],
+            weave: None,
+        };
+        let mut diamond = Stroke::sample(&shape, &Rig::new(Phase::New).pose(0.));
+        assert_eq!(diamond.edges.len(), 4); // No extra seam when opening is zero.
+        let mut axis = stroke(&[[0., -1.5], [0., 1.5]]);
+        axis.weave(&mut diamond, 0.125);
+        assert_eq!(axis.gaps, [(0.375, 0.625)]);
+        assert_eq!(diamond.gaps.len(), 1);
     }
 
     #[test]
