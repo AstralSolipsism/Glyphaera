@@ -6,29 +6,29 @@ use bevy::math::Vec2;
 use serde_json::{Value, json};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
-fn plane(mut drawing: Value, fold: f32, axis: f32) -> Value {
+pub(super) fn plane(mut drawing: Value, fold: f32, axis: f32) -> Value {
     drawing["wireframe"] = true.into();
     json!({"radius":([1; 4]), "depth":([0; 4]), "offset":0,"height":0,
         "fold_deg":([fold; 4]), "axis_deg":axis, "speed":0, "twist":0,
         "motif":{"drawing":drawing}})
 }
 
-fn circle(radius: f32) -> Value {
+pub(super) fn circle(radius: f32) -> Value {
     json!({"outer":{"radius":([radius; 4])}})
 }
 
-fn offset_circle(center: Vec2, radius: f32) -> Value {
+pub(super) fn offset_circle(center: Vec2, radius: f32) -> Value {
     let mut region = circle(radius);
     region["outer"]["x"] = [center.x; 4].into();
     region["outer"]["y"] = [center.y; 4].into();
     region
 }
 
-fn path(shape: Value, scale: f32, angle: f32, width: f32) -> Value {
+pub(super) fn path(shape: Value, scale: f32, angle: f32, width: f32) -> Value {
     json!({"shape":shape, "scale":([scale; 4]), "angle_deg":([angle; 4]), "width":width})
 }
 
-fn polygon(sides: u8, scale: f32, angle: f32) -> Value {
+pub(super) fn polygon(sides: u8, scale: f32, angle: f32) -> Value {
     path(json!({"polygon":{"sides":sides}}), scale, angle, 1.8)
 }
 
@@ -37,7 +37,7 @@ fn line(points: &[Vec2], width: f32) -> Value {
     path(json!({"fold":fold}), 1., 0., width)
 }
 
-fn score(regions: Vec<Value>, paths: Vec<Value>) -> Value {
+pub(super) fn score(regions: Vec<Value>, paths: Vec<Value>) -> Value {
     json!({"tilt_deg":([0; 4]),"arc_turns":([0; 4]),"shell_xyz_deg":([0; 3]),
         "rings":[plane(json!({"regions":regions,"paths":paths}),0.,0.)],
         "children":[], "links":[]})
@@ -51,7 +51,7 @@ fn load(bytes: &[u8]) -> Result<Value> {
     Ok(score)
 }
 
-fn mount<'a>(
+pub(super) fn mount<'a>(
     score: &'a mut Value,
     id: &str,
     at: Vec2,
@@ -72,7 +72,7 @@ fn mount<'a>(
 
 // A chain can run along an open spiral or a chord. The caller supplies the
 // trajectory and the local score, independently of how seats are linked.
-fn chain<const N: usize>(
+pub(super) fn chain<const N: usize>(
     score: &mut Value,
     seats: [(f32, Option<Value>); N],
     at: impl Fn(f32) -> Vec2,
@@ -98,7 +98,7 @@ fn chain<const N: usize>(
     }
 }
 
-fn dial(count: u8) -> Value {
+pub(super) fn dial(count: u8) -> Value {
     let paths = (0..count)
         .map(|i| {
             let axis = Vec2::from_angle(TAU * f32::from(i) / f32::from(count));
@@ -132,7 +132,7 @@ fn woven(mut path: Value, with: usize) -> Value {
 // Follow the star counterclockwise from a valley. Each strand has its own
 // seam: on the right arm the star passes below the petal and eye, above
 // the belt and inner frame. The left arm sees the opposite order.
-fn knot(count: u8, reach: f32, eye_radius: f32, lobe: f32, teeth: usize) -> Value {
+pub(super) fn knot(count: u8, reach: f32, eye_radius: f32, lobe: f32, teeth: usize) -> Value {
     let n = usize::from(count);
     let half = PI / n as f32;
     let valley = FRAC_PI_2 - half;
@@ -624,13 +624,21 @@ fn transfers(vault: &Value, tide: &Value) -> Vec<(&'static str, Value)> {
 /// Dress a generated drawing tree before export. Keep the seat count and
 /// region polarity. Empty plates may accept a seal, occupied ones never do.
 pub fn dress(score: &mut Value, style: rig::Style) -> Result<()> {
-    use crate::mesh::SEALS;
     use serde::Deserialize;
     rig::Formation::deserialize(&*score)?;
-    let mut seals = SEALS.into_iter().cycle().skip(match style {
-        rig::Style::Frost => 0,
-        rig::Style::Amber => SEALS.len() / 2,
-    });
+    dress_from(score, style, 0);
+    Ok(())
+}
+
+pub(super) fn dress_from(score: &mut Value, style: rig::Style, start: usize) {
+    use crate::mesh::SEALS;
+    let mut seals = SEALS.into_iter().cycle().skip(
+        start
+            + match style {
+                rig::Style::Frost => 0,
+                rig::Style::Amber => SEALS.len() / 2,
+            },
+    );
     fn apply(score: &mut Value, style: rig::Style, seals: &mut impl Iterator<Item = &'static str>) {
         score["style"] = json!(style);
         for ring in score["rings"].as_array_mut().unwrap() {
@@ -665,7 +673,6 @@ pub fn dress(score: &mut Value, style: rig::Style) -> Result<()> {
         }
     }
     apply(score, style, &mut seals);
-    Ok(())
 }
 
 /// Matching large and nested examples for the same style pass.

@@ -1,146 +1,248 @@
 mod composition;
+mod quality;
+use composition::{
+    chain, circle, dial, dress_from, knot, mount, offset_circle, path, plane, polygon, score,
+};
 pub use composition::{dress, motions, studies, wireframes};
 
-use crate::mesh::{CROWN, LACE, SEALS, TILES};
+use crate::{Formation, Style, geometry::spiral, mesh::SEALS};
 use anyhow::Result;
+use bevy::math::Vec2;
+use serde::Deserialize;
 use serde_json::{Value, json};
-use std::f64::consts::{FRAC_PI_2, TAU};
 
-/// Compose an editable four-phase score. Trine supplies the motion tracks.
-/// Only the exported bytes are inputs to the runtime and its release ID.
+/// Game and batch callers use the same selection, independent of batch history.
 pub fn generate(seed: u64) -> Result<Vec<u8>> {
-    let mut score: Value = serde_json::from_slice(include_bytes!("../../rig/trine.json"))?;
-    let key = blake3::hash(&seed.to_le_bytes());
-    let [count, width, scale, lace, layers, turn, tip, sectors @ ..] = *key.as_bytes();
-    let arms = 2 + count % 5;
-    let step = TAU / f64::from(arms);
-    let start = if arms == 2 {
-        0.
-    } else {
-        FRAC_PI_2 - f64::from(turn % 2) * step * 0.5
+    Ok(sample(seed)?.config)
+}
+
+pub struct Sample {
+    pub config: Vec<u8>,
+    pub wire: Formation,
+    pub first_rejected: Option<Formation>,
+    pub distribution: &'static str,
+    pub rejected: Vec<&'static str>,
+    pub skeleton: quality::Skeleton,
+}
+
+pub fn sample(seed: u64) -> Result<Sample> {
+    let mut stream = blake3::Hasher::new()
+        .update(&seed.to_le_bytes())
+        .finalize_xof();
+    let mut rejected = Vec::new();
+    let mut first_rejected = None;
+    for _ in 0..128 {
+        let mut key = [0; 32];
+        stream.fill(&mut key);
+        let (distribution, mut layout) = compose(&key);
+        let wire = Formation::deserialize(&layout)?;
+        match quality::inspect(&wire) {
+            Err(reason) => {
+                first_rejected.get_or_insert(wire);
+                rejected.push(reason);
+            }
+            Ok(skeleton) => {
+                let style = if key[0] & 1 == 0 {
+                    Style::Amber
+                } else {
+                    Style::Frost
+                };
+                dress_from(&mut layout, style, key[1] as usize % SEALS.len());
+                return Ok(Sample {
+                    config: serde_json::to_vec_pretty(&layout)?,
+                    wire,
+                    first_rejected,
+                    distribution,
+                    rejected,
+                    skeleton,
+                });
+            }
+        }
+    }
+    anyhow::bail!("seed {seed} exhausted candidates: {rejected:?}")
+}
+
+fn local(kind: u8, n: u8, nested: bool) -> Value {
+    let mut disc = match kind {
+        0 => dial(n),
+        1 => knot(n, 0.96, 0.13, 0.9, 0),
+        2 => score(
+            vec![circle(0.98)],
+            vec![path(
+                json!({"knot":{"lobes":n|1,"inner":[0.38,0.55,0.44,0.32],"gap":0.04}}),
+                0.87,
+                0.,
+                4.,
+            )],
+        ),
+        3 => score(
+            vec![circle(0.99)],
+            vec![
+                path(
+                    json!({"gears":{"driver":18,"follower":18+n,"speed":0.65}}),
+                    0.74,
+                    0.,
+                    1.8,
+                ),
+                path(
+                    json!({"ticks":{"count":n*10,"major":5,"inner":0.91}}),
+                    0.97,
+                    0.,
+                    2.,
+                ),
+            ],
+        ),
+        4 => {
+            let mut rim = circle(0.98);
+            rim["cut"] = offset_circle(Vec2::X * 0.32, 0.64)["outer"].take();
+            rim["reverse"] = true.into();
+            rim["seals"] = json!(&SEALS[..3]);
+            score(vec![rim], vec![polygon(n, 0.86, 0.)])
+        }
+        _ => {
+            let shape = match kind {
+                5 => json!({"star":{"tips":n,"inner":0.47}}),
+                6 => json!({"arches":{"lobes":n,"inner":0.56,"shoulder":0.85}}),
+                _ => json!({"hypotrochoid":{"lobes":n,"reach":1.8}}),
+            };
+            score(
+                vec![circle(0.96)],
+                vec![path(shape, 0.91, 90., 3.), polygon(n, 0.61, 90.)],
+            )
+        }
     };
-    let radius = 0.61 + 0.03 * f64::from(scale % 4);
-    arrange_rings(&mut score, radius, layers, lace);
-    let mut layout = Layout::default();
-    let tip = CROWN[tip as usize % CROWN.len()];
-    // Fixed four-byte choices per sector. Walk clockwise for outside tangents.
-    let (styles, _) = sectors.as_chunks::<4>();
-    for (i, &style) in (0..arms).zip(styles) {
-        let angle = start - step * f64::from(i);
-        layout.arm(i, angle, radius, width, tip, style);
-        layout.bridge(i, arms, angle, radius, style);
+    let drawing = &mut disc["rings"][0]["motif"]["drawing"];
+    if !matches!(kind, 3 | 4) {
+        drawing["border"] = true.into();
+        if nested {
+            let core = score(
+                vec![circle(0.95)],
+                vec![polygon(n + 1, 0.73, 0.), polygon(n + 1, 0.73, 30.)],
+            );
+            mount(&mut disc, "core", Vec2::ZERO, 0.22, 0.06, Some(core))["speed"] = (-0.53).into();
+        }
     }
-    score["children"] = layout.children.into();
-    score["links"] = layout.links.into();
-    score["bands"] = layout.bands.into();
-    Ok(serde_json::to_vec_pretty(&score)?)
+    disc
 }
 
-fn arrange_rings(score: &mut Value, radius: f64, layers: u8, lace: u8) {
-    let rings = score["rings"].as_array_mut().unwrap();
-    for (i, ring) in rings.iter_mut().take(3).enumerate() {
-        ring["radius"] = [radius - i as f64 * 0.065; 4].into();
-    }
-    rings[2]["motif"] = json!({"slice": LACE[lace as usize % LACE.len()]});
-    match layers % 3 {
-        0 => {
-            rings.remove(1);
-        }
-        1 => rings[1]["motif"] = json!("knot"),
-        _ => {}
+fn subtree(primary: bool, radius: f32, [a, b, c]: [u8; 3]) -> Value {
+    let n = 4 + c % 6;
+    if primary && a & 1 == 1 {
+        // A second, local trajectory inside the focal plate.
+        let mut group = score(vec![circle(0.97), circle(0.9)], vec![]);
+        chain(
+            &mut group,
+            [
+                (0.48, Some(local(b % 8, n, true))),
+                (0.29, Some(local((b % 8 + 3) % 8, n + 1, false))),
+                (0.14, None),
+            ],
+            spiral(Vec2::ZERO, f32::from(a), 246., [0.32, 0.72]),
+            (a & 4 != 0).then_some(0.03),
+        );
+        group
+    } else {
+        local(b % 8, n, primary || (radius > 0.3 && a & 1 == 1))
     }
 }
 
-#[derive(Default)]
-struct Layout {
-    children: Vec<Value>,
-    links: Vec<Value>,
-    bands: Vec<Value>,
-}
-
-impl Layout {
-    fn arm(
-        &mut self,
-        i: u8,
-        angle: f64,
-        radius: f64,
-        width: u8,
-        tip: &str,
-        [weight, depth, detail, seal]: [u8; 4],
-    ) {
-        let a = format!("arm{i}");
-        let (sin, cos) = angle.sin_cos();
-        // The perspective view has more room at the sides than below the moon.
-        let size = 0.16 + 0.03 * f64::from(weight % 3) + 0.07 * cos.abs();
-        let reach = radius + size + 0.07;
-        let x = cos * (reach + 0.09 * f64::from(width % 3)).min(1.14);
-        let y = sin * reach.min(if sin > 0. { 0.94 } else { 0.81 });
-        let mut disc = json!({
-            "id":a, "parent":"frame", "scale":size/radius,
-            "offset":[x/radius, y/radius, 0.14 + 0.06 * f64::from(depth % 3)],
-            "fold_deg":-12 - depth as i32 % 16,
-            "tile":TILES[detail as usize % TILES.len()]
-        });
-        if cos.abs() > 0.75 {
-            disc["finial"] = json!({"sprite":tip, "angle":angle});
+fn compose(k: &[u8; 32]) -> (&'static str, Value) {
+    // Two material bytes, nine layout choices, then three bytes per seat.
+    // Give sparse arrangements half weight since they pass screening more often.
+    let count = 3 + usize::from((k[2] % 9).div_ceil(2));
+    let family = k[3] % 4;
+    let axis = Vec2::from_angle((f32::from(k[4]) / 255. - 0.5) * 1.25);
+    let hub = axis * (f32::from(k[5]) / 255. - 0.5) * 0.68;
+    let mut base = match k[6] % 4 {
+        0 => score(
+            vec![],
+            vec![path(
+                json!({"polygon":{"sides":count,"opening":0.72}}),
+                0.94,
+                45.,
+                2.,
+            )],
+        ),
+        1 => {
+            let mut rim = circle(1.);
+            rim["cut"] = offset_circle(hub + axis * 0.32, 0.89)["outer"].take();
+            rim["fill"] = 0.18.into();
+            score(vec![rim], vec![])
         }
-        self.children.push(disc);
-
-        // Only wide seats can carry two readable seals. Keep their margins
-        // free of lettering and separate their centers along the tangent.
-        let twin = size > 0.225 && detail & 4 != 0;
-        for j in 0..=usize::from(twin) {
-            let shift = if twin { j as f64 - 0.5 } else { 0. };
-            self.children.push(json!({
-                "id":format!("{a}-{j}"), "parent":a,
-                "offset":[-shift * sin, shift * cos, 0.09],
-                "scale":if twin { 0.42 } else { 0.73 },
-                "seal":SEALS[(seal as usize + j) % SEALS.len()],
-                "speed":if i % 2 == 0 { 0.12 } else { -0.12 }
-            }));
-        }
-        if !twin && self.bands.len() < 4 {
-            self.bands
-                .push(json!({"seat":a,"tracks":[a,a,a,a],"angle":angle,"scale":0.88}));
+        2 => score(
+            vec![offset_circle(hub, 0.81), circle(1.)],
+            vec![polygon(3, 0.98, 90.)],
+        ),
+        _ => score(vec![offset_circle(hub, 0.5)], vec![]),
+    };
+    if k[7] & 1 != 0 {
+        let mut halo = plane(
+            json!({"regions":[circle(1.),circle(0.965)]}),
+            0.,
+            f32::from(k[4]),
+        );
+        halo["fold_deg"] = json!([26, 58, -63, 38]);
+        base["rings"].as_array_mut().unwrap().push(halo);
+    }
+    base["rings"][0]["fold_deg"] = json!([0, 12, -18, 8]);
+    let curl = spiral(
+        hub,
+        f32::from(k[8]),
+        140. + f32::from(k[9]) * 0.65,
+        [0.63, 1.07],
+    );
+    let main = 0.39 + f32::from(k[10] % 28) * 0.01;
+    let (seats, _) = k[11..].as_chunks::<3>();
+    for (i, &[a, b, c]) in seats.iter().take(count).enumerate() {
+        let t = (i as f32 - 1.) / (count - 2) as f32;
+        let reach = 0.62 + f32::from(b) * 0.0017;
+        let side = if i % 2 == 0 { 1. } else { -1. };
+        let at = if i == 0 {
+            hub
+        } else {
+            match family {
+                0 => curl(t),
+                1 => axis * (2. * t - 1.) * 1.07 + axis.perp() * side * reach * 0.55,
+                2 => hub + axis.rotate(Vec2::from_angle(f32::from(a) * 0.025)) * reach,
+                _ => axis * side * reach + axis.perp() * (t - 0.5) * 1.24,
+            }
+        };
+        let radius = if i == 0 {
+            main
+        } else if i == count - 1 {
+            0.12
+        } else {
+            0.16 + f32::from(c % 23) * 0.01
+        };
+        let child = (i != count - 1).then(|| subtree(i == 0, radius, [a, b, c]));
+        let seat = mount(&mut base, &format!("node{i}"), at, radius, 0.06, child);
+        let sign = if a & 2 == 0 { 1. } else { -1. };
+        seat["speed"] = (sign * (0.08 + f32::from(c) * 0.001)).into();
+        seat["axis_deg"] = a.into();
+        seat["fold_delta_deg"] = json!([0, sign * 25., -sign * 38., sign * 15.]);
+        seat["unfold"] = json!([
+            [0, 0, 0],
+            [0, 0, sign * 0.12],
+            [0, 0, -sign * 0.18],
+            [0, 0, 0]
+        ]);
+        if i > 0 && a % 4 != 0 {
+            let from = if a & 4 == 0 { 0 } else { i - 1 };
+            let mut link =
+                json!({"from":format!("node{from}"),"to":format!("node{i}"),"power":"always"});
+            if a & 8 != 0 {
+                link["power"] = json!({"lace":[true,false,true,false]});
+            }
+            if a & 16 != 0 {
+                link["route"] = json!({"beam":{"gauge":0.035}});
+            } else {
+                link["bend"] = 0.12.into();
+            }
+            base["links"].as_array_mut().unwrap().push(link);
         }
     }
-
-    fn link(&mut self, from: &str, to: &str, bend: f64) {
-        self.links
-            .push(json!({"from":from, "to":to, "power":"always", "bend":bend}));
-    }
-
-    fn bridge(
-        &mut self,
-        i: u8,
-        arms: u8,
-        angle: f64,
-        radius: f64,
-        [weight, depth, detail, _]: [u8; 4],
-    ) {
-        let step = TAU / f64::from(arms);
-        let a = format!("arm{i}");
-        let b = format!("arm{}", (i + 1) % arms);
-        // In dense sectors the hub tangent would cross an intervening seal.
-        // Reserve one clear approach to the hub even on a closed rim.
-        let anchor = i + 1 == arms;
-        let gap = arms < 6 && (arms < 4 || !anchor) && depth & 8 != 0;
-        let rim = arms > 2 && detail & 8 != 0;
-        if anchor || (!gap && (!rim || weight & 4 != 0)) {
-            self.link("frame", &b, 0.08);
-        }
-        if gap {
-            let mid = angle - step * 0.5;
-            let id = format!("gap{i}");
-            self.children.push(json!({
-                "id":id, "parent":"frame", "scale":0.115/radius,
-                "offset":[1.38 * mid.cos(), 1.23 * mid.sin(), 0.09],
-                "seal":SEALS[weight as usize % SEALS.len()]
-            }));
-            self.link(&a, &id, 0.12);
-            self.link(&id, &b, 0.12);
-        } else if rim {
-            self.link(&a, &b, step * 0.19);
-        }
-    }
+    (
+        ["spiral", "zigzag", "scatter", "flanks"][usize::from(family)],
+        base,
+    )
 }
