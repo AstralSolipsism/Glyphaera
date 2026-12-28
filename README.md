@@ -82,6 +82,31 @@ target/debug/native target/trine
 
 装包时校验挂位与图集用途。直接读取 Rust 姿态的调用方可用 `pose.core()` 取得月框。`rings`、`satellites` 和定帧 `spin` 改为变长列表，`satellites` 先列专用位置再列自由子阵。`iris` 和 `bowl` 随对应构件可选，`links()`、`bands()`、`orbits()`、`signets()` 返回迭代器。
 
+## 在环面上切割和穿插
+
+[五份独立构型](crates/rig/drawings) 共用上面的图集和原生程序。把下例中的 `tide` 换成另一份文件名即可切换。按 **1 → 2** 观察连续变化。将 `rings[0].motif.drawing.wireframe` 设为 `true` 后重新加载，可去掉填充、印纹和角饰，保留边界、印位、断口和遮挡。做同机位对照时用 `Scene::with_formation` 在同一秒采样两态，常规定帧导出各态的时钟不同。
+
+```sh
+mkdir -p target/drawing
+cp target/glyphaera/atlas.json target/glyphaera/atlas.png target/drawing/
+cp crates/rig/drawings/tide.json target/drawing/formation.json
+target/debug/native target/drawing
+```
+
+| 构型 | 调整项 | 观察点 |
+| --- | --- | --- |
+| `tide` | 主盘切圆半径 0.71 → 0.81，圆心移向右上 | 闭孔张开，五印重排，斜轴只在余区背后消失 |
+| `eclipse` | 切圆由右下移至右上 | 七印沿新月渐缩，开口一侧留空 |
+| `corners` | 方框外接半径 0.87 → 0.73，转角 45° → 31° | 四角锚随顶点移动，每锚两枚角饰镜像相对 |
+| `fold` | 斜带 21° → 44° | 八边框断口保留，折带尖端出框，盘孔透出带身 |
+| `weave` | 星尖 −22.5° → −14°，瓣径 0.95 → 0.87 | 沿星线逐交点交替上下，只有下穿段留缝 |
+
+`drawing` 在环的自转平面内构图，长度以该环半径为单位。首环采用它时省去默认藤蔓，末环采用它时省去月体与徽记。圆的 `x / y / radius` 和路径的 `scale / angle_deg` 都按四态插值，原点为环心。每帧在局部平面求交，再一起翻折和投影。
+
+- `regions` 每项从 `outer` 圆盘减去可选的 `cut` 圆盘。相离保留整盘，完全覆盖时余区为空。`fill` 为 0–1 的填充强度。`seals` 使用子印目录，按最大印位预留边距，再沿可用弧分配渐缩圆位。
+- `paths` 的 `width` 用像素。`polygon` 按外接圆布点，`opening` 是首边居中断开的比例，`anchor` 是角锚半径与外接半径之比。`fold` 按点列连线，首尾重合时闭合。`star` 和 `petals` 分别生成尖角与曲瓣，`inner` 是内外径比。
+- `behind` 按从零起算的区域下标裁掉被遮住的线段，孔内仍可见。`weave.with` 引用前面一条路径的下标，沿当前路径从首个交点下穿开始交替，`gap` 是沿下穿线向两边各退让的长度。适用于横穿的交点，共线重叠不计入穿插。
+
 ## 按种子出样
 
 `draw::generate(seed: u64)` 输出可直接编辑的四态 JSON 字节。生成器沿用 `trine.json` 的运动轨道，选择 3 或 4 层主环，在 2–6 个方向布置子阵。两侧可伸得更远，底部给透视和桥弧留空。大盘可沿切线并排挂两枚子印，小盘只挂一枚。相邻盘可沿外缘直连、经小印转接或各自接回主环。选材与装包共用同一组图元清单。

@@ -25,6 +25,7 @@ const CORONA = 12.;
 const CREST = 13.;
 const FEATHER = 17.;
 const SWIFT = 18.;
+const REGION = 19.;
 const ICE = vec3f(0.17,0.56,1.);
 const GOLD = vec3f(1.,0.54,0.13);
 
@@ -129,6 +130,18 @@ fn shade(in:Fragment) -> vec4f {
 
     if q.x < 0.5 {
         return vec4f(silver,weight*stroke(p.y,q.y,1.));
+    }
+    if q.x == REGION {
+        // Difference of two discs in outer-radius units. The missing area
+        // contributes neither pigment nor an opaque background.
+        var edge = r-1.;
+        if q.w > 0. {
+            edge = max(edge,q.w-length(p-q.yz));
+        }
+        let pixel = max(length(vec2f(dpdx(edge),dpdy(edge))),0.00001);
+        let rim = stroke(edge,1.85,pixel);
+        let wash = (1.-smoothstep(-pixel,0.,edge))*in.ink.a;
+        return vec4f(silver,fade*max(rim,wash));
     }
     if q.x == CORONA {
         // A narrow leading edge and a fading arc in the disc's own plane.

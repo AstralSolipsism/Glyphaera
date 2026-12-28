@@ -1,0 +1,18 @@
+{
+  "tilt_deg": [0,0,0,0], "arc_turns": [0,0,0,0], "shell_xyz_deg": [0,0,0],
+  "rings": [{
+    "radius": [1,1,1,1], "depth": [0,0,0,0], "offset": 0, "height": 0,
+    "fold_deg": [0,0,0,0], "axis_deg": 0, "speed": 0, "twist": 0,
+    "motif": {"drawing": {
+      "regions": [
+        {"outer":{"radius":[0.395,0.395,0.395,0.395]},"cut":{"radius":[0.32,0.32,0.32,0.32],"x":[0.12,-0.1,0.15,0.09],"y":[0.08,0.12,-0.12,-0.09]},"fill":0.52},
+        {"outer":{"radius":[0.14,0.14,0.14,0.14]},"fill":0.15,"seals":["gate","latch","lyre","oracle"]}
+      ],
+      "paths": [
+        {"shape":{"polygon":{"sides":4,"anchor":0.154}},"scale":[0.87,0.73,0.92,0.8],"width":4,"angle_deg":[45,31,53,15]},
+        {"shape":{"polygon":{"sides":4}},"scale":[0.99,0.84,1.02,0.9],"width":2,"angle_deg":[0,-14,8,-30]},
+        {"shape":{"polygon":{"sides":4}},"scale":[0.68,0.608,0.72,0.64],"width":1.5,"angle_deg":[45,31,53,15]}
+      ]
+    }}
+  }]
+}

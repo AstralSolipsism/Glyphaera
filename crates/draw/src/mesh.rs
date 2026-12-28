@@ -5,6 +5,7 @@ use bevy::math::{Vec2, Vec3, Vec4, Vec4Swizzles};
 use rig::{Disc, Link, Motif, Pose};
 use std::{collections::BTreeMap, f32::consts::TAU};
 
+mod drawing;
 mod lights;
 mod ornaments;
 
@@ -96,6 +97,11 @@ pub fn validate(sprites: &Sprites, formation: &rig::Formation) -> Result<()> {
     }
     // Each role reuses the same validated atlas catalog as the score.
     for motif in formation.motifs() {
+        if let Motif::Drawing(drawing) = motif {
+            for key in drawing.regions.iter().flat_map(|r| &r.seals) {
+                ensure!(SEALS.contains(&key.as_str()), "not a seal: {key}");
+            }
+        }
         if let Motif::Slice(key) = motif {
             ensure!(LACE.contains(&key.as_str()), "not a lace slice: {key}");
         }
@@ -280,7 +286,10 @@ impl Batch {
 
     pub fn build(&mut self, pose: &Pose, size: [u32; 2]) -> &[Vertex] {
         let mut pen = self.pen(pose, size);
-        pen.vine(pose, 0);
+        let vines = !matches!(pose.formation.motifs().next(), Some(Motif::Drawing(_)));
+        if vines {
+            pen.vine(pose, 0);
+        }
         for (i, (&d, motif)) in pose.rings.iter().zip(pose.formation.motifs()).enumerate() {
             pen.bias = pen.planes[i].bias;
             pen.ring_face(d, i, motif, pose);
@@ -290,6 +299,7 @@ impl Batch {
                 pen.corona(d, 0.45 * pen.sweep + 2.6 * opening);
             }
             match motif {
+                Motif::Drawing(drawing) => pen.drawing(d, drawing, pose),
                 Motif::Spokes => pen.spokes(d),
                 Motif::Letters => pen.inscription(d, LETTERS, 12),
                 Motif::Slice(key) => pen.lace(d, &pen.sprites[key], 1., pose.crests[0]),
@@ -304,11 +314,13 @@ impl Batch {
                 Motif::Star => pen.star(d, 7),
                 Motif::Bezel => pen.bezel(d, pose),
             }
-            if i == 2.min(pose.rings.len() - 1) {
+            if vines && i == 2.min(pose.rings.len() - 1) {
                 pen.vine(pose, 1);
             }
         }
-        pen.vine(pose, 2);
+        if vines {
+            pen.vine(pose, 2);
+        }
         pen.bias = 0.;
         for link in pose.links() {
             pen.bridge(link);
@@ -325,24 +337,26 @@ impl Batch {
         }
         pen.bands(pose);
         pen.bias = 0.;
-        let core = pose.core();
-        pen.dial(
-            Disc {
-                radius: 0.285,
-                ..core
-            },
-            [3., pose.moon, pose.crests[0], pose.seconds],
-        );
-        for (i, (key, weight)) in CRESTS.into_iter().zip(pose.crests).enumerate() {
-            if weight > 0. {
-                let s = &pen.sprites[key];
-                let p = unit_square().map(|xy| core.point(xy * 0.246));
-                pen.quad(
-                    p,
-                    s.uv,
-                    pose.moon,
-                    [CREST + i as f32, s.px_range, weight, pose.noise],
-                );
+        if !matches!(pose.formation.motifs().last(), Some(Motif::Drawing(_))) {
+            let core = pose.core();
+            pen.dial(
+                Disc {
+                    radius: 0.285,
+                    ..core
+                },
+                [3., pose.moon, pose.crests[0], pose.seconds],
+            );
+            for (i, (key, weight)) in CRESTS.into_iter().zip(pose.crests).enumerate() {
+                if weight > 0. {
+                    let s = &pen.sprites[key];
+                    let p = unit_square().map(|xy| core.point(xy * 0.246));
+                    pen.quad(
+                        p,
+                        s.uv,
+                        pose.moon,
+                        [CREST + i as f32, s.px_range, weight, pose.noise],
+                    );
+                }
             }
         }
         self.vertices.clear();
@@ -677,6 +691,7 @@ impl Pen<'_> {
     fn ring_face(&mut self, d: Disc, i: usize, motif: &Motif, pose: &Pose) {
         // silver.wgsl selects the dial by motif. Only the pulse follows stack order.
         let (slot, detail) = match motif {
+            Motif::Drawing(_) => return,
             Motif::Spokes => (0., pose.arc),
             Motif::Letters => (1., pose.mask),
             Motif::Lace | Motif::Slice(_) => (2., pose.arc),

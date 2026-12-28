@@ -66,6 +66,121 @@ pub enum Motif {
     Knot,
     Star,
     Bezel,
+    Drawing(Drawing),
+}
+
+/// All coordinates are in the spinning mount's local plane, in units of its radius.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Drawing {
+    #[serde(default)]
+    pub wireframe: bool,
+    #[serde(default)]
+    pub regions: Vec<Region>,
+    #[serde(default)]
+    pub paths: Vec<Path>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Circle {
+    #[serde(default)]
+    pub x: [f32; 4],
+    #[serde(default)]
+    pub y: [f32; 4],
+    pub radius: [f32; 4],
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Region {
+    pub outer: Circle,
+    pub cut: Option<Circle>,
+    #[serde(default)]
+    pub fill: f32,
+    #[serde(default)]
+    pub seals: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Path {
+    pub shape: Shape,
+    pub scale: [f32; 4],
+    #[serde(default)]
+    pub angle_deg: [f32; 4],
+    pub width: f32,
+    #[serde(default)]
+    pub behind: Vec<usize>,
+    pub weave: Option<Weave>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub enum Shape {
+    Polygon {
+        sides: u8,
+        #[serde(default)]
+        opening: f32,
+        #[serde(default)]
+        anchor: f32,
+    },
+    Fold(Vec<[f32; 2]>),
+    Star {
+        tips: u8,
+        inner: f32,
+    },
+    Petals {
+        lobes: u8,
+        inner: f32,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Weave {
+    pub with: usize,
+    pub gap: f32,
+}
+
+impl Drawing {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.regions.is_empty() || !self.paths.is_empty(),
+            "empty drawing"
+        );
+        for region in &self.regions {
+            ensure!(
+                std::iter::once(&region.outer)
+                    .chain(&region.cut)
+                    .all(|c| c.radius.iter().all(|&r| r > 0.))
+                    && (0.0..=1.).contains(&region.fill),
+                "invalid region radius or fill"
+            );
+        }
+        for (i, path) in self.paths.iter().enumerate() {
+            let valid = match &path.shape {
+                Shape::Polygon {
+                    sides,
+                    opening,
+                    anchor,
+                } => *sides >= 3 && (0.0..1.).contains(opening) && *anchor >= 0.,
+                Shape::Fold(points) => points.len() >= 2,
+                Shape::Star { tips, inner } | Shape::Petals { lobes: tips, inner } => {
+                    *tips >= 3 && *inner > 0. && *inner < 1.
+                }
+            };
+            ensure!(
+                valid
+                    && path.width > 0.
+                    && path.scale.iter().all(|&s| s > 0.)
+                    && path.behind.iter().all(|&j| j < self.regions.len())
+                    && path.weave.as_ref().is_none_or(|w| w.with < i && w.gap > 0.),
+                "invalid drawing path or reference at {i}"
+            );
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -210,6 +325,9 @@ impl Formation {
         );
         let mounts = &mut data.mounts;
         for (i, ring) in data.rings.iter().enumerate() {
+            if let Motif::Drawing(drawing) = &ring.motif {
+                drawing.validate()?;
+            }
             let name = ring
                 .id
                 .as_deref()

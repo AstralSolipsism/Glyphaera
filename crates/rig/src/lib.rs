@@ -1,7 +1,10 @@
 mod formation;
 
 use bevy::prelude::*;
-pub use formation::{Chain, Child, DEFAULT_FORMATION, DEFINITION, Finial, Formation, Motif, Phase};
+pub use formation::{
+    Chain, Child, Circle, DEFAULT_FORMATION, DEFINITION, Drawing, Finial, Formation, Motif, Path,
+    Phase, Shape,
+};
 use formation::{Mount, Power};
 use std::f32::consts::TAU;
 
@@ -400,6 +403,10 @@ pub struct Link {
 }
 
 impl Pose {
+    pub fn radius(&self, values: [f32; 4]) -> f32 {
+        sample_radius(self.layout, values, 0.)
+    }
+
     pub fn core(&self) -> Disc {
         *self.rings.last().unwrap()
     }

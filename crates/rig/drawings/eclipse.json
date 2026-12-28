@@ -1,0 +1,12 @@
+{
+  "tilt_deg": [0,0,0,0], "arc_turns": [0,0,0,0], "shell_xyz_deg": [0,0,0],
+  "rings": [{
+    "radius": [1,1,1,1], "depth": [0,0,0,0], "offset": 0, "height": 0,
+    "fold_deg": [0,0,0,0], "axis_deg": 0, "speed": 0, "twist": 0,
+    "motif": {"drawing": {
+      "regions": [
+        {"outer":{"radius":[1,1,1,1]},"cut":{"radius":[0.91,0.84,0.85,0.81],"x":[0.46,0.28,0.33,-0.46],"y":[-0.24,0.48,0.23,0.05]},"fill":0.24,"seals":["oracle","iris","gate","trident","lyre","latch","eclipse"]}
+      ]
+    }}
+  }]
+}
