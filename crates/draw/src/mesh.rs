@@ -12,6 +12,8 @@ mod lights;
 mod ornaments;
 #[cfg(test)]
 mod routes;
+#[cfg(test)]
+mod styles;
 
 type Sprites = BTreeMap<String, Sprite>;
 const LETTERS: [&str; 9] = ["L", "U", "N", "A", "A", "S", "T", "R", "A"];
@@ -523,59 +525,6 @@ fn fixture_batch() -> Batch {
 }
 
 #[test]
-fn styles_preserve_seats_and_light_only_existing_ink() -> Result<()> {
-    for (name, score) in crate::studies()? {
-        let mut reference = None;
-        for style in [rig::Style::Frost, rig::Style::Amber] {
-            let mut dressed = score.clone();
-            crate::dress(&mut dressed, style)?;
-            let pack = fixture_pack(&serde_json::to_vec(&dressed)?)?;
-            let pose = rig::Rig::with_formation(rig::Phase::New, pack.formation).pose(2.75);
-            let mut batch = Batch::new(pack.atlas.sprites);
-            let vertices = batch.build(&pose, crate::POSTER_SIZE);
-            let lines: Vec<_> = vertices
-                .iter()
-                .filter(|v| v.params[0] == 0.)
-                .map(|v| v.clip)
-                .collect();
-            assert!(!lines.is_empty(), "{name}");
-            assert_eq!(
-                reference.get_or_insert_with(|| lines.clone()),
-                &lines,
-                "{name}"
-            );
-            assert!(
-                vertices
-                    .iter()
-                    .all(|v| !matches!(v.params[0], FLARE | CORONA))
-            );
-            if name == "cluster" {
-                assert!(
-                    pose.formation
-                        .children()
-                        .iter()
-                        .all(|c| c.seal.is_some() == c.instance.is_none())
-                );
-                assert!(vertices.iter().any(|v| v.params[0] == INTAGLIO
-                    && v.params[2] > 0.
-                    && v.params[3] == f32::from(style == rig::Style::Amber)));
-            }
-            if name == "window" {
-                let seals = &dressed["rings"][0]["motif"]["drawing"]["regions"][0]["seals"];
-                let unique: std::collections::BTreeSet<_> = seals
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|v| v.as_str().unwrap())
-                    .collect();
-                assert_eq!(unique.len(), 5);
-            }
-        }
-    }
-    Ok(())
-}
-
-#[test]
 fn configured_motif_and_chain_change_the_vertex_batch() {
     let mut batch = fixture_batch();
     let mut vertices = |config: &serde_json::Value| {
@@ -590,6 +539,16 @@ fn configured_motif_and_chain_change_the_vertex_batch() {
     assert!(letters > original);
     config["satellites"][3]["chain"]["count"] = 3.into();
     assert!(vertices(&config) > letters);
+}
+
+#[cfg(test)]
+fn sprite_params(batch: &Batch, key: &str, kind: f32) -> Option<[f32; 4]> {
+    let uv = &batch.sprites[key].uv[..2];
+    batch
+        .vertices
+        .iter()
+        .find(|v| v.params[0] == kind && v.uv == uv && v.ink[3] > 0.)
+        .map(|v| v.params)
 }
 
 #[test]
@@ -618,17 +577,11 @@ fn configured_faces_and_ornaments_follow_their_motifs() {
         }
         batch
     };
-    let sprite = |batch: &Batch, key: &str, kind| {
-        let uv = &batch.sprites[key].uv[..2];
-        batch
-            .vertices
-            .iter()
-            .find(|v| v.params[0] == kind && v.uv == uv && v.ink[3] > 0.)
-            .unwrap_or_else(|| panic!("missing {key}"))
-            .params
-    };
     let mut config: serde_json::Value =
         serde_json::from_slice(include_bytes!("../../rig/trine.json")).unwrap();
+    let sprite = |batch: &Batch, key: &str, kind| {
+        sprite_params(batch, key, kind).unwrap_or_else(|| panic!("missing {key}"))
+    };
     let trine = render(&config, &[0., 1., 2., 5.]);
     assert!(sprite(&trine, "rosette", 5.)[2] > 0.);
     sprite(&trine, "chart", 7.);
