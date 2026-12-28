@@ -259,6 +259,10 @@ pub struct Child {
     pub id: String,
     pub parent: String,
     pub offset: [f32; 3],
+    #[serde(default)]
+    pub shift: [[f32; 2]; 4],
+    #[serde(default)]
+    pub face: Face,
     pub scale: f32,
     #[serde(default)]
     pub fold_deg: f32,
@@ -268,6 +272,18 @@ pub struct Child {
     pub seal: Option<String>,
     pub tile: Option<String>,
     pub finial: Option<Finial>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub enum Face {
+    #[default]
+    Glass,
+    Plate,
+    Dot,
+    Open {
+        gap_deg: f32,
+    },
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -301,12 +317,42 @@ pub(super) enum Power {
     Crest(Phase),
 }
 
+#[derive(Debug, Default, PartialEq, Deserialize)]
+#[serde(
+    deny_unknown_fields,
+    rename_all = "snake_case",
+    bound(deserialize = "T: Deserialize<'de>")
+)]
+pub enum Route<T> {
+    #[default]
+    Tangent,
+    Beam {
+        #[serde(default)]
+        gauge: f32,
+        #[serde(default)]
+        branches: Vec<Branch<T>>,
+    },
+    Arc {
+        via: T,
+        width: f32,
+    },
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Branch<T> {
+    pub at: f32,
+    pub to: T,
+}
+
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Connection {
     pub from: String,
     pub to: String,
     pub power: Power,
+    #[serde(default)]
+    pub route: Route<String>,
     #[serde(default)]
     pub bend: f32,
     #[serde(default)]
@@ -364,6 +410,13 @@ impl TryFrom<Layout> for Formation {
                 child.parent
             );
             ensure!(child.scale > 0., "invalid scale for {}", child.id);
+            if let Face::Open { gap_deg } = child.face {
+                ensure!(
+                    gap_deg > 0. && gap_deg < 360.,
+                    "invalid opening on {}",
+                    child.id
+                );
+            }
             if let Some(instance) = &child.instance {
                 ensure!(
                     data.formations.contains_key(&instance.formation),
@@ -402,13 +455,27 @@ impl TryFrom<Layout> for Formation {
             );
         }
         for link in &data.links {
+            let valid = match &link.route {
+                Route::Tangent => [link.bend, link.bend + link.shell_add]
+                    .iter()
+                    .all(|b| (0.0..=FRAC_PI_2).contains(b)),
+                Route::Beam { gauge, branches } => {
+                    *gauge >= 0.
+                        && branches
+                            .iter()
+                            .all(|b| b.at > 0. && b.at < 1. && mounts.contains_key(&b.to))
+                }
+                Route::Arc { via, width } => {
+                    *width > 0. && mounts.contains_key(via) && via != &link.from && via != &link.to
+                }
+            };
             ensure!(
                 mounts.contains_key(&link.from)
                     && mounts.contains_key(&link.to)
                     && link.from != link.to
-                    && [link.bend, link.bend + link.shell_add]
-                        .iter()
-                        .all(|b| (0.0..=FRAC_PI_2).contains(b)),
+                    && valid
+                    && (matches!(link.route, Route::Tangent)
+                        || (link.bend == 0. && link.shell_add == 0.)),
                 "invalid bridge endpoints or sweep"
             );
         }

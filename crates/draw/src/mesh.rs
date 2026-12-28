@@ -2,7 +2,7 @@ use crate::{Bridge, Camera, GAUGE};
 use anyhow::{Result, ensure};
 use atlas::{Kind, Sprite};
 use bevy::math::{Vec2, Vec3, Vec4, Vec4Swizzles};
-use rig::{Disc, Link, Motif, Pose};
+use rig::{Disc, Link, Motif, Pose, Route};
 use std::{collections::BTreeMap, f32::consts::TAU};
 
 mod drawing;
@@ -10,6 +10,8 @@ mod drawing;
 mod instances;
 mod lights;
 mod ornaments;
+#[cfg(test)]
+mod routes;
 
 type Sprites = BTreeMap<String, Sprite>;
 const LETTERS: [&str; 9] = ["L", "U", "N", "A", "A", "S", "T", "R", "A"];
@@ -39,6 +41,8 @@ const LUNATION: f32 = 10.;
 const INTAGLIO: f32 = 11.;
 const CORONA: f32 = 12.;
 const CREST: f32 = 13.;
+const PLATE: f32 = 20.;
+const BEAM: f32 = 21.;
 
 fn lace_sectors(span: f32) -> Option<u32> {
     [4, 6]
@@ -364,7 +368,10 @@ impl Batch {
         let View { pose, base, .. } = view;
         let mut pen = self.pen(view, size);
         let origin = pen.bias;
-        let vines = !matches!(pose.formation.motifs().next(), Some(Motif::Drawing(_)));
+        let (vines, wire) = match pose.formation.motifs().next() {
+            Some(Motif::Drawing(d)) => (false, d.wireframe),
+            _ => (true, false),
+        };
         if vines {
             pen.vine(pose, 0);
         }
@@ -400,8 +407,8 @@ impl Batch {
             pen.vine(pose, 2);
         }
         pen.bias = origin;
-        for link in pose.links() {
-            pen.bridge(link);
+        for (link, route) in pose.routes() {
+            pen.route(link, route, wire);
         }
         if !pose.satellites.is_empty() {
             pen.bias = pen.planes[base + pose.rings.len()].bias;
@@ -848,17 +855,102 @@ impl Pen<'_> {
         );
     }
 
-    fn bridge(&mut self, link: Link) {
-        let weight = link.weight;
-        if weight <= 0. {
+    fn route(&mut self, link: Link, route: Route<Disc>, wire: bool) {
+        if link.weight <= 0. {
             return;
         }
+        let (a, b, w) = (link.start.center, link.end.center, link.weight);
+        match route {
+            Route::Tangent => self.bridge(link, wire),
+            Route::Beam { gauge, branches } => {
+                self.beam(a, b, link.start.rotation * Vec3::Z, gauge, w);
+                for branch in branches {
+                    self.line(
+                        a.lerp(b, branch.at),
+                        branch.to.center,
+                        w.min(branch.to.opacity),
+                        1.5,
+                    );
+                }
+            }
+            Route::Arc { via, width } => {
+                self.arc(a, via.center, b, w.min(via.opacity), width);
+            }
+        }
+    }
+
+    // Keep the entire span. Partition and the foreground plates determine
+    // which parts of both rails survive in the current camera.
+    fn beam(&mut self, a: Vec3, b: Vec3, normal: Vec3, gauge: f32, weight: f32) {
+        if gauge == 0. {
+            self.line(a, b, weight, 1.5);
+            return;
+        }
+        let side = normal
+            .cross(b - a)
+            .try_normalize()
+            .unwrap_or_else(|| normal.any_orthonormal_vector())
+            * (gauge * 0.5);
+        self.quad(
+            [a - side, b - side, b + side, a + side],
+            [0.; 4],
+            weight,
+            [BEAM, 0., 0., 0.],
+        );
+        for offset in [side, -side] {
+            self.line(a + offset, b + offset, weight, 1.35);
+        }
+    }
+
+    fn arc(&mut self, a: Vec3, via: Vec3, b: Vec3, weight: f32, width: f32) {
+        let u = via - a;
+        let v = b - a;
+        let n = u.cross(v);
+        if n.length_squared() <= 1e-8 * u.length_squared() * v.length_squared() {
+            self.line(a, via, weight, width);
+            self.line(via, b, weight, width);
+            return;
+        }
+        // Circumcenter in the three moving mounts' plane. Split at the
+        // middle seat so even the major arc passes through it exactly.
+        let center = a
+            + (v.cross(n) * u.length_squared() + n.cross(u) * v.length_squared())
+                / (2. * n.length_squared());
+        let normal = n.normalize();
+        for (start, end) in [(a, via), (via, b)] {
+            let radius = start - center;
+            let tangent = normal.cross(radius);
+            let chord = end - center;
+            let sweep = tangent.dot(chord).atan2(radius.dot(chord)).rem_euclid(TAU);
+            let mut prev = start;
+            for i in 1..=48 {
+                let (sin, cos) = (sweep * i as f32 / 48.).sin_cos();
+                let next = if i == 48 {
+                    end
+                } else {
+                    start + radius * (cos - 1.) + tangent * sin
+                };
+                let fringe = (next - prev).normalize_or_zero() / self.size.y;
+                self.line(prev - fringe, next + fringe, weight, width);
+                prev = next;
+            }
+        }
+    }
+
+    fn bridge(&mut self, link: Link, wire: bool) {
+        let weight = link.weight;
         let bridge = Bridge::arc(link.start, link.end, link.bend);
         let width = if link.bend > 0. { 2.4 } else { 1.35 };
         let progress = (self.turns + link.start.spin / TAU).rem_euclid(1.);
-        let power = self.sweep * weight * (4. * progress * (1. - progress)).powi(2);
+        let power = if wire {
+            0.
+        } else {
+            self.sweep * weight * (4. * progress * (1. - progress)).powi(2)
+        };
         let mut pair = bridge.rails(0.);
-        self.cap(link.start, pair, weight);
+        if !wire {
+            self.cap(link.start, pair, weight);
+        }
         for n in 1..=40 {
             let next = bridge.rails(n as f32 / 40.);
             self.line(pair[0], next[0], weight * 0.85, 0.85);
@@ -866,7 +958,9 @@ impl Pen<'_> {
             self.line(pair[1], next[1], weight, width + 3. * power * trail);
             pair = next;
         }
-        self.cap(link.end, pair, weight);
+        if !wire {
+            self.cap(link.end, pair, weight);
+        }
         if power > 0. {
             let [l, r] = bridge.rails(progress);
             self.flare((l + r) * 0.5, 0.12, power);
