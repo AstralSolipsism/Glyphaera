@@ -48,6 +48,7 @@ impl Pack {
             include_bytes!("lib.rs"),
             include_bytes!("geometry.rs"),
             include_bytes!("mesh.rs"),
+            include_bytes!("mesh/drawing.rs"),
             include_bytes!("mesh/ornaments.rs"),
             include_bytes!("mesh/lights.rs"),
             include_bytes!("renderer.rs"),

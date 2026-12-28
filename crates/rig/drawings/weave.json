@@ -1,0 +1,18 @@
+{
+  "tilt_deg": [0,0,0,0], "arc_turns": [0,0,0,0], "shell_xyz_deg": [0,0,0],
+  "rings": [{
+    "radius": [1,1,1,1], "depth": [0,0,0,0], "offset": 0, "height": 0,
+    "fold_deg": [0,0,0,0], "axis_deg": 0, "speed": 0, "twist": 0,
+    "motif": {"drawing": {
+      "regions": [
+        {"outer":{"radius":[0.23,0.23,0.23,0.23]},"cut":{"radius":[0.18,0.18,0.18,0.18],"x":[0.04,0.04,0.04,0.04],"y":[0.02,0.02,0.02,0.02]},"fill":0.5,"seals":["lyre","oracle","latch","gate","trident","iris","eclipse","chalice"]}
+      ],
+      "paths": [
+        {"shape":{"petals":{"lobes":8,"inner":0.6}},"scale":[0.95,0.87,0.98,0.88],"width":5},
+        {"shape":{"star":{"tips":8,"inner":0.41}},"scale":[1.04,0.95,1,0.97],"width":3.25,"angle_deg":[-22.5,-14,-28,-19],"weave":{"with":0,"gap":0.036}},
+        {"shape":{"polygon":{"sides":4}},"scale":[0.39,0.39,0.39,0.39],"width":1.6,"angle_deg":[45,45,45,45]},
+        {"shape":{"polygon":{"sides":4}},"scale":[0.39,0.39,0.39,0.39],"width":1.6}
+      ]
+    }}
+  }]
+}
