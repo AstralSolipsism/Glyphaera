@@ -1,0 +1,18 @@
+{
+  "tilt_deg": [0,0,0,0], "arc_turns": [0,0,0,0], "shell_xyz_deg": [0,0,0],
+  "rings": [{
+    "radius": [1,1,1,1], "depth": [0,0,0,0], "offset": 0, "height": 0,
+    "fold_deg": [0,0,0,0], "axis_deg": 0, "speed": 0, "twist": 0,
+    "motif": {"drawing": {
+      "regions": [
+        {"outer":{"radius":[0.99,0.99,0.99,0.99]}},
+        {"outer":{"radius":[0.86,0.86,0.86,0.86]}}
+      ],
+      "paths": [
+        {"shape":{"gears":{"driver":18,"follower":30,"speed":0.85}},"scale":[0.76,0.65,0.74,0.7],"width":1.6,"angle_deg":[0,15,64,-45]},
+        {"shape":{"ratchet":{"teeth":24,"inner":0.91}},"scale":[0.98,0.98,0.98,0.98],"width":2,"angle_deg":[0,24,-40,80]},
+        {"shape":{"ticks":{"count":120,"major":5,"inner":0.935}},"scale":[0.85,0.85,0.85,0.85],"width":1.65}
+      ]
+    }}
+  }]
+}

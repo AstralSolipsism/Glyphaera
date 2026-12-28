@@ -4,6 +4,7 @@ use rig::{Circle, Disc, Drawing, Path, Pose, Shape};
 use std::f32::consts::{PI, TAU};
 
 pub(super) const REGION: f32 = 19.;
+const REVERSE: f32 = 22.;
 const LOBE_STEPS: usize = 48;
 
 #[derive(Clone, Copy)]
@@ -83,6 +84,41 @@ impl Area {
     }
 }
 
+// Standard 20° involute sampled in module units. Leave a little backlash
+// between the flanks so both outlines remain legible at the pitch point.
+fn gear(edges: &mut Vec<[Vec2; 2]>, center: Vec2, teeth: u8, module: f32, angle: f32) {
+    let pitch = teeth as f32 * 0.5;
+    let pressure = 20_f32.to_radians();
+    let base = pitch * pressure.cos();
+    let root = pitch - 1.25;
+    let half = (PI * 0.25 - 0.10) / pitch + pressure.tan() - pressure;
+    let flank = |radius: f32| {
+        let roll = (base / radius).min(1.).acos();
+        half - (roll.tan() - roll)
+    };
+    let start = root.max(base);
+    let mut tooth = vec![polar(-flank(start), root * module)];
+    for j in 0..=4 {
+        let r = start + (pitch + 1. - start) * j as f32 / 4.;
+        if r > root {
+            tooth.push(polar(-flank(r), r * module));
+        }
+    }
+    for i in (0..tooth.len()).rev() {
+        tooth.push(Vec2::new(tooth[i].x, -tooth[i].y));
+    }
+    let mut prev = center + Vec2::from_angle(angle).rotate(*tooth.last().unwrap());
+    for i in 1..=teeth {
+        let axis = Vec2::from_angle(angle + PI * (i % teeth) as f32 / pitch);
+        for &p in &tooth {
+            let next = center + axis.rotate(p);
+            edges.push([prev, next]);
+            prev = next;
+        }
+    }
+    edges.push([center, center + polar(angle, root * module * 0.8)]);
+}
+
 struct Stroke {
     edges: Vec<[Vec2; 2]>,
     anchors: Vec<Disk>,
@@ -143,6 +179,62 @@ impl Stroke {
                     let [a, b] = edges[0];
                     edges[0][0] = a.lerp(b, 0.5 + opening * 0.5);
                     edges.push([a, a.lerp(b, 0.5 - opening * 0.5)]);
+                }
+            }
+            Shape::Knot { lobes, inner, .. } => {
+                let inner = pose.radius(*inner);
+                let n = *lobes as usize * LOBE_STEPS;
+                closed(n, &|i| {
+                    let wave = (TAU * (i % LOBE_STEPS) as f32 / LOBE_STEPS as f32).sin();
+                    let radius = inner + (1. - inner) * (0.5 + 0.5 * wave);
+                    polar(
+                        angle + 2. * TAU * (i % (n / 2)) as f32 / n as f32,
+                        scale * radius,
+                    )
+                });
+            }
+            Shape::Gears {
+                driver,
+                follower,
+                speed,
+            } => {
+                let (a, b) = (*driver as f32, *follower as f32);
+                let module = scale * 2. / (a + b);
+                let axis = polar(angle, module * 0.5);
+                let turn = pose.seconds * speed;
+                // At the pitch point a tooth faces a half-step (slot).
+                for (center, teeth, phase) in [
+                    (-axis * b, *driver, turn),
+                    (axis * a, *follower, PI + (PI - a * turn) / b),
+                ] {
+                    gear(&mut edges, center, teeth, module, angle + phase);
+                    anchors.push(Disk {
+                        center,
+                        radius: (scale * 0.1).min(module * teeth as f32 * 0.2),
+                    });
+                }
+            }
+            Shape::Ratchet { teeth, inner } => {
+                closed(2 * *teeth as usize, &|i| {
+                    polar(
+                        angle + TAU * (i / 2) as f32 / *teeth as f32,
+                        if i % 2 == 0 { scale } else { scale * inner },
+                    )
+                });
+            }
+            Shape::Ticks {
+                count,
+                major,
+                inner,
+            } => {
+                for i in 0..*count {
+                    let outer = polar(angle + TAU * i as f32 / *count as f32, scale);
+                    let start = if i % major == 0 {
+                        *inner
+                    } else {
+                        (1. + inner) * 0.5
+                    };
+                    edges.push([outer * start, outer]);
                 }
             }
             Shape::Fold(points) => {
@@ -220,11 +312,25 @@ impl Stroke {
                 });
             }
         }
-        Self {
+        let mut stroke = Self {
             edges,
             anchors,
             gaps: Vec::new(),
+        };
+        if let Shape::Knot { gap, .. } = path.shape {
+            // Two turns meet at every half wave. Odd lobe count puts the
+            // second visit on the opposite parity, including at the seam.
+            let length = stroke.segments().map(|(_, _, _, len)| len).sum();
+            let mut at = 0.;
+            for i in 0..stroke.edges.len() {
+                if i % LOBE_STEPS == 0 {
+                    stroke.interrupt(at, gap, length);
+                }
+                let [a, b] = stroke.edges[i];
+                at += a.distance(b);
+            }
         }
+        stroke
     }
 
     // Carry the distance along the path so a gap can cross a vertex
@@ -326,14 +432,22 @@ impl Stroke {
 }
 
 impl Pen<'_> {
-    fn area(&mut self, d: Disc, Disk { center, radius }: Disk, cut: Option<Disk>, fill: f32) {
-        let mut params = [REGION, 0., 0., 0.];
+    fn area(
+        &mut self,
+        d: Disc,
+        Disk { center, radius }: Disk,
+        cut: Option<Disk>,
+        fill: f32,
+        reverse: bool,
+    ) {
+        let kind = if reverse { REVERSE } else { REGION };
+        let mut params = [kind, 0., 0., 0.];
         if let Some(cut) = cut {
             if center.distance(cut.center) + radius <= cut.radius {
                 return;
             }
             let delta = (cut.center - center) / radius;
-            params = [REGION, delta.x, delta.y, cut.radius / radius];
+            params = [kind, delta.x, delta.y, cut.radius / radius];
         }
         self.dial(
             Disc {
@@ -364,7 +478,10 @@ impl Pen<'_> {
                 // Cover the subpixel wedges between consecutive chords of a curve.
                 let fringe = if !matches!(
                     path.shape,
-                    Shape::Fold(_) | Shape::Polygon { .. } | Shape::Star { .. }
+                    Shape::Ticks { .. }
+                        | Shape::Fold(_)
+                        | Shape::Polygon { .. }
+                        | Shape::Star { .. }
                 ) {
                     (b - a).normalize_or_zero() / (d.radius * self.size.y)
                 } else {
@@ -373,7 +490,7 @@ impl Pen<'_> {
                 self.line(point(a - fringe), point(b + fringe), 1., path.width)
             });
             for &anchor in &stroke.anchors {
-                self.area(d, anchor, None, 0.);
+                self.area(d, anchor, None, 0., false);
                 if !drawing.wireframe {
                     let axis = anchor.center.to_angle();
                     for side in [-1., 1.] {
@@ -396,22 +513,32 @@ impl Pen<'_> {
                 area.outer,
                 area.cut,
                 if drawing.wireframe { 0. } else { region.fill },
+                region.reverse && !drawing.wireframe,
             );
             for (seat, key) in area
                 .seats(region.seals.len())
                 .into_iter()
                 .zip(&region.seals)
             {
-                self.area(d, seat, None, 0.);
-                if !drawing.wireframe {
-                    self.stamp(
+                self.area(d, seat, None, 0., false);
+                if drawing.wireframe {
+                    continue;
+                }
+                let center = seat.center * d.radius;
+                let angle = (seat.center - area.outer.center).to_angle();
+                let radius = seat.radius * d.radius * 0.7;
+                if region.reverse {
+                    self.intaglio(
+                        Disc {
+                            center: d.point(center),
+                            spin: angle,
+                            radius,
+                            ..d
+                        },
                         key,
-                        d,
-                        seat.center * d.radius,
-                        (seat.center - area.outer.center).to_angle(),
-                        Vec2::splat(seat.radius * d.radius * 1.4),
-                        1.,
                     );
+                } else {
+                    self.stamp(key, d, center, angle, Vec2::splat(radius * 2.), 1.);
                 }
             }
         }
@@ -467,27 +594,64 @@ mod tests {
             include_bytes!("../../../rig/drawings/corners.json"),
             include_bytes!("../../../rig/drawings/fold.json"),
             include_bytes!("../../../rig/drawings/weave.json"),
+            include_bytes!("../../../rig/drawings/braid.json"),
+            include_bytes!("../../../rig/drawings/clockwork.json"),
+            include_bytes!("../../../rig/drawings/window.json"),
         ] {
             let mut config: serde_json::Value = serde_json::from_slice(raw).unwrap();
             config["rings"][0]["motif"]["drawing"]["wireframe"] = true.into();
             let wire = serde_json::to_vec(&config).unwrap();
-            let geometry = |bytes: &[u8]| {
+            let geometry = |bytes: &[u8], wireframe: bool| {
                 let pack = load(bytes).unwrap();
                 let mut batch = super::super::Batch::new(pack.atlas.sprites);
                 let rig = Rig::with_formation(Phase::Quarter, pack.formation);
                 let vertices = batch.build(&rig.pose(0.), crate::POSTER_SIZE);
                 let lines: Vec<_> = vertices
                     .iter()
-                    .filter(|v| matches!(v.params[0], 0. | REGION))
-                    .map(|v| (v.clip, v.params))
+                    .filter_map(|v| {
+                        let mut params = v.params;
+                        if !wireframe && params[0] == REVERSE {
+                            params[0] = REGION;
+                        }
+                        matches!(params[0], 0. | REGION).then_some((v.clip, params))
+                    })
                     .collect();
                 (vertices.len(), lines)
             };
-            let (total, decorated) = geometry(raw);
-            let (count, outlines) = geometry(&wire);
+            let (total, decorated) = geometry(raw, false);
+            let (count, outlines) = geometry(&wire, true);
             assert!(total > count && count > 0);
             assert_eq!(count, outlines.len());
             assert_eq!(outlines, decorated);
+        }
+    }
+
+    #[test]
+    fn window_switches_cut_surface_and_seal_together() {
+        use super::super::INTAGLIO;
+        let mut config: serde_json::Value =
+            serde_json::from_slice(include_bytes!("../../../rig/drawings/window.json")).unwrap();
+        let mut batch = super::super::fixture_batch();
+        for (reverse, wire, surface, seal) in [
+            (true, false, REVERSE, Some(INTAGLIO)),
+            (false, false, REGION, Some(5.)),
+            (true, true, REGION, None),
+        ] {
+            let drawing = &mut config["rings"][0]["motif"]["drawing"];
+            drawing["regions"][0]["reverse"] = reverse.into();
+            drawing["wireframe"] = wire.into();
+            let formation = Formation::parse(&serde_json::to_vec(&config).unwrap()).unwrap();
+            let pose = Rig::with_formation(Phase::New, formation).pose(0.);
+            let vertices = batch.build(&pose, crate::POSTER_SIZE);
+            let has = |kind: f32| vertices.iter().any(|v| v.params[0] == kind);
+            assert_eq!(has(REVERSE), surface == REVERSE);
+            assert_eq!(has(INTAGLIO), seal == Some(INTAGLIO));
+            assert_eq!(has(5.), seal == Some(5.));
+            assert!(
+                vertices
+                    .iter()
+                    .any(|v| v.params[0] == surface && v.params[3] > 0.)
+            );
         }
     }
 
@@ -498,6 +662,26 @@ mod tests {
         let weave = include_bytes!("../../../rig/drawings/weave.json").as_slice();
         for (source, field, value) in [
             (fold, "", json!({})),
+            (
+                fold,
+                "/paths/0/shape",
+                json!({"knot":{"lobes":4,"inner":[0.4,0.4,0.4,0.4],"gap":0.1}}),
+            ),
+            (
+                fold,
+                "/paths/0/shape",
+                json!({"gears":{"driver":18,"follower":0,"speed":1}}),
+            ),
+            (
+                fold,
+                "/paths/0/shape",
+                json!({"ticks":{"count":12,"major":0,"inner":0.9}}),
+            ),
+            (
+                fold,
+                "/paths/0/shape",
+                json!({"ticks":{"count":12,"major":5,"inner":0.9}}),
+            ),
             (fold, "/regions/0/cut/radius/2", json!(0)),
             (fold, "/regions/0/fill", json!(1.1)),
             (fold, "/regions/1/seals/0", json!("wing")),
@@ -600,7 +784,7 @@ mod tests {
             let seats = Area { outer, cut }.seats(3);
             assert_eq!(seats.len(), if covered { 0 } else { 3 });
             let layers = super::super::layers_at(&pose, None, 0, |pen| {
-                pen.area(pose.core(), outer, cut, 0.5)
+                pen.area(pose.core(), outer, cut, 0.5, false)
             });
             assert_eq!(layers.iter().all(Vec::is_empty), covered);
         }
@@ -659,6 +843,109 @@ mod tests {
             weave: None,
         };
         Stroke::sample(&path, &Rig::new(Phase::New).pose(0.))
+    }
+
+    #[test]
+    fn knot_visits_each_crossing_twice_and_breaks_only_the_underpass() {
+        for (lobes, inner, scale) in [(3, 0.3, 1.), (5, 0.58, 0.81)] {
+            let knot = sample_scaled(
+                scale,
+                Shape::Knot {
+                    lobes,
+                    inner: [inner; 4],
+                    gap: 0.045,
+                },
+            );
+            let n = knot.edges.len();
+            assert_eq!(knot.edges[n - 1][1], knot.edges[0][0]);
+            let mut visible = 0.;
+            knot.visible(&[], |a, b| visible += a.distance(b));
+            let mut length = 0.;
+            for (i, (a, _, start, len)) in knot.segments().enumerate() {
+                if i % (LOBE_STEPS / 2) == 0 {
+                    assert!(a.distance(knot.edges[(i + n / 2) % n][0]) < 1e-5);
+                    let cut = knot.gaps.iter().any(|&(lo, hi)| lo <= start && start < hi);
+                    assert_eq!(cut, i % LOBE_STEPS == 0);
+                }
+                length += len;
+            }
+            assert!((length - visible - 0.09 * lobes as f32).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn ratchet_drops_radially_and_ticks_mark_each_fifth_division() {
+        let ratchet = sample_scaled(
+            0.8,
+            Shape::Ratchet {
+                teeth: 12,
+                inner: 0.75,
+            },
+        );
+        assert_eq!(ratchet.edges.len(), 24);
+        for (i, pair) in ratchet.edges.as_chunks::<2>().0.iter().enumerate() {
+            let [tip, root] = pair[0];
+            assert!((tip.length() - 0.8).abs() < 1e-5);
+            assert!(root.distance(tip * 0.75) < 1e-5);
+            assert_eq!(pair[1], [root, ratchet.edges[(2 * i + 2) % 24][0]]);
+        }
+        let ticks = sample_scaled(
+            0.8,
+            Shape::Ticks {
+                count: 30,
+                major: 5,
+                inner: 0.75,
+            },
+        );
+        assert_eq!(ticks.edges.len(), 30);
+        for (i, &[start, end]) in ticks.edges.iter().enumerate() {
+            let axis = Vec2::from_angle(TAU * i as f32 / 30.);
+            let radius = if i % 5 == 0 { 0.6 } else { 0.7 };
+            assert!(start.distance(axis * radius) < 1e-5);
+            assert!(end.distance(axis * 0.8) < 1e-5);
+        }
+    }
+
+    #[test]
+    fn changing_tooth_counts_keeps_pitch_contact_and_opposite_rotation() {
+        for (driver, follower) in [(18, 30), (24, 19)] {
+            let path = Path {
+                shape: Shape::Gears {
+                    driver,
+                    follower,
+                    speed: 1.,
+                },
+                scale: [0.75; 4],
+                angle_deg: [0.; 4],
+                width: 1.,
+                behind: vec![],
+                weave: None,
+            };
+            let rig = Rig::new(Phase::New);
+            for time in [0., 0.07, 0.21] {
+                let pair = Stroke::sample(&path, &rig.pose(time));
+                let [left, right] = pair.anchors[..] else {
+                    panic!()
+                };
+                assert!((left.center.distance(right.center) - 0.75).abs() < 1e-6);
+                let pointer = |hub: Disk| {
+                    let [a, b] = *pair.edges.iter().find(|e| e[0] == hub.center).unwrap();
+                    (b - a).to_angle()
+                };
+                let a = pointer(left);
+                let b = pointer(right);
+                assert!((a - time as f32).abs() < 1e-5);
+                let phase = a * driver as f32 + (b - PI) * follower as f32;
+                assert!((phase.rem_euclid(TAU) - PI).abs() < 2e-5);
+                let split = pair.edges.iter().position(|e| e[0] == left.center).unwrap();
+                let mut first = stroke(&[]);
+                let mut second = stroke(&[]);
+                first.edges.extend_from_slice(&pair.edges[..split]);
+                second.edges.extend_from_slice(&pair.edges[split + 1..]);
+                first.weave(&mut second, 0.01);
+                assert!(first.gaps.is_empty() && second.gaps.is_empty());
+            }
+        }
     }
 
     #[test]
