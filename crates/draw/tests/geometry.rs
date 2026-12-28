@@ -78,10 +78,10 @@ fn rails_follow_discs() {
         for to in Phase::ALL.into_iter().filter(|&id| id != from) {
             let mut rig = Rig::new(from);
             rig.select(to, 0.);
-            let mut prior = rig.pose(0.).links().map(|_| Vec3::ZERO);
+            let mut prior = vec![Vec3::ZERO; rig.pose(0.).links().len()];
             for frame in 0..=108 {
                 let pose = rig.pose(frame as f64 / 30.);
-                for (link, side) in pose.links().into_iter().zip(&mut prior) {
+                for (link, side) in pose.links().zip(&mut prior) {
                     assert!((0.0..=1.0).contains(&link.weight));
                     if link.weight == 0. {
                         continue;
@@ -147,7 +147,9 @@ fn gibbous_letter_band_crosses_lower_crest() {
 fn gibbous_seals_keep_clear_of_the_moon_and_frame() {
     let mut rig = Rig::new(Phase::Gibbous);
     rig.select(Phase::Quarter, 0.);
-    let [tip, iris, _, island, glass] = rig.pose(0.).satellites;
+    let [tip, iris, _, island, glass] = rig.pose(0.).satellites[..] else {
+        panic!("expected five satellites")
+    };
     assert!(iris.radius > glass.radius && glass.radius > tip.radius);
     assert!(iris.radius > 3. * island.radius);
 
@@ -175,7 +177,7 @@ fn shared_arc_clears_moon_as_globe_flattens() {
     rig.select(Phase::Quarter, 0.);
     for frame in 0..=30 {
         let pose = rig.pose(frame as f64 / 30.);
-        let link = pose.links().into_iter().find(|l| l.bend > 0.).unwrap();
+        let link = pose.links().find(|l| l.bend > 0.).unwrap();
         let arc = Bridge::arc(link.start, link.end, link.bend);
         for i in 0..=40 {
             for point in arc.rails(i as f32 / 40.) {
@@ -214,7 +216,7 @@ fn bowls_stay_in_frame_when_they_split() {
                 for frame in 0..=108 {
                     let pose = rig.pose(t0 + frame as f64 / 30.);
                     let camera = Camera::new(&pose, POSTER_SIZE);
-                    for d in [pose.bowl, pose.satellites[4]] {
+                    for d in [pose.bowl.unwrap(), pose.satellites[4]] {
                         assert!(
                             bowl_fits(camera, d),
                             "{from:?} -> {to:?} from {t0}s at {frame}"
@@ -233,4 +235,41 @@ fn bowl_fits(camera: Camera, d: Disc) -> bool {
         let p = camera.clip(d.point(radial * (d.radius + 0.05)));
         p.x.abs().max(p.y.abs()) < p.w
     })
+}
+
+#[test]
+fn trine_loads_with_compatible_art_and_restores_its_own_ring_count() {
+    let load = |config: &[u8]| {
+        draw::Pack::with_formation(
+            include_bytes!("fixture/atlas.json"),
+            include_bytes!("fixture/atlas.png"),
+            config,
+        )
+    };
+    let trine = include_bytes!("../../rig/trine.json");
+    let pack = load(trine).unwrap();
+    let scene = draw::Scene::with_formation(Phase::New, 2.75, &pack.formation);
+    let poster = scene.poster(&pack.release_id);
+    assert_eq!(poster.spin.len(), 4);
+    let restored = poster
+        .restore_with(&pack.release_id, &pack.formation)
+        .unwrap();
+    assert_eq!(restored.pose().satellites.len(), 9);
+    assert_eq!(restored.pose().links().len(), 7);
+    assert_eq!(restored.pose(), scene.pose());
+
+    // These are real sprites. Even a valid MSDF isn't interchangeable across roles.
+    for (path, key) in [
+        ("/rings/2/motif/slice", "wing"),
+        ("/children/0/seal", "L"),
+        ("/children/0/finial/sprite", "oracle"),
+        ("/children/1/tile", "rosette"),
+    ] {
+        let mut config: serde_json::Value = serde_json::from_slice(trine).unwrap();
+        *config.pointer_mut(path).unwrap() = key.into();
+        assert!(
+            load(&serde_json::to_vec(&config).unwrap()).is_err(),
+            "{path}"
+        );
+    }
 }

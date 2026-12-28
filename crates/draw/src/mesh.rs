@@ -13,6 +13,7 @@ const LETTERS: [&str; 9] = ["L", "U", "N", "A", "A", "S", "T", "R", "A"];
 const RUNES: [&str; 5] = ["quill", "blackletter", "venus", "L", "S"];
 const LACE: [&str; 4] = ["arch", "scroll", "rosette", "guard"];
 const CROWN: [&str; 4] = ["needle", "spire", "wing", "pendant"];
+const TILES: [&str; 2] = ["chart", "hatch"];
 const VINES: [&str; 3] = ["cloud", "thorn", "wisp"];
 const SEALS: [&str; 10] = [
     "latch",
@@ -48,7 +49,7 @@ fn lace_tiles_a_full_turn() {
     assert_eq!(lace_sectors(94_f32.to_radians()), None);
 }
 
-pub fn validate(sprites: &Sprites) -> Result<()> {
+pub fn validate(sprites: &Sprites, formation: &rig::Formation) -> Result<()> {
     for key in LETTERS.into_iter().chain(RUNES) {
         ensure!(
             sprites.get(key).is_some_and(
@@ -68,7 +69,7 @@ pub fn validate(sprites: &Sprites) -> Result<()> {
             "missing or invalid slice {key}"
         );
     }
-    for key in ["chart", "hatch"] {
+    for key in TILES {
         ensure!(
             sprites
                 .get(key)
@@ -92,6 +93,27 @@ pub fn validate(sprites: &Sprites) -> Result<()> {
             sprites.get(key).is_some_and(|s| s.kind == Kind::Msdf),
             "missing engraving {key}"
         );
+    }
+    // Each role reuses the same validated atlas catalog as the score.
+    for motif in formation.motifs() {
+        if let Motif::Slice(key) = motif {
+            ensure!(LACE.contains(&key.as_str()), "not a lace slice: {key}");
+        }
+    }
+    for child in formation.children() {
+        if let Some(key) = &child.seal {
+            ensure!(SEALS.contains(&key.as_str()), "not a seal: {key}");
+        }
+        if let Some(key) = &child.tile {
+            ensure!(TILES.contains(&key.as_str()), "not a tile: {key}");
+        }
+        if let Some(tip) = &child.finial {
+            ensure!(
+                CROWN.contains(&tip.sprite.as_str()),
+                "not a finial: {}",
+                tip.sprite
+            );
+        }
     }
     Ok(())
 }
@@ -221,7 +243,7 @@ impl Batch {
     fn pen(&mut self, pose: &Pose, size: [u32; 2]) -> Pen<'_> {
         let camera = Camera::new(pose, size);
         self.planes.resize_with(
-            pose.rings.len() + pose.satellites.len() + 1,
+            pose.rings.len() + pose.satellites.len() + usize::from(pose.bowl.is_some()),
             Splitter::default,
         );
         // Resolve the flat stack gradually, before all the planes tie.
@@ -270,6 +292,7 @@ impl Batch {
             match motif {
                 Motif::Spokes => pen.spokes(d),
                 Motif::Letters => pen.inscription(d, LETTERS, 12),
+                Motif::Slice(key) => pen.lace(d, &pen.sprites[key], 1., pose.crests[0]),
                 Motif::Lace => {
                     for (key, weight) in LACE.into_iter().zip(pose.lace) {
                         if weight > 0. {
@@ -290,18 +313,19 @@ impl Batch {
         for link in pose.links() {
             pen.bridge(link);
         }
-        pen.bias = pen.planes[pose.rings.len()].bias;
-        for (i, (&d, chain)) in pose
-            .satellites
-            .iter()
-            .zip(pose.formation.chains())
-            .enumerate()
-        {
+        if !pose.satellites.is_empty() {
+            pen.bias = pen.planes[pose.rings.len()].bias;
+        }
+        let mut discs = pose.satellites.iter().copied();
+        for (i, (chain, d)) in pose.formation.chains().zip(&mut discs).enumerate() {
             pen.satellite(d, i, pose, chain);
+        }
+        for (d, child) in discs.zip(pose.formation.children()) {
+            pen.child(d, child, pose.mask);
         }
         pen.bands(pose);
         pen.bias = 0.;
-        let core = pose.rings[5];
+        let core = pose.core();
         pen.dial(
             Disc {
                 radius: 0.285,
@@ -488,7 +512,7 @@ fn travelling_light_follows_the_gate_and_recedes_at_rest() {
     rig.select(rig::Phase::Gibbous, 0.);
     for t in [0., 0.95, 1.3, 1.8, 2.25, 3.6] {
         let pose = rig.pose(t);
-        let gate = pose.signets()[0].2;
+        let gate = pose.signets().next().unwrap().2;
         let [back, face, front] = layers_at(&pose, None, 5, |pen| pen.corona(gate, pen.sweep));
         assert!(back.is_empty() && front.is_empty());
         if t == 0. || t == 3.6 {

@@ -1,0 +1,35 @@
+{
+  "tilt_deg": [24, 19, 17, 22],
+  "arc_turns": [0.82, 0.59, 0.72, 0.93],
+  "shell_xyz_deg": [0, -14, 6],
+  "rings": [
+    {"id":"frame", "motif":"spokes", "radius":[0.67,0.65,0.66,0.65], "depth":[0,0,0,0], "offset":0, "height":0, "fold_deg":[0,-8,8,6], "axis_deg":0, "speed":0, "twist":0.32},
+    {"id":"script", "motif":"letters", "radius":[0.62,0.59,0.63,0.59], "depth":[-0.11,-0.1,-0.22,-0.09], "offset":0, "height":0, "fold_deg":[0,12,35,18], "axis_deg":20, "speed":-0.056, "twist":-1.9},
+    {"id":"lace", "motif":{"slice":"rosette"}, "radius":[0.53,0.51,0.55,0.52], "depth":[0.08,0.14,0.09,0.11], "offset":0, "height":0, "fold_deg":[0,-7,-25,-12], "axis_deg":60, "speed":0.065, "twist":-1.08},
+    {"id":"moon", "motif":"bezel", "radius":[0.36,0.36,0.37,0.38], "depth":[0.16,0.18,0.14,0.15], "offset":0, "height":0, "fold_deg":[0,0,0,0], "axis_deg":0, "speed":-0.12, "twist":0}
+  ],
+  "children": [
+    {"id":"north", "parent":"frame", "offset":[0,1.405,0.16], "scale":0.295, "fold_deg":-14, "seal":"oracle", "finial":{"sprite":"needle","angle":1.5708}},
+    {"id":"west", "parent":"frame", "offset":[-1.48,-0.63,0.37], "scale":0.51, "fold_deg":-22, "tile":"chart", "finial":{"sprite":"wing","angle":3.24}},
+    {"id":"east", "parent":"frame", "offset":[1.48,-0.63,0.37], "scale":0.51, "fold_deg":-22, "tile":"hatch", "finial":{"sprite":"wing","angle":-0.10}},
+    {"id":"gate", "parent":"west", "offset":[-0.18,0.09,0.09], "scale":0.69, "seal":"gate", "speed":0.14},
+    {"id":"eclipse", "parent":"east", "offset":[0.18,0.09,0.09], "scale":0.69, "seal":"eclipse", "speed":-0.14},
+    {"id":"lyre", "parent":"west", "offset":[0.61,-0.63,0.16], "scale":0.36, "seal":"lyre"},
+    {"id":"dawn", "parent":"frame", "offset":[1.08,0.95,0.04], "scale":0.19, "seal":"spireSeal", "finial":{"sprite":"spire","angle":0.74}},
+    {"id":"dusk", "parent":"frame", "offset":[-1.08,0.95,0.04], "scale":0.19, "seal":"chalice", "finial":{"sprite":"spire","angle":2.40}},
+    {"id":"trident", "parent":"east", "offset":[-0.61,-0.63,0.16], "scale":0.36, "seal":"trident"}
+  ],
+  "bands": [
+    {"seat":"west", "tracks":["west","west","west","west"], "scale":0.91, "angle":2.35},
+    {"seat":"east", "tracks":["east","east","east","east"], "scale":0.91, "angle":0.79}
+  ],
+  "links": [
+    {"from":"north","to":"east","power":"always","bend":0.23},
+    {"from":"west","to":"north","power":"always","bend":0.23},
+    {"from":"trident","to":"lyre","power":"always","bend":0.27},
+    {"from":"west","to":"frame","power":"always"},
+    {"from":"frame","to":"east","power":"always"},
+    {"from":"dawn","to":"dusk","power":"always","bend":0.39},
+    {"from":"east","to":"west","power":"always"}
+  ]
+}

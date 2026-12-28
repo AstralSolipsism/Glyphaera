@@ -95,7 +95,7 @@ impl Camera {
         pose.rings
             .iter()
             .chain(&pose.satellites)
-            .chain([&pose.bowl])
+            .chain(&pose.bowl)
             .map(move |d| {
                 let normal = d.rotation * Vec3::Z;
                 let plane = transform * normal.extend(-normal.dot(d.center));

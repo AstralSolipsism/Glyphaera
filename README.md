@@ -50,9 +50,37 @@ target/debug/native target/variant
 在原生窗口按 **2** 查看。Web 构建默认复制同一份配置。已有两份 WASM 时，可在独立的构建目录中执行 `GLYPHAERA_FORMATION=target/variant/formation.json node web/build.mjs native` 重建定帧和壳层，复用原 WASM。配置原始字节参与 `releaseId`，仅重新排版也要重建定帧和入口。浏览器用相同的配置恢复首帧，混版时保留静态展示。
 
 - 四列按朔、弦、盈、望排列。长度以基准主环半径为单位，角度默认弧度，`_deg` 表示度。环层的 `offset` 控制弦态水平偏移，`height` 控制望态高度，`axis_deg` 控制盈态翻折轴。子阵的 `orbit` 和 `depth` 只有朔、弦、望三列，盈态按首环半径和 `fold_deg` 极角贴球。方位角保留跨零时的展开方向。
-- 六环依次为 `base / meridian / crown / weave / nest / bezel`，五座子阵依次为 `tip / eye / west / island / glass`。另可引用上半沙漏 `bowl` 和眼心 `iris`。`rings[].motif` 选择随环绘制的纹样，`chain` 控制子印链，`bands[].tracks` 给出字带在四态的挂位，`seat` 决定自转和透明度。
-- 八条连桥的 `from / to` 指向上述两个不同的挂位。`power` 可常驻（`"always"`）、随重排接续（`{"lace":[false,true,true,false]}`）或跟随指定徽记展开（`{"crest":"04"}`）。`bend` 为弧张角的一半，盈态叠加 `shell_add`，结果在 0 到 π/2 之间。槽位数量和三拍演出沿用四态骨架。
+- 默认六环依次为 `base / meridian / crown / weave / nest / bezel`，五座子阵依次为 `tip / eye / west / island / glass`。另可引用上半沙漏 `bowl` 和眼心 `iris`。`rings[].motif` 选择随环绘制的纹样，`chain` 控制子印链，`bands[].tracks` 给出字带在四态的挂位，`seat` 决定自转和透明度。
+- 默认八条连桥的 `from / to` 指向上述两个不同的挂位。`power` 可常驻（`"always"`）、随重排接续（`{"lace":[false,true,true,false]}`）或跟随指定徽记展开（`{"crest":"04"}`）。`bend` 为弧张角的一半，盈态叠加 `shell_add`，结果在 0 到 π/2 之间。同一份配置的四个目标共用槽位与三拍演出。
 - 浮点参数须能表示为有限的 `f32`。半径、印章尺寸和字带长度须为正。`orbits[].radius` 各列均须大于 `0.13 × 16/15`，给中途改选时的最大收缩留出余量。
+
+## 仅换配置构建第五阵
+
+[三角阵](crates/rig/trine.json) 是独立构型。先按上文构建图集和原生程序，再用同一个可执行文件切换资源目录。按 **1–4** 仍可在这座阵上改选月相。官网映射不变。
+
+```sh
+mkdir -p target/trine
+cp target/glyphaera/atlas.json target/glyphaera/atlas.png target/trine/
+cp crates/rig/trine.json target/trine/formation.json
+target/debug/native target/trine --export
+target/debug/native target/trine
+```
+
+用 `--frames` 代替 `--export` 可另存四态正面、38° 侧视和连续帧。在独立的工作目录中运行 `GLYPHAERA_FORMATION=crates/rig/trine.json node web/build.mjs` 即可构建含两个后端的 Web 演示包。切换配置须配套使用该包的定帧索引。
+
+- `rings` 至少一层，首层承载外沿，末层托住月体。三角阵由外到内为辐条、字带、花窗、月框。新环用 `id` 命名，未命名的前六个位置沿用默认环名。
+- `children` 按父先子后排列。每座子阵的 `id` 在全阵唯一，`parent` 引用环、已挂载的原有构件或前面的子阵。父盘半径是局部单位，`offset` 给出随父盘自转的 XYZ 偏移，`scale` 是半径比。`fold_deg` 绕局部 X 轴翻折，深度与翻折在重排时归零。`speed` 为相对父盘的自转速度（弧度/秒）。
+- `frame` 直接承载顶盘、两肩和左右两盘。左盘 `west` 内挂 `gate` 和 `lyre`，右盘 `east` 内挂 `eclipse` 和 `trident`。七条 `links` 独立于层级，底部弧桥跨接 `trident → lyre`。字带、桥端均可引用嵌套节点。
+- `satellites` 保留原演出的五个专用位置，按顺序取用。`orbits`、`signets` 各至多两组，`bands` 至多四条。三角阵省略前三项，仅保留两条字带。自由挂载用 `children`，数量不受原有五个位置限制。
+
+| 挂位 | 可用图元 |
+| --- | --- |
+| 环的 `motif` | `"lace"` 随相位换片，`{"slice":"rosette"}` 固定一片。可选 arch、scroll、rosette、guard |
+| 子阵底纹 `tile` | chart、hatch |
+| 子阵中心阴刻 `seal` | latch、iris、chalice、spireSeal、hourglass、oracle、trident、eclipse、lyre、gate |
+| 子阵外沿 `finial` | `{"sprite":"needle","angle":1.5708}` 从局部 +X 转到顶部。可选 needle、spire、wing、pendant |
+
+装包时校验挂位与图集用途。直接读取 Rust 姿态的调用方可用 `pose.core()` 取得月框。`rings`、`satellites` 和定帧 `spin` 改为变长列表，`satellites` 先列专用位置再列自由子阵。`iris` 和 `bowl` 随对应构件可选，`links()`、`bands()`、`orbits()`、`signets()` 返回迭代器。
 
 ## 游戏端独立复用
 

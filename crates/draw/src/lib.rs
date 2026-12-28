@@ -33,7 +33,7 @@ impl Pack {
     pub fn with_formation(json: &[u8], png: &[u8], config: &[u8]) -> Result<Self> {
         let formation = Formation::parse(config)?;
         let atlas = Atlas::open(json, png)?;
-        mesh::validate(&atlas.sprites)?;
+        mesh::validate(&atlas.sprites, &formation)?;
         let mut hash = blake3::Hasher::new();
         for bytes in [
             atlas.id.as_bytes(),
@@ -124,7 +124,7 @@ impl Scene {
             moon: pose.moon,
             crests: pose.crests,
             noise: pose.noise,
-            spin: pose.rings.map(|r| r.spin),
+            spin: pose.rings.iter().map(|r| r.spin).collect(),
             view: [pose.tilt, pose.yaw],
             size: POSTER_SIZE,
         }
@@ -141,7 +141,7 @@ pub struct Poster {
     pub moon: f32,
     pub crests: [f32; 4],
     pub noise: f32,
-    pub spin: [f32; 6],
+    pub spin: Vec<f32>,
     pub view: [f32; 2],
     pub size: [u32; 2],
 }

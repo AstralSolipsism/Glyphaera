@@ -1,7 +1,7 @@
 mod formation;
 
 use bevy::prelude::*;
-pub use formation::{Chain, DEFAULT_FORMATION, DEFINITION, Formation, Motif, Phase};
+pub use formation::{Chain, Child, DEFAULT_FORMATION, DEFINITION, Finial, Formation, Motif, Phase};
 use formation::{Mount, Power};
 use std::f32::consts::TAU;
 
@@ -189,73 +189,82 @@ impl Rig {
         let sweep = spread * (1.6 - 0.6 * spread);
         let light = sample.light.position;
         let time = now as f32;
-        let mut rings = std::array::from_fn(|i| {
-            let ring = &data.rings[i];
-            let [new, quarter, shell, full] = ring.fold_deg;
-            let meridian = Vec2::from_angle(ring.axis_deg.to_radians()).extend(0.);
-            let turn = Vec3::X * mix([new, quarter, 0., full]).to_radians()
-                + meridian * (shell.to_radians() * layout.z);
-            // Leave the two discs interleaved until their tilts make room
-            // for vertical separation in the fixed poster projection.
-            let height = ring.height * layout.w * (0.24 + 0.76 * extrude);
-            let twist = ring.twist * sweep;
-            Disc {
-                center: Vec3::new(ring.offset * layout.y + twist * 0.14, height, 0.)
-                    + Vec3::Z * mix(ring.depth) * extrude,
-                rotation: Quat::from_scaled_axis(turn * extrude),
-                radius: sample_radius(layout, ring.radius, 0.),
-                spin: time * ring.speed + i as f32 * 0.34 + twist,
-                opacity: 1.,
-            }
-        });
+        let mut rings: Vec<_> = data
+            .rings
+            .iter()
+            .enumerate()
+            .map(|(i, ring)| {
+                let [new, quarter, shell, full] = ring.fold_deg;
+                let meridian = Vec2::from_angle(ring.axis_deg.to_radians()).extend(0.);
+                let turn = Vec3::X * mix([new, quarter, 0., full]).to_radians()
+                    + meridian * (shell.to_radians() * layout.z);
+                // Leave the two discs interleaved until their tilts make room
+                // for vertical separation in the fixed poster projection.
+                let height = ring.height * layout.w * (0.24 + 0.76 * extrude);
+                let twist = ring.twist * sweep;
+                Disc {
+                    center: Vec3::new(ring.offset * layout.y + twist * 0.14, height, 0.)
+                        + Vec3::Z * mix(ring.depth) * extrude,
+                    rotation: Quat::from_scaled_axis(turn * extrude),
+                    radius: sample_radius(layout, ring.radius, 0.),
+                    spin: time * ring.speed + i as f32 * 0.34 + twist,
+                    opacity: 1.,
+                }
+            })
+            .collect();
         let aperture = (0.5 + 0.5 * (time * 2.4).sin()) * crests.y;
-        let mut satellites = std::array::from_fn(|i| {
-            let satellite = &data.satellites[i];
-            let shell = Phase::Gibbous as usize;
-            let equator = data.rings[0].radius[shell];
-            let (sin, cos) = satellite.fold_deg[shell].to_radians().sin_cos();
-            let a = mix(satellite.bearing) + satellite.swing * sweep;
-            let radial = Vec2::from_angle(a);
-            // Unwrap the polar caps toward the equator as the shell closes.
-            // Their XY projection alone would bury the watch in the moon.
-            let flat = equator - 0.4 * satellite.radius[shell];
-            let shell_orbit = flat + (equator * sin - flat) * extrude;
-            let [step, wing, full] = satellite.orbit;
-            let xy = radial * (mix([step, wing, shell_orbit, full]) - satellite.pull * sweep);
-            let [step, wing, full] = satellite.depth;
-            let depth = mix([step, wing, equator * cos, full]);
-            let fold = mix(satellite.fold_deg);
+        let mut satellites: Vec<_> = data
+            .satellites
+            .iter()
+            .enumerate()
+            .map(|(i, satellite)| {
+                let shell = Phase::Gibbous as usize;
+                let equator = data.rings[0].radius[shell];
+                let (sin, cos) = satellite.fold_deg[shell].to_radians().sin_cos();
+                let a = mix(satellite.bearing) + satellite.swing * sweep;
+                let radial = Vec2::from_angle(a);
+                // Unwrap the polar caps toward the equator as the shell closes.
+                // Their XY projection alone would bury the watch in the moon.
+                let flat = equator - 0.4 * satellite.radius[shell];
+                let shell_orbit = flat + (equator * sin - flat) * extrude;
+                let [step, wing, full] = satellite.orbit;
+                let xy = radial * (mix([step, wing, shell_orbit, full]) - satellite.pull * sweep);
+                let [step, wing, full] = satellite.depth;
+                let depth = mix([step, wing, equator * cos, full]);
+                let fold = mix(satellite.fold_deg);
+                Disc {
+                    center: xy.extend(depth * extrude),
+                    rotation: Quat::from_axis_angle(
+                        radial.perp().extend(0.),
+                        fold.to_radians() * extrude,
+                    ),
+                    radius: sample_radius(layout, satellite.radius, 0.)
+                        + if i == 1 { 0.043 * aperture } else { 0. },
+                    spin: a - time * (0.12 + i as f32 * 0.02),
+                    opacity: mix([1., 1., 1., 0.95]).clamp(0., 1.),
+                }
+            })
+            .collect();
+        let split = (layout.y + layout.w).clamp(0., 1.);
+        let mut bowl = satellites.get(4).map(|&glass| {
+            // Carry the upper bowl around the outside of the lunar disc. Unwrap
+            // the two wing bearings through the bottom on the way to the crown.
+            let angle = mix(data.bowl_turn);
+            let swing = Quat::from_rotation_z(angle);
+            // Slide on the engraved face until the halves clear each other.
+            // Tilting earlier would put one half behind the other's mask.
+            let offset =
+                swing * glass.center * Vec3::new(1. + 0.43 * sweep * split, 1., 1.) - glass.center;
+            let u = (offset.length() / glass.radius - 1.5).clamp(0., 1.);
+            let lift = u * u * (3. - 2. * u);
+            let turn = Quat::from_rotation_z(angle * lift);
             Disc {
-                center: xy.extend(depth * extrude),
-                rotation: Quat::from_axis_angle(
-                    radial.perp().extend(0.),
-                    fold.to_radians() * extrude,
-                ),
-                radius: sample_radius(layout, satellite.radius, 0.)
-                    + if i == 1 { 0.043 * aperture } else { 0. },
-                spin: a - time * (0.12 + i as f32 * 0.02),
-                opacity: mix([1., 1., 1., 0.95]).clamp(0., 1.),
+                center: glass.center + (glass.rotation * offset).lerp(offset, lift),
+                rotation: turn * glass.rotation * turn.inverse(),
+                spin: glass.spin + split * 0.86,
+                ..glass
             }
         });
-        // Carry the upper bowl around the outside of the lunar disc. Unwrap
-        // the two wing bearings through the bottom on the way to the crown.
-        let glass = satellites[4];
-        let split = (layout.y + layout.w).clamp(0., 1.);
-        let angle = mix(data.bowl_turn);
-        let swing = Quat::from_rotation_z(angle);
-        // Slide on the engraved face until the halves clear each other.
-        // Tilting earlier would put one half behind the other's mask.
-        let offset =
-            swing * glass.center * Vec3::new(1. + 0.43 * sweep * split, 1., 1.) - glass.center;
-        let u = (offset.length() / glass.radius - 1.5).clamp(0., 1.);
-        let lift = u * u * (3. - 2. * u);
-        let turn = Quat::from_rotation_z(angle * lift);
-        let mut bowl = Disc {
-            center: glass.center + (glass.rotation * offset).lerp(offset, lift),
-            rotation: turn * glass.rotation * turn.inverse(),
-            spin: glass.spin + split * 0.86,
-            ..glass
-        };
         // Tip the globe as a unit around the upright moon. The inscribed
         // meridian grazes its lower half, the other two frame the crest.
         let shell = crests.z;
@@ -263,27 +272,29 @@ impl Rig {
         let orbit = Quat::from_rotation_z(z * shell)
             * Quat::from_rotation_x(x * shell)
             * Quat::from_rotation_y(y * shell);
-        for disc in rings[..5]
+        let core = rings.len() - 1;
+        for disc in rings[..core]
             .iter_mut()
             .chain(&mut satellites)
-            .chain([&mut bowl])
+            .chain(&mut bowl)
         {
             disc.center = orbit * disc.center;
             disc.rotation = orbit * disc.rotation;
         }
-        let eye = satellites[1];
-        let eccentricity = -0.18 * (layout.y + layout.z).clamp(0., 1.);
-        let iris = Disc {
-            center: eye.point(Vec2::from_angle(eye.spin) * (eye.radius * eccentricity)),
-            radius: eye.radius * (0.69 - 0.16 * aperture),
-            ..eye
-        };
+        let iris = satellites.get(1).map(|&eye| {
+            let eccentricity = -0.18 * (layout.y + layout.z).clamp(0., 1.);
+            Disc {
+                center: eye.point(Vec2::from_angle(eye.spin) * (eye.radius * eccentricity)),
+                radius: eye.radius * (0.69 - 0.16 * aperture),
+                ..eye
+            }
+        });
         let silver = (Vec3::new(174., 184., 204.) * light.x
             + Vec3::new(196., 212., 236.) * light.y
             + Vec3::new(210., 222., 240.) * light.z
             + Vec3::new(240., 242., 248.) * light.w)
             / 255.;
-        Pose {
+        let mut pose = Pose {
             formation: self.formation.clone(),
             target: self.target,
             beat: sample.beat,
@@ -311,7 +322,26 @@ impl Rig {
             accent: silver.lerp(Vec3::new(214., 182., 118.) / 255., crests.w),
             noise: time * 0.25,
             mask: 0.8,
+        };
+        pose.satellites.reserve(data.children.len());
+        for child in &data.children {
+            let parent = pose.mount(&child.parent);
+            // Spin moves the seat and fold axis, but must not rotate the
+            // flat bridge frame: its XY axes are shared by every endpoint.
+            let axis = Vec2::from_angle(parent.spin);
+            let [x, y, z] = child.offset;
+            pose.satellites.push(Disc {
+                center: parent.center
+                    + parent.rotation
+                        * (axis.rotate(Vec2::new(x, y)).extend(z * extrude) * parent.radius),
+                rotation: parent.rotation
+                    * Quat::from_axis_angle(axis.extend(0.), child.fold_deg.to_radians() * extrude),
+                radius: parent.radius * child.scale,
+                spin: parent.spin + time * child.speed,
+                opacity: parent.opacity,
+            });
         }
+        pose
     }
 }
 
@@ -335,10 +365,10 @@ pub struct Pose {
     pub formation: Formation,
     pub target: Phase,
     pub beat: Beat,
-    pub rings: [Disc; 6],
-    pub satellites: [Disc; 5],
-    pub bowl: Disc,
-    pub iris: Disc,
+    pub rings: Vec<Disc>,
+    pub satellites: Vec<Disc>,
+    pub bowl: Option<Disc>,
+    pub iris: Option<Disc>,
     pub split: f32,
     pub seconds: f32,
     pub tilt: f32,
@@ -370,6 +400,10 @@ pub struct Link {
 }
 
 impl Pose {
+    pub fn core(&self) -> Disc {
+        *self.rings.last().unwrap()
+    }
+
     // Skew the outbound and return arcs in opposite directions. The
     // offset depends on the moving mounts, never on a discrete target.
     fn swing(&self, amplitude: f32) -> f32 {
@@ -379,9 +413,9 @@ impl Pose {
 
     /// Eccentric script circles and their seals share the bezel plane.
     /// Each seal slides along its own outer arc as the circle turns.
-    pub fn orbits(&self) -> [(Disc, Disc); 2] {
-        let bezel = self.rings[5];
-        self.formation.0.orbits.map(|orbit| {
+    pub fn orbits(&self) -> impl ExactSizeIterator<Item = (Disc, Disc)> {
+        let bezel = self.core();
+        self.formation.0.orbits.iter().map(move |orbit| {
             let axis = self.layout.dot(orbit.axis.into());
             let pull = formation::ORBIT_PULL * self.sweep;
             let turn = self.swing(orbit.travel);
@@ -405,11 +439,11 @@ impl Pose {
 
     /// The roots follow part of the sweep, stretching the tangent bridges
     /// as the gate and eclipse counter-rotate around the moon.
-    pub fn signets(&self) -> [(f32, Disc, Disc); 2] {
-        let bezel = self.rings[5];
+    pub fn signets(&self) -> impl ExactSizeIterator<Item = (f32, Disc, Disc)> {
+        let bezel = self.core();
         let mix = |values| self.layout.dot(Vec4::from_array(values));
         let reach = 0.94 + (mix(self.formation.0.reach) - 0.32 * self.sweep) * self.extrude;
-        self.formation.0.signets.map(|signet| {
+        self.formation.0.signets.iter().map(move |signet| {
             let bearing = mix(signet.bearing);
             let radius = sample_radius(self.layout, signet.radius, 0.);
             let azimuth = mix(signet.azimuth);
@@ -434,10 +468,10 @@ impl Pose {
 
     /// The two halves of each engraved rim can seat independently. Keep
     /// the same letters and shorten the span as they join a larger orbit.
-    pub fn bands(&self) -> [(Disc, f32); 4] {
-        self.formation.0.bands.map(|band| {
-            let seat = self.mount(band.seat);
-            let tracks = band.tracks.map(|m| self.mount(m));
+    pub fn bands(&self) -> impl ExactSizeIterator<Item = (Disc, f32)> {
+        self.formation.0.bands.iter().map(|band| {
+            let seat = self.mount(&band.seat);
+            let tracks = band.tracks.each_ref().map(|m| self.mount(m));
             let mut center = Vec3::ZERO;
             let mut fold = Vec3::ZERO;
             let mut radius = 0.;
@@ -463,28 +497,19 @@ impl Pose {
         })
     }
 
-    fn mount(&self, slot: Mount) -> Disc {
-        match slot {
-            Mount::Base => self.rings[0],
-            Mount::Meridian => self.rings[1],
-            Mount::Crown => self.rings[2],
-            Mount::Weave => self.rings[3],
-            Mount::Nest => self.rings[4],
-            Mount::Bezel => self.rings[5],
-            Mount::Tip => self.satellites[0],
-            Mount::Eye => self.satellites[1],
-            Mount::West => self.satellites[2],
-            Mount::Island => self.satellites[3],
-            Mount::Glass => self.satellites[4],
-            Mount::Bowl => self.bowl,
-            Mount::Iris => self.iris,
+    fn mount(&self, id: &str) -> Disc {
+        match self.formation.0.mounts[id] {
+            Mount::Ring(i) => self.rings[i],
+            Mount::Satellite(i) => self.satellites[i],
+            Mount::Bowl => self.bowl.unwrap(),
+            Mount::Iris => self.iris.unwrap(),
         }
     }
 
-    pub fn links(&self) -> [Link; 8] {
-        self.formation.0.links.map(|link| {
-            let start = self.mount(link.from);
-            let end = self.mount(link.to);
+    pub fn links(&self) -> impl ExactSizeIterator<Item = Link> {
+        self.formation.0.links.iter().map(|link| {
+            let start = self.mount(&link.from);
+            let end = self.mount(&link.to);
             let strength = match link.power {
                 Power::Always => 1.,
                 Power::Lace(active) => active
