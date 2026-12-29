@@ -1,9 +1,11 @@
 mod bloom;
+mod forms;
 mod generate;
 mod geometry;
 mod mesh;
 mod renderer;
 mod rotation;
+pub use forms::Forms;
 pub use rotation::Rotation;
 
 pub use generate::{Sample, dress, generate, motions, sample, sample_for, studies, wireframes};
@@ -82,10 +84,14 @@ struct Frame {
     seconds: f64,
     pose: Pose,
     rotation: Option<(Rotation, f64)>,
+    forms: Option<forms::Player>,
 }
 
 fn animate(rig: Res<Rig>, mut frame: ResMut<Frame>) {
-    frame.pose = rig.pose(frame.seconds);
+    frame.pose = frame
+        .forms
+        .as_ref()
+        .map_or_else(|| rig.pose(frame.seconds), |p| p.pose(&rig));
     if let Some((rotation, elapsed)) = frame.rotation {
         rotation.apply(&mut frame.pose, elapsed % rotation.period / rotation.period);
     }
@@ -111,6 +117,7 @@ impl Scene {
             seconds,
             pose: rig.pose(seconds),
             rotation: None,
+            forms: None,
         })
         .insert_resource(rig)
         .add_systems(Update, animate);
@@ -123,13 +130,27 @@ impl Scene {
         self.0.update();
     }
 
+    pub fn is_animating(&self) -> bool {
+        let frame = self.frame();
+        frame.rotation.is_some()
+            || frame
+                .forms
+                .as_ref()
+                .is_some_and(forms::Player::transitioning)
+            || frame.pose.formation.playback() == Playback::Lunar
+    }
+
     pub fn advance(&mut self, delta: f64) {
+        if !self.is_animating() {
+            return;
+        }
         let mut frame = self.0.world_mut().resource_mut::<Frame>();
         if let Some((_, elapsed)) = &mut frame.rotation {
             *elapsed += delta;
-        } else if frame.pose.formation.playback() == Playback::Static {
-            return;
-        } else {
+        }
+        if let Some(player) = &mut frame.forms {
+            player.advance(delta);
+        } else if frame.pose.formation.playback() == Playback::Lunar {
             frame.seconds += delta;
         }
         self.0.update();

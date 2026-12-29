@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use draw::{Phase, Playback, Renderer, Scene};
 use std::{path::PathBuf, sync::Arc, time::Instant};
 use winit::{
@@ -14,6 +14,7 @@ struct Viewer {
     scene: Scene,
     screen: Option<(Arc<Window>, Renderer)>,
     last: Instant,
+    cursor: usize,
 }
 
 impl ApplicationHandler for Viewer {
@@ -31,6 +32,9 @@ impl ApplicationHandler for Viewer {
                 .with_inner_size(winit::dpi::LogicalSize::new(1120, 800)),
         };
         let window = Arc::new(event_loop.create_window(attrs).expect("window"));
+        if let Some(target) = self.scene.form_target() {
+            window.set_title(&format!("Glyphaera · {target} · ← → choose · Enter"));
+        }
         let pack = self.pack.take().expect("first resume");
         let renderer = pollster::block_on(Renderer::new(
             pack,
@@ -49,6 +53,37 @@ impl ApplicationHandler for Viewer {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                if let PhysicalKey::Code(
+                    key @ (KeyCode::ArrowLeft | KeyCode::ArrowRight | KeyCode::Enter),
+                ) = event.physical_key
+                    && let Some(target) = self.scene.form_target()
+                {
+                    let n = self.scene.form_names().count();
+                    let step = match key {
+                        KeyCode::ArrowRight => 1,
+                        KeyCode::ArrowLeft => n - 1,
+                        _ => 0,
+                    };
+                    self.cursor = (self.cursor + step) % n;
+                    let name = self.scene.form_names().nth(self.cursor).unwrap().to_owned();
+                    let title = if key == KeyCode::Enter {
+                        let idle = !self.scene.is_animating();
+                        match self.scene.select_form(&name) {
+                            Ok(()) => {
+                                if idle {
+                                    self.last = Instant::now();
+                                }
+                                window.request_redraw();
+                                name
+                            }
+                            Err(error) => format!("{error:#}"),
+                        }
+                    } else {
+                        format!("{target} · [{name}] · Enter")
+                    };
+                    window.set_title(&format!("Glyphaera · {title}"));
+                    return;
+                }
                 match event.physical_key {
                     PhysicalKey::Code(KeyCode::Digit1) => self.scene.select(Phase::New),
                     PhysicalKey::Code(KeyCode::Digit2) => self.scene.select(Phase::Quarter),
@@ -81,7 +116,7 @@ impl ApplicationHandler for Viewer {
                         .present(self.scene.pose(), size.into())
                         .expect("present");
                 }
-                if self.scene.pose().formation.playback() == Playback::Lunar {
+                if self.scene.is_animating() {
                     window.request_redraw();
                 }
             }
@@ -121,18 +156,39 @@ fn main() -> Result<()> {
                 .ok_or_else(|| anyhow::anyhow!("seed overflow"))?;
             pollster::block_on(native::samples_for(&root, first..=last, playback))
         }
-        Some(_) => anyhow::bail!(
-            "native [pack-directory] [--export | --frames | --replay | --wireframes | --samples FIRST COUNT [--static]]"
-        ),
+        Some("--forms") => {
+            let seed = args
+                .next()
+                .context("expected seed")?
+                .to_string_lossy()
+                .parse()?;
+            let path = args.next().context("expected forms file")?;
+            let spin = args.next().map(PathBuf::from);
+            let (pack, scene) = native::forms(&root, seed, path.as_ref(), spin.as_deref())?;
+            view(pack, scene)
+        }
         None => {
             let pack = native::load(&root)?;
-            EventLoop::new()?.run_app(&mut Viewer {
-                scene: Scene::from_formation(&pack.formation),
-                pack: Some(pack),
-                screen: None,
-                last: Instant::now(),
-            })?;
-            Ok(())
+            let scene = Scene::from_formation(&pack.formation);
+            view(pack, scene)
         }
+        Some(_) => anyhow::bail!(
+            "native [pack-directory] [--forms SEED FILE [SPIN] | --export | --frames | --replay | --wireframes | --samples FIRST COUNT [--static]]"
+        ),
     }
+}
+
+fn view(pack: draw::Pack, scene: Scene) -> Result<()> {
+    let cursor = scene
+        .form_names()
+        .position(|name| Some(name) == scene.form_target())
+        .unwrap_or_default();
+    EventLoop::new()?.run_app(&mut Viewer {
+        scene,
+        cursor,
+        pack: Some(pack),
+        screen: None,
+        last: Instant::now(),
+    })?;
+    Ok(())
 }

@@ -277,3 +277,23 @@ fn tour(renderer: &mut Renderer, dir: &Path, scenes: Vec<Scene>) -> Result<()> {
     }
     Ok(())
 }
+
+pub fn static_pack(root: &Path, seed: u64) -> Result<Pack> {
+    let config = draw::sample_for(seed, Playback::Static)?.config;
+    Pack::with_formation(
+        &fs::read(root.join("atlas.json"))?,
+        &fs::read(root.join("atlas.png"))?,
+        &config,
+    )
+}
+
+/// Mount an editable graph on a generated composition, optionally with spin.
+pub fn forms(root: &Path, seed: u64, path: &Path, spin: Option<&Path>) -> Result<(Pack, Scene)> {
+    let pack = static_pack(root, seed)?;
+    let mut scene = Scene::from_formation(&pack.formation);
+    scene.set_forms(serde_json::from_slice(&fs::read(path)?)?)?;
+    if let Some(file) = spin {
+        scene.set_rotation(Some(serde_json::from_slice(&fs::read(file)?)?))?;
+    }
+    Ok((pack, scene))
+}

@@ -1,0 +1,245 @@
+use crate::{Frame, Playback, Pose, Rotation, Scene, rotation::check};
+use anyhow::{Context, Result, ensure};
+use bevy::math::Vec4;
+use rig::{Rig, Track};
+use serde::Deserialize;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Redirect {
+    Target,
+    Settled,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Form {
+    #[serde(default)]
+    offsets: BTreeMap<String, [f32; 4]>,
+    #[serde(default)]
+    to: Vec<String>,
+}
+
+/// Each named form overrides only the seats that differ from the static frame.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Forms {
+    initial: String,
+    redirect: Redirect,
+    seconds: f64,
+    forms: BTreeMap<String, Form>,
+}
+
+struct Node {
+    offsets: Vec<Vec4>,
+    to: Vec<String>,
+}
+
+struct Flight {
+    settled: String,
+    target: String,
+    from: Vec<Track>,
+    elapsed: f64,
+}
+
+pub(super) struct Player {
+    nodes: BTreeMap<String, Node>,
+    redirect: Redirect,
+    duration: f64,
+    flight: Flight,
+}
+
+impl Player {
+    fn bind(asset: Forms, base: &Pose) -> Result<Self> {
+        ensure!(
+            base.formation.playback() == Playback::Static,
+            "forms require a static composition"
+        );
+        let duration = asset.seconds;
+        ensure!(
+            (duration as f32).is_normal() && duration > 0.,
+            "invalid transition duration"
+        );
+        let children = base.formation.children();
+        let mut nodes = BTreeMap::new();
+        let mut pending = BTreeSet::from([asset.initial.clone()]);
+        while let Some(name) = pending.pop_first() {
+            if nodes.contains_key(&name) {
+                continue;
+            }
+            let form = asset
+                .forms
+                .get(&name)
+                .with_context(|| format!("unknown form {name}"))?;
+            let mut offsets = vec![Vec4::ZERO; children.len()];
+            for (seat, delta) in &form.offsets {
+                let i = children
+                    .iter()
+                    .position(|c| c.id == *seat)
+                    .with_context(|| format!("{name}: unknown seat {seat}"))?;
+                offsets[i] = Vec4::from_array(*delta);
+            }
+            pending.extend(form.to.iter().cloned());
+            nodes.insert(
+                name,
+                Node {
+                    offsets,
+                    to: form.to.clone(),
+                },
+            );
+        }
+        Ok(Self {
+            nodes,
+            redirect: asset.redirect,
+            duration,
+            flight: Flight {
+                settled: asset.initial.clone(),
+                target: asset.initial,
+                from: vec![],
+                elapsed: duration,
+            },
+        })
+    }
+
+    fn sample(&self, f: &Flight, t: f64) -> Vec<Track> {
+        let end = &self.nodes[&f.target].offsets;
+        if t >= self.duration {
+            return end.iter().copied().map(Track::at).collect();
+        }
+        f.from
+            .iter()
+            .zip(end)
+            .map(|(track, &to)| track.towards(to, t, self.duration))
+            .collect()
+    }
+
+    fn pose_at(&self, rig: &Rig, f: &Flight, t: f64) -> Pose {
+        if t >= self.duration {
+            return rig.pose_with_offsets(rig::STATIC_TIME, &self.nodes[&f.target].offsets);
+        }
+        let offsets = self
+            .sample(f, t)
+            .into_iter()
+            .map(|v| v.position)
+            .collect::<Vec<_>>();
+        rig.pose_with_offsets(rig::STATIC_TIME, &offsets)
+    }
+
+    pub(super) fn pose(&self, rig: &Rig) -> Pose {
+        self.pose_at(rig, &self.flight, self.flight.elapsed)
+    }
+
+    pub(super) fn transitioning(&self) -> bool {
+        self.flight.elapsed < self.duration
+    }
+
+    pub(super) fn advance(&mut self, delta: f64) {
+        let f = &mut self.flight;
+        f.elapsed = (f.elapsed + delta).min(self.duration);
+        if f.elapsed >= self.duration && f.settled != f.target {
+            f.settled.clone_from(&f.target)
+        }
+    }
+
+    fn check_path(&self, rig: &Rig, f: &Flight, rotation: Option<(Rotation, f64)>) -> Result<()> {
+        // A redirect inherits velocity. Screen that exact curve before committing.
+        let remaining = self.duration - f.elapsed;
+        let steps = rotation.map_or(24, |(r, _)| {
+            // Bound the per-input screen to one cycle worth of rotation samples.
+            (remaining / r.period * r.steps() as f64)
+                .ceil()
+                .clamp(24., r.steps().max(24) as f64) as usize
+        });
+        for step in 0..=steps {
+            let dt = remaining * step as f64 / steps as f64;
+            let mut pose = self.pose_at(rig, f, f.elapsed + dt);
+            if let Some((r, elapsed)) = rotation {
+                r.apply(&mut pose, (elapsed + dt) % r.period / r.period);
+            }
+            check(&pose)
+                .with_context(|| format!("{} -> {} at {step}/{steps}", f.settled, f.target))?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn validate(&self, rig: &Rig, rotation: Option<(Rotation, f64)>) -> Result<()> {
+        for (name, node) in &self.nodes {
+            let pose = rig.pose_with_offsets(rig::STATIC_TIME, &node.offsets);
+            check(&pose).with_context(|| format!("form {name}"))?;
+            if let Some((r, _)) = rotation {
+                r.validate(&pose)
+                    .with_context(|| format!("rotation in {name}"))?;
+            }
+            for target in &node.to {
+                let f = Flight {
+                    settled: name.clone(),
+                    target: target.clone(),
+                    from: node.offsets.iter().copied().map(Track::at).collect(),
+                    elapsed: 0.,
+                };
+                self.check_path(rig, &f, rotation)?;
+            }
+        }
+        if self.transitioning() {
+            self.check_path(rig, &self.flight, rotation)?;
+        }
+        Ok(())
+    }
+}
+
+impl Scene {
+    pub fn set_forms(&mut self, asset: Forms) -> Result<()> {
+        let player = Player::bind(asset, self.pose())?;
+        player.validate(self.0.world().resource::<Rig>(), self.frame().rotation)?;
+        self.0.world_mut().resource_mut::<Frame>().forms = Some(player);
+        self.0.update();
+        Ok(())
+    }
+
+    pub fn form_target(&self) -> Option<&str> {
+        Some(&self.frame().forms.as_ref()?.flight.target)
+    }
+
+    pub fn select_form(&mut self, name: &str) -> Result<()> {
+        let frame = self.frame();
+        let p = frame.forms.as_ref().context("no forms mounted")?;
+        let f = &p.flight;
+        if name == f.target {
+            return Ok(());
+        }
+        let source = match p.redirect {
+            Redirect::Target => &f.target,
+            Redirect::Settled if name == f.settled => &f.target,
+            Redirect::Settled => &f.settled,
+        };
+        ensure!(
+            p.nodes[source].to.iter().any(|n| n == name),
+            "no edge {source} -> {name}"
+        );
+        let next = Flight {
+            settled: f.settled.clone(),
+            target: name.into(),
+            from: p.sample(f, f.elapsed),
+            elapsed: 0.,
+        };
+        p.check_path(self.0.world().resource::<Rig>(), &next, frame.rotation)?;
+        self.0
+            .world_mut()
+            .resource_mut::<Frame>()
+            .forms
+            .as_mut()
+            .unwrap()
+            .flight = next;
+        self.0.update();
+        Ok(())
+    }
+
+    /// Reachable names in stable lexical order for host controls.
+    pub fn form_names(&self) -> impl Iterator<Item = &str> {
+        self.frame()
+            .forms
+            .iter()
+            .flat_map(|p| p.nodes.keys().map(String::as_str))
+    }
+}

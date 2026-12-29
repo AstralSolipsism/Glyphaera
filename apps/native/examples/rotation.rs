@@ -1,6 +1,6 @@
 //! Stream a static reference and two editable rotations at 24 fps.
 use anyhow::{Context, Result};
-use draw::{POSTER_SIZE, Playback, Renderer, Rotation, Scene};
+use draw::{POSTER_SIZE, Renderer, Rotation, Scene};
 use std::{
     env, fs,
     io::{self, Write},
@@ -13,12 +13,7 @@ fn main() -> Result<()> {
     let seed = args.next().context("expected static seed")?.parse()?;
     let rotations: [Rotation; 2] =
         serde_json::from_slice(&fs::read(args.next().context("expected rotation pair")?)?)?;
-    let config = draw::sample_for(seed, Playback::Static)?.config;
-    let pack = draw::Pack::with_formation(
-        &fs::read(root.join("atlas.json"))?,
-        &fs::read(root.join("atlas.png"))?,
-        &config,
-    )?;
+    let pack = native::static_pack(&root, seed)?;
     let mut a = Scene::from_formation(&pack.formation);
     let mut b = Scene::from_formation(&pack.formation);
     let mut renderer = pollster::block_on(Renderer::new(pack, None, POSTER_SIZE))?;
