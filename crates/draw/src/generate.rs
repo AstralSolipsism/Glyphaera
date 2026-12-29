@@ -1,4 +1,5 @@
 mod composition;
+mod outline;
 mod quality;
 use composition::{
     chain, circle, dial, dress_from, knot, mount, offset_circle, path, plane, polygon, score,
@@ -8,7 +9,6 @@ pub use composition::{dress, motions, studies, wireframes};
 use crate::{Formation, Style, geometry::spiral, mesh::SEALS};
 use anyhow::Result;
 use bevy::math::Vec2;
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// Game and batch callers use the same selection, independent of batch history.
@@ -35,7 +35,7 @@ pub fn sample(seed: u64) -> Result<Sample> {
         let mut key = [0; 32];
         stream.fill(&mut key);
         let (distribution, mut layout) = compose(&key);
-        let wire = Formation::deserialize(&layout)?;
+        let wire = outline::apply(&mut layout, key[6])?;
         match quality::inspect(&wire) {
             Err(reason) => {
                 first_rejected.get_or_insert(wire);

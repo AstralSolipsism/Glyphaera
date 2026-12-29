@@ -97,7 +97,7 @@ pub(super) fn inspect(score: &Formation) -> Result<Skeleton, &'static str> {
     Ok(Skeleton { radii, spans })
 }
 
-const INK: f32 = 0.68;
+pub(super) const INK: f32 = 0.68;
 
 fn check(pose: &crate::Pose) -> Result<(), &'static str> {
     let cam = Camera::new(pose, POSTER_SIZE);
@@ -135,23 +135,30 @@ fn check(pose: &crate::Pose) -> Result<(), &'static str> {
         marks.push((center, swept, plate.inverse()));
     }
 
+    visit_bridges(pose, cam, |point| {
+        let q = cam.clip(point);
+        if q.x.abs().max(q.y.abs()) >= q.w {
+            return Err("clipped bridge");
+        }
+        for (_, _, m) in &marks {
+            let local = *m * Vec3::new(q.x, q.y, q.w);
+            if local.truncate().length_squared() < (local.z * INK).powi(2) {
+                return Err("bridge through center");
+            }
+        }
+        Ok(())
+    })
+}
+
+pub(super) fn visit_bridges(
+    pose: &crate::Pose,
+    cam: Camera,
+    mut clear: impl FnMut(Vec3) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
     for (link, route) in pose.routes() {
         if link.weight == 0. {
             continue;
         }
-        let clear = |point| {
-            let q = cam.clip(point);
-            if q.x.abs().max(q.y.abs()) >= q.w {
-                return Err("clipped bridge");
-            }
-            for (_, _, m) in &marks {
-                let local = *m * Vec3::new(q.x, q.y, q.w);
-                if local.truncate().length_squared() < (local.z * INK).powi(2) {
-                    return Err("bridge through center");
-                }
-            }
-            Ok(())
-        };
         let steps = (0..=40).map(|k| k as f32 / 40.);
         match route {
             Route::Tangent => {

@@ -32,7 +32,7 @@ pub(super) fn polygon(sides: u8, scale: f32, angle: f32) -> Value {
     path(json!({"polygon":{"sides":sides}}), scale, angle, 1.8)
 }
 
-fn line(points: &[Vec2], width: f32) -> Value {
+pub(super) fn line(points: &[Vec2], width: f32) -> Value {
     let fold: Vec<_> = points.iter().map(|p| p.to_array()).collect();
     path(json!({"fold":fold}), 1., 0., width)
 }
