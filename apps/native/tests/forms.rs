@@ -1,5 +1,5 @@
 use anyhow::Result;
-use draw::{Formation, Playback, Scene, sample_for};
+use draw::{Formation, Playback, Scene, candidates};
 use serde_json::{Value, json};
 
 const FIVE: &str = include_str!("../examples/five.json");
@@ -7,7 +7,7 @@ const SPIN: &str = include_str!("../examples/spin.json");
 
 fn scene() -> Result<Scene> {
     Ok(Scene::from_formation(&Formation::parse(
-        &sample_for(30, Playback::Static)?.config,
+        &candidates(30, Playback::Static).next().unwrap()?.config,
     )?))
 }
 
@@ -157,7 +157,7 @@ fn rejected_cue_keeps_rotation_running() -> Result<()> {
 
 #[test]
 fn cast_keeps_the_focal_plate_above_the_flower() -> Result<()> {
-    let config = sample_for(31, Playback::Static)?.config;
+    let config = candidates(31, Playback::Static).next().unwrap()?.config;
     let mut scene = Scene::from_formation(&Formation::parse(&config)?);
     let mut five: Value = serde_json::from_str(FIVE)?;
     five["front_of"] = json!([["node0", "node1"]]);

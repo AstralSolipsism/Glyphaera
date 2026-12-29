@@ -5,7 +5,7 @@ use rig::{Rig, Track};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Redirect {
     Target,
@@ -54,7 +54,7 @@ pub(super) struct Player {
 }
 
 impl Player {
-    fn bind(asset: Forms, base: &Pose) -> Result<Self> {
+    fn bind(asset: &Forms, base: &Pose) -> Result<Self> {
         ensure!(
             base.formation.playback() == Playback::Static,
             "forms require a static composition"
@@ -73,9 +73,9 @@ impl Player {
         };
         let mut layers = Vec::new();
         let first = base.formation.chains().count();
-        for [front, back] in asset.front_of {
+        for [front, back] in &asset.front_of {
             ensure!(front != back, "same plate in layer pair");
-            layers.push([first + seat_index(&front)?, first + seat_index(&back)?]);
+            layers.push([first + seat_index(front)?, first + seat_index(back)?]);
         }
         let mut nodes = BTreeMap::new();
         let mut pending = BTreeSet::from([asset.initial.clone()]);
@@ -108,7 +108,7 @@ impl Player {
             duration,
             flight: Flight {
                 settled: asset.initial.clone(),
-                target: asset.initial,
+                target: asset.initial.clone(),
                 from: vec![],
                 elapsed: duration,
             },
@@ -211,9 +211,41 @@ impl Player {
     }
 }
 
+impl Forms {
+    /// The same graph and spin must fit every candidate before comparing its
+    /// reachable poses. The show can trigger any of these edges at runtime.
+    pub fn compare(&self, seed: u64, spin: Option<Rotation>) -> Result<crate::Selection> {
+        crate::generate::choose(seed, Playback::Static, |formation| {
+            let player = Player::bind(self, &formation.initial_pose())?;
+            let rig = Rig::with_formation(crate::Phase::New, formation.clone());
+            player.validate(&rig, None)?;
+            if let Some(r) = spin {
+                player.validate(&rig, Some((r, 0.)))?;
+            }
+            let mut first = player.pose(&rig);
+            first.yaw = 0.;
+            let others = player
+                .nodes
+                .iter()
+                .filter(|(name, _)| *name != &self.initial)
+                .map(|(_, node)| {
+                    let mut pose = rig.pose_with_offsets(rig::STATIC_TIME, &node.offsets);
+                    pose.yaw = 0.;
+                    pose
+                });
+            let turning = spin.map(|r| {
+                let mut pose = first.clone();
+                r.apply(&mut pose, 0.25);
+                pose
+            });
+            Ok(crate::Rating::measure(&first, others.chain(turning)))
+        })
+    }
+}
+
 impl Scene {
     pub fn set_forms(&mut self, asset: Forms) -> Result<()> {
-        let player = Player::bind(asset, self.pose())?;
+        let player = Player::bind(&asset, self.pose())?;
         player.validate(self.0.world().resource::<Rig>(), self.frame().rotation)?;
         self.0.world_mut().resource_mut::<Frame>().forms = Some(player);
         self.0.update();

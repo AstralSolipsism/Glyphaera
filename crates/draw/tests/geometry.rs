@@ -284,11 +284,10 @@ fn trine_loads_with_compatible_art_and_restores_its_own_ring_count() {
 
 #[test]
 fn standalone_score_roundtrips_without_a_clock_or_selection() -> anyhow::Result<()> {
-    let sample = draw::sample_for(30, draw::Playback::Static)?;
-    assert_eq!(
-        sample.config,
-        draw::sample_for(30, draw::Playback::Static)?.config
-    );
+    // This composition retains both nested inserts at poster size.
+    let sample = draw::candidates(30, draw::Playback::Static)
+        .next()
+        .unwrap()?;
     let pack = draw::Pack::with_formation(
         include_bytes!("fixture/atlas.json"),
         include_bytes!("fixture/atlas.png"),
@@ -310,9 +309,21 @@ fn seeded_scores_replay_and_keep_inscriptions_clear() -> anyhow::Result<()> {
     use std::collections::BTreeSet;
     let mut shapes = BTreeSet::new();
     let mut seals = BTreeSet::new();
-    for seed in (0..100).chain([u64::MAX]) {
-        let config = draw::generate(seed)?;
-        assert_eq!(config, draw::generate(seed)?);
+    // Keep the full corpus and exercise seed isolation across concurrent callers.
+    let workers = [0, 1, 2, 3].map(|lane| {
+        std::thread::spawn(move || {
+            (lane..100)
+                .step_by(4)
+                .chain((lane == 0).then_some(u64::MAX))
+                .map(|seed| {
+                    let config = draw::generate(seed).unwrap();
+                    assert_eq!(config, draw::generate(seed).unwrap());
+                    (seed, config)
+                })
+                .collect::<Vec<_>>()
+        })
+    });
+    for (seed, config) in workers.into_iter().flat_map(|w| w.join().unwrap()) {
         let pack = draw::Pack::with_formation(
             include_bytes!("fixture/atlas.json"),
             include_bytes!("fixture/atlas.png"),
@@ -394,8 +405,8 @@ fn screening_and_near_matches_do_not_rewrite_seeds() -> anyhow::Result<()> {
     let [a, b, c, d] = [
         candidate(2, 5),
         candidate(3, 14),
-        draw::sample(1)?,
-        draw::sample(38)?,
+        candidate(1, 0),
+        candidate(38, 6),
     ];
     assert_eq!(a.rejected.first(), Some(&"clipped seat"));
     assert_ne!(a.first_rejected.as_ref().unwrap(), &a.wire);
@@ -411,7 +422,7 @@ fn screening_and_near_matches_do_not_rewrite_seeds() -> anyhow::Result<()> {
     assert_eq!(group.instances.len(), 1);
     assert_eq!(pose(&candidate(22, 13)).instances[0].1.instances.len(), 1);
     assert!(
-        pose(&draw::sample(10)?)
+        pose(&candidate(10, 2))
             .instances
             .iter()
             .any(|(_, p)| p.instances.len() >= 2)
@@ -436,18 +447,34 @@ fn screening_and_near_matches_do_not_rewrite_seeds() -> anyhow::Result<()> {
 #[test]
 fn accepted_candidates_replay_independently_of_request_order() -> anyhow::Result<()> {
     for playback in [draw::Playback::Static, draw::Playback::Lunar] {
-        let first = draw::sample_for(42, playback)?;
-        let mut stream = draw::candidates(42, playback);
+        let selection = draw::compare(30, playback)?;
+        let mut stream = draw::candidates(30, playback);
         let a = stream.next().unwrap()?;
-        assert_eq!(first.config, a.config);
-        assert_eq!(first.rejected, a.rejected);
         let _ = draw::sample_for(7, playback)?;
+        assert_eq!(
+            selection.winner.config,
+            draw::sample_for(30, playback)?.config
+        );
+        let trials = &selection.trials;
+        assert_eq!(trials[0].as_ref().unwrap_err(), "bridge through center");
+        let eligible: Vec<_> = trials
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| t.as_ref().ok().map(|r| (i, r.points)))
+            .collect();
+        assert_eq!(eligible.len(), 3);
+        assert_eq!(eligible[0].0, a.index);
+        let highest = eligible.iter().map(|(_, p)| *p).max().unwrap();
+        assert_eq!(
+            selection.winner.index,
+            eligible.iter().find(|(_, p)| *p == highest).unwrap().0
+        );
         let b = stream.next().unwrap()?;
         assert!(b.index > a.index);
         assert_ne!(a.config, b.config);
         assert_eq!(
             b.config,
-            draw::candidates(42, playback).nth(1).unwrap()?.config
+            draw::candidates(30, playback).nth(1).unwrap()?.config
         );
     }
     Ok(())

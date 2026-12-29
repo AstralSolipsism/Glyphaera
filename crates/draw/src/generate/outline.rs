@@ -206,7 +206,7 @@ mod tests {
 
     #[test]
     fn bridge_changes_the_gap_with_the_same_seats() -> anyhow::Result<()> {
-        let sample = crate::sample(26)?;
+        let sample = super::super::lunar_candidate(26, 7);
         let mut layout: Value = serde_json::from_slice(&sample.config)?;
         let drawing = &layout["rings"][0]["motif"]["drawing"];
         let cut = &drawing["regions"][0]["cut"];
@@ -242,8 +242,8 @@ mod tests {
 
     #[test]
     fn chord_meets_both_flanks_and_a_second_frame_crosses_them() -> anyhow::Result<()> {
-        for seed in [30, 8] {
-            let sample = crate::sample(seed)?;
+        for (seed, index) in [(30, 2), (8, 1)] {
+            let sample = super::super::lunar_candidate(seed, index);
             let Some(Motif::Drawing(wire)) = sample.wire.motifs().next() else {
                 panic!()
             };

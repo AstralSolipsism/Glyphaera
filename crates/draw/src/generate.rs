@@ -1,12 +1,15 @@
 mod composition;
 mod outline;
 pub(crate) mod quality;
+mod rank;
 mod relations;
 use composition::{
     chain, circle, dial, dress_from, knot, mount, offset_circle, path, plane, polygon, score,
 };
 pub use composition::{dress, motions, studies, wireframes};
 pub use quality::inspect;
+pub(crate) use rank::choose;
+pub use rank::{Rating, Selection, compare};
 
 use crate::{Camera, Formation, POSTER_SIZE, Phase, Playback, Style, geometry::spiral, mesh};
 use anyhow::Result;
@@ -35,14 +38,22 @@ pub fn sample(seed: u64) -> Result<Sample> {
 }
 
 pub fn sample_for(seed: u64, playback: Playback) -> Result<Sample> {
-    candidates(seed, playback)
-        .next()
-        .expect("nonempty candidate budget")
+    Ok(compare(seed, playback)?.winner)
 }
 
 /// Yield admitted, assembled candidates in stream order. Each carries the
 /// rejection history since the previous success. A caller can stop at any time.
 pub fn candidates(seed: u64, playback: Playback) -> impl Iterator<Item = Result<Sample>> {
+    let mut next = search(seed, playback);
+    std::iter::from_fn(move || next(&mut Vec::new()).transpose())
+}
+
+// Keep the final run of failures available to the comparison even when
+// fewer than three compatible candidates exist in the entire budget.
+fn search(
+    seed: u64,
+    playback: Playback,
+) -> impl FnMut(&mut Vec<&'static str>) -> Result<Option<Sample>> {
     let mut stream = blake3::Hasher::new()
         .update(&seed.to_le_bytes())
         .finalize_xof();
@@ -51,8 +62,7 @@ pub fn candidates(seed: u64, playback: Playback) -> impl Iterator<Item = Result<
     stream.clone().fill(&mut choice);
     const BUDGET: usize = 128;
     let mut indices = 0..BUDGET;
-    let mut next = move || -> Result<Option<Sample>> {
-        let mut rejected = Vec::new();
+    move |rejected| {
         let mut first_rejected = None;
         for index in indices.by_ref() {
             let mut key = [0; 32];
@@ -104,7 +114,7 @@ pub fn candidates(seed: u64, playback: Playback) -> impl Iterator<Item = Result<
                 wire,
                 first_rejected,
                 distribution,
-                rejected,
+                rejected: std::mem::take(rejected),
                 skeleton,
             }));
         }
@@ -112,8 +122,7 @@ pub fn candidates(seed: u64, playback: Playback) -> impl Iterator<Item = Result<
             anyhow::bail!("seed {seed} exhausted candidates: {rejected:?}")
         }
         Ok(None)
-    };
-    std::iter::from_fn(move || next().transpose())
+    }
 }
 
 // The shared drawing builders emit channels in preset order. Write only
@@ -477,6 +486,11 @@ fn compose(k: &[u8; 32], playback: Playback) -> serde_json::Result<(&'static str
 }
 
 #[cfg(test)]
+pub(crate) fn first_candidate(seed: u64, playback: Playback) -> Result<Sample> {
+    candidates(seed, playback).next().unwrap()
+}
+
+#[cfg(test)]
 fn lunar_candidate(seed: u64, index: usize) -> Sample {
     candidates(seed, Playback::Lunar)
         .map(Result::unwrap)
@@ -499,15 +513,15 @@ mod tests {
     #[test]
     fn same_candidate_keeps_detail_only_where_it_fits() -> Result<()> {
         // 49.20 px clears the renderer's threshold but not the motion margin.
-        let first = sample_for(0, Playback::Static)?.wire.initial_pose();
+        let first = first_candidate(0, Playback::Static)?.wire.initial_pose();
         assert!(
             first.instances[0].1.formation.children()[1]
                 .instance
                 .is_some()
         );
         for (seed, index) in [(30, 2), (6, 1)] {
-            let still = sample_for(seed, Playback::Static)?;
-            let lunar = sample(seed)?;
+            let still = first_candidate(seed, Playback::Static)?;
+            let lunar = first_candidate(seed, Playback::Lunar)?;
             assert_eq!(still.rejected.len(), index);
             let a = still.wire.initial_pose();
             let b = if seed == 6 {
@@ -559,7 +573,10 @@ mod tests {
 
     #[test]
     fn mounted_width_and_siblings_limit_the_reverse_engraving() -> Result<()> {
-        let rig = Rig::with_formation(Phase::New, Formation::parse(&generate(20)?)?);
+        let rig = Rig::with_formation(
+            Phase::New,
+            Formation::parse(&lunar_candidate(20, 4).config)?,
+        );
         let initial = rig.pose(0.);
         let start = Camera::new(&initial, POSTER_SIZE);
         let pose = rig.pose(rig::STATIC_TIME);
@@ -580,7 +597,8 @@ mod tests {
             2
         );
         assert_eq!(band.seals.len(), 1);
-        let still = Formation::parse(&sample_for(20, Playback::Static)?.config)?.initial_pose();
+        let still =
+            Formation::parse(&first_candidate(20, Playback::Static)?.config)?.initial_pose();
         assert_eq!(drawing(&still.instances[0].1).regions[0].seals, band.seals);
         assert!(drawing(small).regions[0].seals.is_empty());
         // The same band in isolation has room for four. At the smaller

@@ -1,3 +1,6 @@
+mod ink;
+pub(crate) use ink::Ink;
+
 use super::{Parent, Pen, polar};
 use bevy::math::{Vec2, Vec4Swizzles};
 use rig::{Circle, Disc, Drawing, Path, Pose, Shape};
@@ -9,6 +12,8 @@ const CARVED: f32 = 23.;
 const TRACK: f32 = 24.;
 pub(crate) const BORDER_SCALE: f32 = 0.8;
 const LOBE_STEPS: usize = 48;
+const BORDER_SLOT: f32 = 0.125;
+const MIN_SEAL_PX: f32 = 8.;
 
 #[derive(Clone, Copy)]
 struct Disk {
@@ -113,7 +118,8 @@ pub(crate) fn seal_count(
             let seats = area.seats(n);
             seats.len() == n
                 && seats.iter().all(|s| {
-                    pixels * s.radius >= 8. + 3. * n as f32 && clear(s.center, s.radius) > 0.5
+                    pixels * s.radius >= MIN_SEAL_PX + 3. * n as f32
+                        && clear(s.center, s.radius) > 0.5
                 })
         })
         .unwrap_or(0)
@@ -564,6 +570,47 @@ fn clearance(
     }
 }
 
+fn stroke_width(path: &Path, pixels: f32, styled: bool) -> f32 {
+    if !styled {
+        return path.width;
+    }
+    // Subpixel teeth and underpasses need thinner ink on nested mounts.
+    let scale = (pixels / 390.).min(1.);
+    match path.shape {
+        Shape::Knot { gap, .. } => path.width.min(gap * pixels * 0.6),
+        Shape::Gears { .. } | Shape::Ticks { .. } | Shape::Ratchet { .. } => {
+            (path.width * scale).max(0.75).min(path.width)
+        }
+        _ => path.width * scale.sqrt().max(0.55),
+    }
+}
+
+fn rail_channel(drawing: &Drawing, areas: &[Area]) -> Option<[f32; 3]> {
+    let [a, b] = areas else {
+        return None;
+    };
+    let outer = a.outer.radius;
+    let width = outer - b.outer.radius;
+    (drawing.paths.is_empty()
+        && a.cut.is_none()
+        && b.cut.is_none()
+        && a.outer.center == Vec2::ZERO
+        && b.outer.center == Vec2::ZERO
+        && width > 0.
+        && width < 0.15 * outer)
+        .then(|| {
+            [
+                outer,
+                width,
+                (2. * width).clamp(0.085, 0.13).min(outer * 0.15),
+            ]
+        })
+}
+
+fn legibility(width: f32) -> f32 {
+    ((width - 13.) / 8.).clamp(0., 1.)
+}
+
 impl Pen<'_> {
     fn channel(&mut self, mut d: Disc, pose: &Pose, outer: f32, ticks: f32, slot: f32) {
         d.rotation *= bevy::math::Quat::from_rotation_z(d.spin);
@@ -572,7 +619,7 @@ impl Pen<'_> {
         let radius = 1. - ticks / outer - width * 0.5;
         let pixels = self.camera.mounted(d).pixel_radius(self.size);
         let clear = clearance(self.camera, self.size, pose, d, true, self.parent);
-        let legible = ((pixels * width - 13.) / 8.).clamp(0., 1.);
+        let legible = legibility(pixels * width);
         self.dial(
             d,
             [
@@ -658,7 +705,7 @@ impl Pen<'_> {
         let assemble = self.assembled && self.style.is_some() && !drawing.wireframe;
         if drawing.border {
             if assemble {
-                self.channel(d, pose, 0.99, 0.055, 0.125);
+                self.channel(d, pose, 0.99, 0.055, BORDER_SLOT);
             } else if !drawing.wireframe && pixels >= 80. {
                 match self.style {
                     Some(rig::Style::Frost) => {
@@ -677,42 +724,14 @@ impl Pen<'_> {
             .iter()
             .map(|r| Area::sample(r, pose))
             .collect();
-        if assemble
-            && drawing.paths.is_empty()
-            && let [a, b] = areas.as_slice()
-            && a.cut.is_none()
-            && b.cut.is_none()
-            && a.outer.center == Vec2::ZERO
-            && b.outer.center == Vec2::ZERO
-        {
-            let width = a.outer.radius - b.outer.radius;
-            if width > 0. && width < 0.15 * a.outer.radius {
-                self.channel(
-                    Disc { spin: 0., ..d },
-                    pose,
-                    a.outer.radius,
-                    width,
-                    (2. * width).clamp(0.085, 0.13).min(a.outer.radius * 0.15),
-                );
-            }
+        if assemble && let Some([outer, ticks, slot]) = rail_channel(drawing, &areas) {
+            self.channel(Disc { spin: 0., ..d }, pose, outer, ticks, slot);
         }
         let strokes = Stroke::trace(drawing, pose);
         let point = |xy: Vec2| d.point(xy * d.radius);
         for (stroke, path) in strokes.iter().zip(&drawing.paths) {
             let masks: Vec<_> = path.behind.iter().map(|&i| areas[i]).collect();
-            let width = if self.style.is_none() || drawing.wireframe {
-                path.width
-            } else {
-                // Subpixel teeth and underpasses need thinner ink on nested mounts.
-                let scale = (pixels / 390.).min(1.);
-                match path.shape {
-                    Shape::Knot { gap, .. } => path.width.min(gap * pixels * 0.6),
-                    Shape::Gears { .. } | Shape::Ticks { .. } | Shape::Ratchet { .. } => {
-                        (path.width * scale).max(0.75).min(path.width)
-                    }
-                    _ => path.width * scale.sqrt().max(0.55),
-                }
-            };
+            let width = stroke_width(path, pixels, self.style.is_some() && !drawing.wireframe);
             stroke.visible(&masks, |a, b| {
                 // Cover the subpixel wedges between consecutive chords of a curve.
                 let fringe = if !matches!(
@@ -818,7 +837,8 @@ impl Pen<'_> {
             }
             for (seat, key) in seats.into_iter().zip(&region.seals) {
                 self.area(d, seat, None, 0., false);
-                if drawing.wireframe || (self.style.is_some() && pixels * seat.radius < 8.) {
+                if drawing.wireframe || (self.style.is_some() && pixels * seat.radius < MIN_SEAL_PX)
+                {
                     continue;
                 }
                 let center = seat.center * d.radius;
@@ -893,7 +913,7 @@ mod tests {
     #[test]
     fn seed_assembly_follows_the_pose_across_a_shared_batch() -> anyhow::Result<()> {
         let mut batch = fixture_batch();
-        let sample = crate::sample(8)?;
+        let sample = crate::generate::first_candidate(8, rig::Playback::Lunar)?;
         let score = Formation::parse(&sample.config)?;
         let mut legacy: Value = serde_json::from_slice(&sample.config)?;
         legacy.as_object_mut().unwrap().remove("assembled");
