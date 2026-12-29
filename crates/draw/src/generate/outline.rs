@@ -158,6 +158,43 @@ mod tests {
     use rig::{Motif, Shape};
 
     #[test]
+    fn shadow_ends_at_rim_intersections_or_outer_tangents() {
+        // A disc covering the origin has no real tangent from the origin.
+        let center = Vec2::X * 0.22;
+        let (start, end) = shadow(center, 0.675).unwrap();
+        assert!(start < TAU && end > TAU);
+        for angle in [start, end] {
+            let hit = Vec2::from_angle(angle) * RIM;
+            assert!((hit.distance(center) - 0.675).abs() < 1e-5);
+        }
+
+        // At unit distance a radius of 0.5 gives a 30° tangent half-angle.
+        let (start, end) = shadow(Vec2::Y, 0.5).unwrap();
+        assert!((start - PI / 3.).abs() < 1e-5);
+        assert!((end - 2. * PI / 3.).abs() < 1e-5);
+    }
+
+    #[test]
+    fn rear_obstacle_narrows_the_arc_without_moving_its_tips() {
+        let angle = 0.4;
+        let half = PI / 3.;
+        let width = |obstacles: &[_]| {
+            let drawing = rig::Drawing::deserialize(arc(angle, half, obstacles).unwrap()).unwrap();
+            let region = &drawing.regions[0];
+            let cut = region.cut.as_ref().unwrap();
+            let center = Vec2::new(cut.x[0], cut.y[0]);
+            let belly = region.outer.radius[0] + center.length() - cut.radius[0];
+            assert!(belly > 0. && belly <= 0.44);
+            for tip in [angle - half, angle + half] {
+                let point = Vec2::from_angle(tip) * region.outer.radius[0];
+                assert!((point.distance(center) - cut.radius[0]).abs() < 1e-5);
+            }
+            belly
+        };
+        assert!(width(&[(-Vec2::from_angle(angle), 0.2)]) < width(&[]));
+    }
+
+    #[test]
     fn occupied_intervals_merge_across_zero() {
         let (axis, half) = widest_gap(&mut [(6., TAU + 1.), (0.1, 0.2), (2., 3.)]);
         assert_eq!((axis, half), (4.5, 1.5));
