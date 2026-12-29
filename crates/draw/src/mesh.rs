@@ -247,6 +247,8 @@ fn partition(
 }
 
 pub struct Batch {
+    pub assembled: bool,
+    pub ink_only: bool,
     vertices: Vec<Vertex>,
     planes: Vec<Splitter>,
     layers: Vec<Vec<Vertex>>,
@@ -263,6 +265,8 @@ struct View<'a> {
 impl Batch {
     pub fn new(sprites: Sprites) -> Self {
         Self {
+            assembled: false,
+            ink_only: false,
             vertices: Vec::new(),
             planes: Vec::new(),
             layers: Vec::new(),
@@ -338,6 +342,8 @@ impl Batch {
     fn pen(&mut self, view: View, size: [u32; 2]) -> Pen<'_> {
         let View { pose, camera, base } = view;
         Pen {
+            assembled: self.assembled,
+            ink_only: self.ink_only,
             base,
             camera,
             bias: self.planes[base + pose.rings.len() - 1].bias,
@@ -461,6 +467,8 @@ impl Batch {
 }
 
 struct Pen<'a> {
+    assembled: bool,
+    ink_only: bool,
     base: usize,
     camera: Camera,
     bias: f32,
@@ -834,6 +842,9 @@ impl Pen<'_> {
     }
 
     fn flare(&mut self, p: Vec3, r: f32, alpha: f32) {
+        if self.ink_only {
+            return;
+        }
         self.point_light(p, r, alpha, [FLARE, 0., 0., 0.]);
     }
 
@@ -992,7 +1003,7 @@ impl Pen<'_> {
         let bridge = Bridge::arc(link.start, link.end, link.bend);
         let width = if link.bend > 0. { 2.4 } else { 1.35 };
         let progress = (self.turns + link.start.spin / TAU).rem_euclid(1.);
-        let power = if wire {
+        let power = if wire || self.ink_only {
             0.
         } else {
             self.sweep * weight * (4. * progress * (1. - progress)).powi(2)

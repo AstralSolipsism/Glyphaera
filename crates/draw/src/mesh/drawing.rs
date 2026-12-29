@@ -1,10 +1,12 @@
 use super::{Pen, polar};
-use bevy::math::Vec2;
+use bevy::math::{Vec2, Vec4Swizzles};
 use rig::{Circle, Disc, Drawing, Path, Pose, Shape};
 use std::f32::consts::{PI, TAU};
 
 pub(super) const REGION: f32 = 19.;
 const REVERSE: f32 = 22.;
+const CARVED: f32 = 23.;
+const TRACK: f32 = 24.;
 const LOBE_STEPS: usize = 48;
 
 #[derive(Clone, Copy)]
@@ -431,7 +433,138 @@ impl Stroke {
     }
 }
 
+// Fade over a full footprint at each seat instead of changing the glyph
+// count when a folded disc passes through the arc.
+fn clearance(
+    camera: crate::Camera,
+    size: Vec2,
+    pose: &Pose,
+    d: Disc,
+    avoid_corners: bool,
+) -> impl Fn(Vec2, f32) -> f32 + use<> {
+    let project = move |p| {
+        let c = camera.clip(p);
+        c.xy() / c.w * size * 0.5
+    };
+    let pixels = camera.mounted(d).pixel_radius(size);
+    let mut keep_out: Vec<_> = pose
+        .satellites
+        .iter()
+        .map(|&seat| Disk {
+            center: project(seat.center),
+            radius: camera.mounted(seat).pixel_radius(size),
+        })
+        .collect();
+    // The companion ring can cross the open frame on another plane.
+    for (ring, motif) in pose.rings.iter().zip(pose.formation.motifs()) {
+        if avoid_corners && let rig::Motif::Drawing(frame) = motif {
+            for path in &frame.paths {
+                if let Shape::Polygon { opening, .. } = path.shape
+                    && opening > 0.
+                {
+                    for &[tip, _] in Stroke::sample(path, pose).edges.iter().skip(1) {
+                        let p = Vec2::from_angle(ring.spin).rotate(tip) * ring.radius;
+                        keep_out.push(Disk {
+                            center: project(ring.point(p)),
+                            radius: pixels * 0.06,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    // Sample the same rails as layout screening. A fading bridge releases
+    // the inscription continuously during a reroute.
+    let mut rails = Vec::new();
+    for (link, route) in pose.routes() {
+        let mut add = |p| rails.push((project(p), link.weight));
+        let steps = (0..=40).map(|i| i as f32 / 40.);
+        match route {
+            rig::Route::Tangent => {
+                let bridge = crate::Bridge::arc(link.start, link.end, link.bend);
+                for t in steps {
+                    let [a, b] = bridge.rails(t);
+                    add(a.midpoint(b));
+                }
+            }
+            rig::Route::Beam { rim, .. } => {
+                if let Some([a, b]) = camera.beam_span(link.start, link.end, rim) {
+                    for t in steps {
+                        add(a.lerp(b, t));
+                    }
+                }
+            }
+            rig::Route::Arc { .. } => {}
+        }
+    }
+    move |p, pad| {
+        let center = project(d.point(p * d.radius));
+        let fade = |gap: f32| (gap / (pad * pixels).max(1.) - 1.).clamp(0., 1.);
+        let alpha = keep_out
+            .iter()
+            .map(|s| fade(center.distance(s.center) - s.radius))
+            .fold(1., f32::min);
+        rails.iter().fold(alpha, |a, &(point, weight)| {
+            a.min(1. - weight * (1. - fade(center.distance(point) - 4.)))
+        })
+    }
+}
+
 impl Pen<'_> {
+    fn channel(&mut self, mut d: Disc, pose: &Pose, outer: f32, ticks: f32, slot: f32) {
+        d.rotation *= bevy::math::Quat::from_rotation_z(d.spin);
+        d.radius *= outer;
+        let width = slot / outer;
+        let radius = 1. - ticks / outer - width * 0.5;
+        let pixels = self.camera.mounted(d).pixel_radius(self.size);
+        let clear = clearance(self.camera, self.size, pose, d, true);
+        let legible = ((pixels * width - 13.) / 8.).clamp(0., 1.);
+        self.dial(
+            d,
+            [
+                TRACK,
+                ticks / outer,
+                width,
+                if width > 0.11 { 16. } else { 32. },
+            ],
+        );
+        let orbit = d.radius * radius;
+        let height = width * d.radius;
+        let span = PI * 0.5 - 3. * height / orbit;
+        let repeats = (span * orbit / (5.6 * height)).ceil() as usize;
+        for i in 0..4 {
+            let axis = PI * 0.5 * i as f32;
+            let p = polar(axis, orbit);
+            let alpha = clear(p / d.radius, width * 1.2);
+            let key = if i % 2 == 0 {
+                "thorn"
+            } else if self.style == Some(rig::Style::Amber) {
+                "wing"
+            } else {
+                "spire"
+            };
+            self.stamp(key, d, p, axis, Vec2::new(2.4, 1.) * height, alpha);
+            if legible > 0. {
+                self.ribbon(
+                    d,
+                    if self.style == Some(rig::Style::Amber) && i % 2 == 0 {
+                        ["A", "S", "T", "R", "A"]
+                    } else {
+                        super::RUNES
+                    },
+                    repeats,
+                    0.,
+                    |s| {
+                        let up = Vec2::from_angle(axis - 1.5 * height / orbit - s / orbit);
+                        let alpha = clear(up * radius, width * 0.72);
+                        (up * (orbit - 0.23 * height), -up.perp(), alpha * legible)
+                    },
+                    span * orbit,
+                );
+            }
+        }
+    }
+
     fn area(
         &mut self,
         d: Disc,
@@ -440,7 +573,13 @@ impl Pen<'_> {
         fill: f32,
         reverse: bool,
     ) {
-        let kind = if reverse { REVERSE } else { REGION };
+        let kind = if reverse && self.assembled && self.style.is_some() && cut.is_some() {
+            CARVED
+        } else if reverse {
+            REVERSE
+        } else {
+            REGION
+        };
         let mut params = [kind, 0., 0., 0.];
         if let Some(cut) = cut {
             if center.distance(cut.center) + radius <= cut.radius {
@@ -462,8 +601,11 @@ impl Pen<'_> {
 
     pub(super) fn drawing(&mut self, mut d: Disc, drawing: &Drawing, pose: &Pose) {
         let mut pixels = self.camera.mounted(d).pixel_radius(self.size);
+        let assemble = self.assembled && self.style.is_some() && !drawing.wireframe;
         if drawing.border {
-            if !drawing.wireframe && pixels >= 80. {
+            if assemble {
+                self.channel(d, pose, 0.99, 0.055, 0.125);
+            } else if !drawing.wireframe && pixels >= 80. {
                 match self.style {
                     Some(rig::Style::Frost) => {
                         self.inscription(d, super::RUNES, if pixels < 160. { 8 } else { 12 })
@@ -484,6 +626,25 @@ impl Pen<'_> {
                 cut: r.cut.as_ref().map(|c| Disk::sample(c, pose)),
             })
             .collect();
+        if assemble
+            && drawing.paths.is_empty()
+            && let [a, b] = areas.as_slice()
+            && a.cut.is_none()
+            && b.cut.is_none()
+            && a.outer.center == Vec2::ZERO
+            && b.outer.center == Vec2::ZERO
+        {
+            let width = a.outer.radius - b.outer.radius;
+            if width > 0. && width < 0.15 * a.outer.radius {
+                self.channel(
+                    Disc { spin: 0., ..d },
+                    pose,
+                    a.outer.radius,
+                    width,
+                    (2. * width).clamp(0.085, 0.13).min(a.outer.radius * 0.15),
+                );
+            }
+        }
         let strokes = Stroke::trace(drawing, pose);
         let point = |xy: Vec2| d.point(xy * d.radius);
         for (stroke, path) in strokes.iter().zip(&drawing.paths) {
@@ -516,6 +677,26 @@ impl Pen<'_> {
                 };
                 self.line(point(a - fringe), point(b + fringe), 1., width)
             });
+            if assemble
+                && let Shape::Polygon { opening, sides, .. } = path.shape
+                && opening > 0.
+            {
+                let clear = clearance(self.camera, self.size, pose, d, false);
+                // Keep the open edge free. Point each ornament along the bisector.
+                for &[tip, _] in stroke.edges.iter().skip(1) {
+                    let size = tip.length() * (PI / sides as f32).sin() * 0.14;
+                    let p = tip * (1. - size / tip.length()) * d.radius;
+                    let alpha = clear(p / d.radius, size * 0.7);
+                    self.stamp(
+                        "corner",
+                        d,
+                        p,
+                        tip.to_angle(),
+                        Vec2::splat(size * d.radius),
+                        alpha,
+                    );
+                }
+            }
             for &anchor in &stroke.anchors {
                 self.area(d, anchor, None, 0., false);
                 if !drawing.wireframe {
@@ -555,11 +736,33 @@ impl Pen<'_> {
                 if drawing.wireframe { 0. } else { region.fill },
                 region.reverse && !drawing.wireframe,
             );
-            for (seat, key) in area
-                .seats(region.seals.len())
-                .into_iter()
-                .zip(&region.seals)
+            let seats = area.seats(region.seals.len());
+            if assemble
+                && region.reverse
+                && let Some(hole) = area.cut
             {
+                for pair in seats.windows(2) {
+                    let p = pair[0].center.midpoint(pair[1].center);
+                    let margin = (area.outer.radius - p.distance(area.outer.center))
+                        .min(p.distance(hole.center) - hole.radius);
+                    let free = pair
+                        .iter()
+                        .map(|s| s.center.distance(p) - s.radius)
+                        .fold(margin, f32::min);
+                    if free > 0. {
+                        let axis = (p - area.outer.center).to_angle();
+                        self.stamp(
+                            "wisp",
+                            d,
+                            p * d.radius,
+                            axis,
+                            Vec2::new(1.6, 1.) * free * d.radius,
+                            ((pixels * free - 5.) / 6.).clamp(0., 1.),
+                        );
+                    }
+                }
+            }
+            for (seat, key) in seats.into_iter().zip(&region.seals) {
                 self.area(d, seat, None, 0., false);
                 if drawing.wireframe || (self.style.is_some() && pixels * seat.radius < 8.) {
                     continue;
@@ -590,6 +793,36 @@ mod tests {
     use super::super::fixture_pack as load;
     use super::*;
     use rig::{Formation, Motif, Phase, Rig};
+
+    #[test]
+    fn assembly_keeps_the_aperture_and_wire_geometry() {
+        let mut config: serde_json::Value =
+            serde_json::from_slice(include_bytes!("../../../rig/drawings/window.json")).unwrap();
+        config["style"] = "frost".into();
+        config["rings"][0]["motif"]["drawing"]["border"] = true.into();
+        let mut batch = super::super::fixture_batch();
+        for wire in [false, true] {
+            config["rings"][0]["motif"]["drawing"]["wireframe"] = wire.into();
+            let formation = Formation::parse(&serde_json::to_vec(&config).unwrap()).unwrap();
+            let pose = Rig::with_formation(Phase::New, formation).pose(2.75);
+            let mut geometry = |assembled| {
+                batch.assembled = assembled;
+                let vertices = batch.build(&pose, crate::POSTER_SIZE);
+                assert_eq!(
+                    vertices.iter().any(|v| v.params[0] == TRACK),
+                    assembled && !wire
+                );
+                let reverse = if assembled { CARVED } else { REVERSE };
+                assert_eq!(vertices.iter().any(|v| v.params[0] == reverse), !wire);
+                vertices
+                    .iter()
+                    .filter(|v| matches!(v.params[0], 0. | REGION | REVERSE | CARVED))
+                    .map(|v| (v.clip, [v.params[1], v.params[2], v.params[3]]))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(geometry(false), geometry(true));
+        }
+    }
 
     #[test]
     fn crescent_reflows_inside_the_remaining_arc() {

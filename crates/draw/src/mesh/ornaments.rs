@@ -55,7 +55,7 @@ impl Pen<'_> {
 
     // Each path supplies position and unit tangent at an arc length. The same
     // em scale drives both axes of every glyph, even on the moving short arcs.
-    fn ribbon<const N: usize>(
+    pub(super) fn ribbon<const N: usize>(
         &mut self,
         d: Disc,
         keys: [&str; N],

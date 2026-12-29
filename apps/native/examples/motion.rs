@@ -15,19 +15,34 @@ fn views(renderer: &mut Renderer, scene: &Scene) -> Result<[image::RgbaImage; 2]
     Ok([front, native::capture(renderer, &pose, POSTER_SIZE)?])
 }
 
-fn record(renderer: &mut Renderer, formation: &Formation) -> Result<()> {
+fn comparison(renderer: &mut Renderer, scene: &Scene) -> Result<[image::RgbaImage; 2]> {
+    let original = native::capture(renderer, scene.pose(), POSTER_SIZE)?;
+    renderer.toggle_assembly();
+    let dressed = native::capture(renderer, scene.pose(), POSTER_SIZE)?;
+    renderer.toggle_assembly();
+    Ok([original, dressed])
+}
+
+fn record(renderer: &mut Renderer, formation: &Formation, compare: bool) -> Result<()> {
     let mut scene = Scene::with_formation(Phase::New, 0., formation);
     let mut stream = io::BufWriter::new(io::stdout().lock());
     let pitch = POSTER_SIZE[0] as usize * 4;
-    for frame in 0..312 {
+    let end = if compare { 342 } else { 312 };
+    for frame in 0..end {
         // Settle, reverse during close, redirect during open, then repeat.
         match frame {
             12 | 119 => scene.select(Phase::Gibbous),
-            108 | 222 | 234 => scene.select(Phase::Quarter),
+            108 => scene.select(Phase::Quarter),
+            222 | 234 if !compare => scene.select(Phase::Quarter),
+            246 if compare => scene.select(Phase::Quarter),
             150 => scene.select(Phase::Full),
             _ => {}
         }
-        let [front, side] = views(renderer, &scene)?;
+        let [front, side] = if compare {
+            comparison(renderer, &scene)?
+        } else {
+            views(renderer, &scene)?
+        };
         for (left, right) in front.chunks_exact(pitch).zip(side.chunks_exact(pitch)) {
             stream.write_all(left)?;
             stream.write_all(right)?;
@@ -45,9 +60,18 @@ fn main() -> Result<()> {
     let formation = pack.formation.clone();
     let mut renderer = pollster::block_on(Renderer::new(pack, None, POSTER_SIZE))?;
     match args.next().as_deref() {
-        Some("--record") => return record(&mut renderer, &formation),
+        Some("--record") => return record(&mut renderer, &formation, false),
+        Some("--compare") => return record(&mut renderer, &formation, true),
+        Some("--ink") => {
+            renderer.ink_only();
+            let scene = native::still_with(Phase::New, &formation);
+            let [original, dressed] = comparison(&mut renderer, &scene)?;
+            original.save(root.join("original.png"))?;
+            dressed.save(root.join("assembled.png"))?;
+            return Ok(());
+        }
         None => (),
-        _ => anyhow::bail!("motion <pack-directory> [--record]"),
+        _ => anyhow::bail!("motion <pack-directory> [--record | --compare | --ink]"),
     }
     let out = root.join("motions");
     fs::create_dir(&out)?;
