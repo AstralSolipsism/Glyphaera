@@ -502,3 +502,29 @@ fn static_seeds_build_from_boundaries_paths_and_rims() -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn assembly_reverses_the_order_of_the_same_admitted_layouts() -> anyhow::Result<()> {
+    use draw::{Formation, Playback, Rating};
+    let selected = draw::compare(30, Playback::Static)?;
+    let mut off = Vec::new();
+    for entry in draw::candidates(30, Playback::Static).take(3) {
+        let candidate = entry?;
+        let mut config: serde_json::Value = serde_json::from_slice(&candidate.config)?;
+        config["assembled"] = false.into();
+        let plain: Formation = serde_json::from_value(config)?;
+        let pose = plain.initial_pose();
+        assert_eq!(pose.satellites, candidate.wire.initial_pose().satellites);
+        off.push((candidate.index, Rating::measure(&pose, []).points));
+        if candidate.index == selected.winner.index {
+            assert_eq!(candidate.config, selected.winner.config);
+        }
+    }
+    assert_eq!(off.iter().map(|&(i, _)| i).collect::<Vec<_>>(), [2, 4, 7]);
+    assert!(off[0].1 > off[1].1 && off[0].1 > off[2].1);
+    assert_eq!(selected.winner.index, 7);
+    let tie = draw::compare(16, Playback::Static)?;
+    assert_eq!(tie.winner.index, 0);
+    assert!(tie.trials.iter().all(|t| t.as_ref().unwrap().points > 0));
+    Ok(())
+}

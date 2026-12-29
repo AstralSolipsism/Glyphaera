@@ -322,3 +322,31 @@ fn zenith_keeps_both_clearances_during_a_release() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_good_still_cannot_win_with_an_invalid_flight() -> Result<()> {
+    let forms: draw::Forms = serde_json::from_str(FIVE)?;
+    let spin = serde_json::from_str(SPIN)?;
+    let still = draw::sample_for(42, Playback::Static)?;
+    let mut scene = Scene::from_formation(&Formation::parse(&still.config)?);
+    let error = scene.set_forms(serde_json::from_str(FIVE)?).unwrap_err();
+    assert_eq!(error.root_cause().to_string(), "occluded center");
+    let cast = forms.compare(42, Some(spin))?;
+    assert_eq!(
+        cast.trials[still.index].as_ref().unwrap_err(),
+        &format!("{error:#}")
+    );
+    assert_eq!(cast.trials.iter().flatten().count(), 3);
+    assert!(
+        cast.trials[cast.winner.index]
+            .as_ref()
+            .unwrap()
+            .change
+            .unwrap()
+            > 0.
+    );
+    let mut selected = Scene::from_formation(&Formation::parse(&cast.winner.config)?);
+    selected.set_forms(forms)?;
+    selected.set_rotation(Some(spin))?;
+    Ok(())
+}
