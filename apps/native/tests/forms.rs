@@ -161,7 +161,7 @@ fn cast_keeps_the_focal_plate_above_the_flower() -> Result<()> {
     let mut scene = Scene::from_formation(&Formation::parse(&config)?);
     scene.set_forms(serde_json::from_str(FIVE)?)?;
     scene.set_rotation(Some(serde_json::from_str(SPIN)?))?;
-    // Follow the interrupted cast, then traverse every settled edge.
+    // Cover the interrupted cast, all settled edges and two late redirects.
     for (target, frames) in [
         ("rise", 18),
         ("fan", 36),
@@ -175,6 +175,19 @@ fn cast_keeps_the_focal_plate_above_the_flower() -> Result<()> {
         ("rest", 36),
         ("rise", 36),
         ("fan", 36),
+        ("lean", 36),
+        ("sink", 36),
+        ("rest", 36),
+        // Release near the furthest rise control point.
+        ("rise", 28),
+        ("fan", 36),
+        ("lean", 36),
+        ("sink", 36),
+        ("rest", 36),
+        // Redirect late in fan starting from a settled rise.
+        ("rise", 36),
+        ("fan", 33),
+        ("lean", 36),
     ] {
         scene.select_form(target)?;
         for frame in 0..=frames {
