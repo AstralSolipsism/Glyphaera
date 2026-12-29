@@ -1,0 +1,10 @@
+{
+  "initial":"rest", "redirect":"target", "seconds":1.5,
+  "front_of":[["rose","dais"]],
+  "forms":{
+    "rest":{"to":["rise"]},
+    "rise":{"offsets":{"dais":[0,0,-0.01,-5],"rose":[0,-0.14,0,-8]},"to":["fan"]},
+    "fan":{"offsets":{"dais":[0,-0.015,-0.05,2],"rose":[0,0.165,0.365,38]},"to":["lean"]},
+    "lean":{}
+  }
+}

@@ -190,11 +190,16 @@ pub(super) fn visit_bridges(
             }
             continue;
         }
-        let steps = (0..=40).map(|k| k as f32 / 40.);
+        let steps = crate::geometry::rail_steps();
         match route {
             Route::Tangent => {
                 let bridge = Bridge::arc(link.start, link.end, link.bend);
                 for point in steps.flat_map(|t| bridge.rails(t)) {
+                    clear(point)?;
+                }
+            }
+            Route::Rib(spec) => {
+                for point in steps.flat_map(crate::geometry::rib(link, spec)) {
                     clear(point)?;
                 }
             }

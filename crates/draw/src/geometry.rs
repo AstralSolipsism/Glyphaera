@@ -10,6 +10,25 @@ pub(crate) fn beam_side(start: Disc, end: Disc, gauge: f32) -> Vec3 {
         * (gauge * 0.5)
 }
 
+// Rendering and both clearance passes use the same chords.
+pub(crate) fn rail_steps() -> impl Iterator<Item = f32> {
+    (0..=40).map(|i| i as f32 / 40.)
+}
+
+/// Follow both seats, including their folds. Both rails share the same
+/// outward deflection so the interval ends control the taper.
+pub(crate) fn rib(link: rig::Link, spec: rig::Rib) -> impl Fn(f32) -> [Vec3; 2] {
+    let anchors = |seat: Disc, angles: [f32; 2]| {
+        angles.map(|a| seat.point(Vec2::from_angle(a.to_radians()) * seat.radius))
+    };
+    let foot = anchors(link.start, spec.from_deg);
+    let head = anchors(link.end, spec.to_deg);
+    let center = foot[0].midpoint(foot[1]);
+    let span = center.distance(head[0].midpoint(head[1]));
+    let sag = (center - link.start.center).normalize_or_zero() * (spec.bow * span);
+    move |t| [0, 1].map(|i| foot[i].lerp(head[i], t) + sag * (4. * t * (1. - t)))
+}
+
 pub const GAUGE: f32 = 0.013;
 
 pub struct Bridge {

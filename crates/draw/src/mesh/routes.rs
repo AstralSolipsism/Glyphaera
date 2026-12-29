@@ -379,3 +379,40 @@ fn rim_beam_stops_at_the_projected_edges_of_tilted_plates() {
         assert!((local.truncate().length() / local.z - 1.).abs() < 1e-4);
     }
 }
+
+#[test]
+fn rib_tracks_both_hinges_while_the_engraving_spins() {
+    let mut data: Value = serde_json::from_slice(BOW).unwrap();
+    data["links"][0]["route"] = json!({"rib":{
+        "from_deg":[-30,30],"to_deg":[225,135],"bow":0.2
+    }});
+    let pose = score(&serde_json::to_vec(&data).unwrap()).pose(2.75);
+    let (mut link, Route::Rib(spec)) = pose.routes().next().unwrap() else {
+        panic!("lost rib");
+    };
+    for tilt in [0., 0.9, -0.3] {
+        link.start.rotation = bevy::math::Quat::from_rotation_y(tilt);
+        link.end.rotation = bevy::math::Quat::from_rotation_x(-tilt);
+        link.end.spin = tilt * 2.;
+        let rails = crate::geometry::rib(link, spec);
+        let start = rails(0.);
+        let end = rails(1.);
+        let mid = rails(0.5);
+        let span = start[0]
+            .midpoint(start[1])
+            .distance(end[0].midpoint(end[1]));
+        for i in [0, 1] {
+            let side = if i == 0 { -1. } else { 1. };
+            let a = link.start.point(polar(side * TAU / 12., link.start.radius));
+            let b = link
+                .end
+                .point(polar(TAU * (0.5 - side / 8.), link.end.radius));
+            assert!(start[i].abs_diff_eq(a, 1e-6));
+            assert!(end[i].abs_diff_eq(b, 1e-6));
+            let sag = link.start.rotation * Vec3::X * (0.2 * span);
+            assert!(mid[i].abs_diff_eq(a.midpoint(b) + sag, 1e-6));
+        }
+    }
+    data["links"][0]["route"]["rib"]["to_deg"] = json!([90, 90]);
+    assert!(Formation::parse(&serde_json::to_vec(&data).unwrap()).is_err());
+}
