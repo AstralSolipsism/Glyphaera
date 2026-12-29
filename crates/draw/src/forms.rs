@@ -227,23 +227,29 @@ impl Forms {
             if let Some(r) = spin {
                 player.validate(&rig, Some((r, 0.)))?;
             }
-            let mut first = player.pose(&rig);
-            first.yaw = 0.;
-            let others = player
-                .nodes
-                .iter()
-                .filter(|(name, _)| *name != &self.initial)
-                .map(|(_, node)| {
-                    let mut pose = rig.pose_with_offsets(rig::STATIC_TIME, &node.offsets);
-                    pose.yaw = 0.;
-                    pose
-                });
-            let turning = spin.map(|r| {
+            // Mount validation uses the scene camera. Check each scoring
+            // pose after moving to the front view, including the turned pose.
+            let front = |name: &str, mut pose: Pose| -> Result<Pose> {
+                pose.yaw = 0.;
+                player
+                    .check(&pose)
+                    .with_context(|| format!("front {name}"))?;
+                Ok(pose)
+            };
+            let first = front(&self.initial, player.pose(&rig))?;
+            let mut others = Vec::with_capacity(player.nodes.len());
+            for (name, node) in &player.nodes {
+                if name != &self.initial {
+                    let pose = rig.pose_with_offsets(rig::STATIC_TIME, &node.offsets);
+                    others.push(front(name, pose)?);
+                }
+            }
+            if let Some(r) = spin {
                 let mut pose = first.clone();
                 r.apply(&mut pose, 0.25);
-                pose
-            });
-            Ok(crate::Rating::measure(&first, others.chain(turning)))
+                others.push(front("quarter turn", pose)?);
+            }
+            Ok(crate::Rating::measure(&first, others))
         })
     }
 }

@@ -485,6 +485,7 @@ fn a_good_still_cannot_win_with_an_invalid_flight() -> Result<()> {
     let error = scene.set_forms(serde_json::from_str(FIVE)?).unwrap_err();
     assert_eq!(error.root_cause().to_string(), "occluded center");
     let cast = forms.compare(42, Some(spin))?;
+    assert_eq!(cast.winner.index, 13);
     assert_eq!(
         cast.trials[still.index].as_ref().unwrap_err(),
         &format!("{error:#}")
@@ -507,6 +508,25 @@ fn a_good_still_cannot_win_with_an_invalid_flight() -> Result<()> {
     )?;
     assert_eq!(pack.formation, Formation::parse(&cast.winner.config)?);
     assert_eq!(selected.form_target(), Some("rest"));
+    Ok(())
+}
+
+#[test]
+fn front_view_failures_are_replaced_before_scoring() -> Result<()> {
+    let five: draw::Forms = serde_json::from_str(FIVE)?;
+    let spin = serde_json::from_str(SPIN)?;
+    assert!(five.compare(36, None)?.trials[7].is_ok());
+    for (seed, index, reason) in [
+        (35, 8, "front fan: occluded center"),
+        (36, 7, "front quarter turn: occluded center"),
+        (50, 2, "front fan: bridge through center"),
+        (5, 13, "front rest: clipped seat"),
+    ] {
+        let cast = five.compare(seed, Some(spin))?;
+        assert_eq!(cast.trials[index].as_ref().unwrap_err(), reason);
+        assert_eq!(cast.trials.iter().flatten().count(), 3);
+        assert_ne!(cast.winner.index, index);
+    }
     Ok(())
 }
 
