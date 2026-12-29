@@ -53,6 +53,7 @@ fn rim(pose: &Pose, id: &str) -> Result<rig::Disc, &'static str> {
         || !d.paths.is_empty()
         || region.cut.is_some()
         || region.fill != 0.
+        || region.reverse
         || !region.seals.is_empty()
         || pose.layout.dot(circle.x.into()) != 0.
         || pose.layout.dot(circle.y.into()) != 0.

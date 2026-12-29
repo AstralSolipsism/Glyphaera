@@ -497,6 +497,12 @@ mod admission {
         layout["rings"].as_array_mut().unwrap().push(other);
         layout["relations"] = json!([{"orthogonal_rims":["base","meridian"]}]);
         assert_eq!(rejection(&layout), None);
+        layout["rings"][1]["fold_deg"] = json!(45.);
+        assert_eq!(rejection(&layout), Some("misaligned rims"));
+        layout["rings"][1]["fold_deg"] = json!(90.);
+        layout["rings"][1]["depth"] = json!(0.2);
+        assert_eq!(rejection(&layout), Some("misaligned rims"));
+        layout["rings"][1]["depth"] = json!(0.);
         layout["rings"][1]["radius"] = json!(6.);
         assert_eq!(rejection(&layout), Some("clipped rim"));
         layout["rings"][1]["radius"] = json!(1.);
@@ -508,6 +514,11 @@ mod admission {
         assert_eq!(rejection(&layout), Some("unscreened relation"));
         layout["rings"][1]["motif"]["drawing"]["regions"][0]["seals"] = json!([]);
         layout["rings"][1]["motif"]["drawing"]["regions"][0]["fill"] = json!(0.25);
+        assert_eq!(rejection(&layout), Some("unscreened relation"));
+        let drawing = &mut layout["rings"][1]["motif"]["drawing"];
+        drawing["wireframe"] = json!(false);
+        drawing["regions"][0]["fill"] = json!(0.);
+        drawing["regions"][0]["reverse"] = json!(true);
         assert_eq!(rejection(&layout), Some("unscreened relation"));
     }
 
