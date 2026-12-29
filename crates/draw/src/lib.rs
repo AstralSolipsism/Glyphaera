@@ -10,7 +10,10 @@ pub use forms::Forms;
 pub use rotation::Rotation;
 pub use show::Show;
 
-pub use generate::{Sample, dress, generate, motions, sample, sample_for, studies, wireframes};
+pub use generate::quality::inspect;
+pub use generate::{
+    Sample, candidates, dress, generate, motions, sample, sample_for, studies, wireframes,
+};
 pub use geometry::{Bridge, Camera, GAUGE};
 pub use renderer::Renderer;
 pub use rig::Style;

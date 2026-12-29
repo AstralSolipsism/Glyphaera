@@ -128,7 +128,7 @@ pub async fn samples_for(
             .collect();
         selected.push((seed, sample.skeleton));
         let report = serde_json::json!({
-            "seed":seed, "distribution":sample.distribution, "playback":playback,
+            "seed":seed, "candidate":sample.index, "distribution":sample.distribution, "playback":playback,
             "rejected":sample.rejected, "nearEarlier":near
         });
         fs::write(

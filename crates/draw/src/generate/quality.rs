@@ -28,56 +28,34 @@ impl Skeleton {
     }
 }
 
-pub(super) fn inspect(score: &Formation) -> Result<Skeleton, &'static str> {
-    let nodes = score.children();
+/// Check the declared spatial requirements and sampled views for this use.
+/// Loading an archive alone does not perform candidate selection.
+pub fn inspect(score: &Formation) -> Result<Skeleton, &'static str> {
+    let pose = score.initial_pose();
+    if score.playback() == Playback::Static {
+        check(&pose)?;
+    } else {
+        lunar_views(score, check)?;
+    }
+    // The signature annotates an admitted composition. Use evaluated geometry
+    // so parent transforms and depth survive independently of storage order.
     let mut radii = Vec::new();
     let mut spans = Vec::new();
-    let mut moment = Vec2::ZERO;
-    let mut area = 0.;
-    for (i, node) in nodes.iter().enumerate() {
-        let center = Vec3::from(node.offset).truncate();
-        radii.push(node.scale);
-        let weight = node.scale.powi(2);
-        moment += center * weight;
-        area += weight;
-        let mut gap = f32::INFINITY;
-        for (j, other) in nodes.iter().enumerate() {
-            if i == j {
-                continue;
-            }
-            let d = center.distance(Vec3::from(other.offset).truncate());
-            gap = gap.min(d - node.scale - other.scale);
-            if j < i {
-                spans.push(d);
-            }
-        }
-        if gap > 0.62 {
-            return Err("isolated seat");
+    for (i, seat) in pose.satellites.iter().enumerate() {
+        radii.push(seat.radius);
+        for other in &pose.satellites[..i] {
+            spans.push(seat.center.distance(other.center));
         }
     }
     radii.sort_by(f32::total_cmp);
     spans.sort_by(f32::total_cmp);
-    if area < 0.34 || radii[radii.len() - 2] > nodes[0].scale * 0.9 {
-        return Err("weak focal point");
-    }
-    if moment.length() > area * 0.34 {
-        return Err("unbalanced");
-    }
-    let locals: Vec<_> = score.definitions().collect();
-    if locals
-        .iter()
-        .enumerate()
-        .any(|(i, d)| locals[..i].contains(d))
-    {
-        return Err("repeated dial");
-    }
+    Ok(Skeleton { radii, spans })
+}
 
-    let skeleton = Skeleton { radii, spans };
-    if score.playback() == Playback::Static {
-        check(&score.initial_pose())?;
-        return Ok(skeleton);
-    }
-
+fn lunar_views(
+    score: &Formation,
+    check: impl Fn(&crate::Pose) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
     for id in Phase::ALL {
         let mut rig = Rig::with_formation(id, score.clone());
         check(&rig.pose(crate::still_time(id)))?;
@@ -102,37 +80,119 @@ pub(super) fn inspect(score: &Formation) -> Result<Skeleton, &'static str> {
             }
         }
     }
-    Ok(skeleton)
+    Ok(())
 }
 
 pub(super) const INK: f32 = 0.68;
 
 pub(crate) fn check(pose: &crate::Pose) -> Result<(), &'static str> {
-    let cam = Camera::new(pose, POSTER_SIZE);
+    check_group(pose, Camera::new(pose, POSTER_SIZE), true)
+}
+
+fn check_group(pose: &crate::Pose, cam: Camera, root: bool) -> Result<(), &'static str> {
+    // A declaration in an unexpanded instance has no evaluated geometry.
+    if pose.instances.len()
+        != pose
+            .formation
+            .children()
+            .iter()
+            .filter(|s| s.instance.is_some())
+            .count()
+    {
+        return Err("unscreened instance");
+    }
+    for (i, local) in &pose.instances {
+        check_group(local, cam.mounted(pose.satellites[*i]), false)?;
+    }
+    let covers = super::relations::check(pose, cam)?;
+    if root {
+        screen(pose, cam, &covers)?;
+    } else {
+        // The root projects insert centers. Still check local route support,
+        // required sockets and clipping in the actual mounted frame.
+        visit_bridges(pose, cam, |point, _| bridge_point(cam, point).map(|_| ()))?;
+    }
+    // Coplanar engraving can share a rim unless an explicit layer order
+    // forbids it. Nonparallel solid plates may not pierce each other.
+    let seats = &pose.satellites[pose.formation.chains().count()..];
+    let children = pose.formation.children();
+    for (i, child) in children.iter().enumerate() {
+        if child.face == rig::Face::Plate
+            && children[..i].iter().zip(seats).any(|(other, &disc)| {
+                other.face == rig::Face::Plate && crate::geometry::intersect(seats[i], disc, false)
+            })
+        {
+            return Err("intersecting plates");
+        }
+    }
+
+    Ok(())
+}
+
+pub(super) fn in_frame(plate: Mat3) -> bool {
     let half = Vec2::from(POSTER_SIZE.map(|v| v as f32)) * 0.5;
-    let mut marks = Vec::new();
-    for (i, &disc) in pose.satellites.iter().enumerate() {
-        let prior = marks.len();
-        let mut mark = |plate: Mat3, reach: f32| {
-            // A screen half-plane pulled back onto a unit disc reaches its
-            // maximum at the length of the two radial coefficients.
-            for axis in 0..2 {
-                for sign in [-1., 1.] {
-                    let edge = plate.row(axis) * sign - plate.row(2) * (1. - 2. / half[axis]);
-                    if edge.truncate().length() + edge.z >= 0. {
-                        return Err("clipped seat");
+    // A screen half-plane pulled back onto a unit disc reaches its
+    // maximum at the length of the two radial coefficients.
+    for axis in 0..2 {
+        for sign in [-1., 1.] {
+            let edge = plate.row(axis) * sign - plate.row(2) * (1. - 2. / half[axis]);
+            if edge.truncate().length() + edge.z >= 0. {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn bridge_point(cam: Camera, point: Vec3) -> Result<Vec3, &'static str> {
+    let q = cam.clip(point);
+    if q.x.abs().max(q.y.abs()) >= q.w {
+        return Err("clipped bridge");
+    }
+    Ok(q.xyw())
+}
+
+fn screen(pose: &crate::Pose, cam: Camera, covers: &[[usize; 2]]) -> Result<(), &'static str> {
+    let half = Vec2::from(POSTER_SIZE.map(|v| v as f32)) * 0.5;
+    for (motif, &ring) in pose.formation.motifs().zip(&pose.rings) {
+        if let rig::Motif::Drawing(drawing) = motif {
+            let projection = cam.mounted(ring);
+            let scale = if drawing.border {
+                crate::mesh::BORDER_SCALE
+            } else {
+                1.
+            };
+            for path in &drawing.paths {
+                for p in crate::mesh::edges(path, pose).into_iter().flatten() {
+                    let q = projection.clip((p * scale).extend(0.));
+                    if q.x.abs().max(q.y.abs()) >= q.w {
+                        return Err("clipped path");
                     }
                 }
             }
+        }
+    }
+    let mut marks = Vec::new();
+    for (i, &disc) in pose.satellites.iter().enumerate() {
+        let prior = marks.len();
+        let mut mark = |plate: Mat3, reach: f32, seat: Option<usize>| {
+            if !in_frame(plate) {
+                return Err("clipped seat");
+            }
             let center = plate.z_axis.truncate() * half / plate.z_axis.z;
             let swept = plate * Mat3::from_scale(Vec2::splat(reach / INK));
-            for &(other, p, _) in &marks[..prior] {
+            for &(other, p, _, previous) in &marks[..prior] {
+                if let (Some(a), Some(b)) = (previous, seat)
+                    && covers.contains(&[a, b])
+                {
+                    continue;
+                }
                 let axis: Vec2 = center - other;
                 if axis == Vec2::ZERO || extent(p, axis * half) + extent(swept, -axis * half) > 0. {
                     return Err("occluded center");
                 }
             }
-            marks.push((center, swept, plate.inverse()));
+            marks.push((center, swept, plate.inverse(), seat));
             Ok(())
         };
         let inserts = pose
@@ -143,26 +203,26 @@ pub(crate) fn check(pose: &crate::Pose) -> Result<(), &'static str> {
         if pose.formation.playback() == Playback::Static {
             // Compare against other groups only. A stationary insert protects
             // its actual position, including against bridges across its rim.
-            mark(cam.plate(disc), INK)?;
+            mark(cam.plate(disc), INK, Some(i))?;
             for &insert in inserts {
-                mark(cam.mounted(disc).plate(insert), INK)?;
+                mark(cam.mounted(disc).plate(insert), INK, None)?;
             }
         } else {
             // The preset rotates through every bearing of the mounted group.
             let reach = inserts
                 .map(|d| d.center.truncate().length() + INK * d.radius)
                 .fold(INK, f32::max);
-            mark(cam.plate(disc), reach)?;
+            mark(cam.plate(disc), reach, Some(i))?;
         }
     }
 
-    visit_bridges(pose, cam, |point| {
-        let q = cam.clip(point);
-        if q.x.abs().max(q.y.abs()) >= q.w {
-            return Err("clipped bridge");
-        }
-        for (_, _, m) in &marks {
-            let local = *m * Vec3::new(q.x, q.y, q.w);
+    visit_bridges(pose, cam, |point, sockets| {
+        let q = bridge_point(cam, point)?;
+        for (_, _, m, seat) in &marks {
+            if seat.is_some() && sockets.contains(seat) {
+                continue;
+            }
+            let local = *m * q;
             if local.truncate().length_squared() < (local.z * INK).powi(2) {
                 return Err("bridge through center");
             }
@@ -174,9 +234,9 @@ pub(crate) fn check(pose: &crate::Pose) -> Result<(), &'static str> {
 pub(super) fn visit_bridges(
     pose: &crate::Pose,
     cam: Camera,
-    mut clear: impl FnMut(Vec3) -> Result<(), &'static str>,
+    mut clear: impl FnMut(Vec3, [Option<usize>; 2]) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
-    for (link, route) in pose.routes() {
+    for ((link, route), seats) in pose.routes().zip(pose.formation.link_seats()) {
         let required = matches!(
             route,
             Route::Beam {
@@ -195,10 +255,24 @@ pub(super) fn visit_bridges(
             Route::Tangent => {
                 let bridge = Bridge::arc(link.start, link.end, link.bend);
                 for point in steps.flat_map(|t| bridge.rails(t)) {
-                    clear(point)?;
+                    clear(point, [None; 2])?;
                 }
             }
-            Route::Beam { rim, gauge, .. } => {
+            Route::Beam {
+                rim,
+                gauge,
+                branches,
+            } => {
+                if !branches.is_empty() {
+                    return Err("unscreened route");
+                }
+                // Center-to-center beams and physical sockets intentionally
+                // enter the attached plates. Rim-trimmed beams stop outside.
+                let sockets = if rim == rig::Rim::Trim(true) {
+                    [None; 2]
+                } else {
+                    seats
+                };
                 if let Some([a, b]) = cam.beam_span(link.start, link.end, rim) {
                     if required {
                         let screen = |p| {
@@ -219,9 +293,9 @@ pub(super) fn visit_bridges(
                     let side = crate::geometry::beam_side(link.start, link.end, gauge);
                     for t in steps {
                         let p = a.lerp(b, t);
-                        clear(p)?;
-                        clear(p + side)?;
-                        clear(p - side)?;
+                        clear(p, sockets)?;
+                        clear(p + side, sockets)?;
+                        clear(p - side, sockets)?;
                     }
                 } else if required {
                     return Err("missing socket beam");
@@ -244,6 +318,19 @@ fn extent(plate: Mat3, axis: Vec2) -> f32 {
     (b + (b * b - a * dot(n, n)).max(0.).sqrt()) / a
 }
 
+#[cfg(test)]
+pub(super) fn cluster(seed: u64, index: u64, playback: Playback) -> (serde_json::Value, Formation) {
+    let mut stream = blake3::Hasher::new()
+        .update(&seed.to_le_bytes())
+        .finalize_xof();
+    let mut key = [0; 32];
+    stream.set_position(index * 32);
+    stream.fill(&mut key);
+    let (_, mut layout) = super::compose(&key, playback).unwrap();
+    let wire = super::outline::apply(&mut layout, key[6]).unwrap();
+    (layout, wire)
+}
+
 #[test]
 fn static_screening_observes_the_actual_frame() -> anyhow::Result<()> {
     // 91 clips only at another yaw. In 76 only the rotating envelope overlaps.
@@ -251,12 +338,12 @@ fn static_screening_observes_the_actual_frame() -> anyhow::Result<()> {
         (91, "clipped seat", Ok(())),
         (76, "occluded center", Err("occluded center")),
     ] {
-        let still = crate::sample_for(seed, Playback::Static)?;
+        let (_, still) = cluster(seed, 0, Playback::Static);
         let lunar = crate::sample(seed)?;
-        assert!(still.rejected.is_empty());
+        inspect(&still).unwrap();
         assert_eq!(lunar.rejected[0], reason);
         let rejected = lunar.first_rejected.unwrap().initial_pose();
-        assert_eq!(rejected.satellites, still.wire.initial_pose().satellites);
+        assert_eq!(rejected.satellites, still.initial_pose().satellites);
         assert_eq!(check(&rejected), at_rest);
     }
 
@@ -285,20 +372,202 @@ fn inspect_original_candidates_even_when_an_earlier_pick_now_passes() {
         (75, 7, Some("occluded center")),
         (15, 42, None),
     ] {
-        let mut stream = blake3::Hasher::new()
-            .update(&seed.to_le_bytes())
-            .finalize_xof();
-        let mut key = [0; 32];
-        stream.set_position(index * 32);
-        stream.fill(&mut key);
-        let (_, mut layout) = super::compose(&key, Playback::Lunar).unwrap();
-        let score = super::outline::apply(&mut layout, key[6]).unwrap();
-        assert_eq!(inspect(&score).err(), expected, "{seed}");
+        let (_, score) = cluster(seed, index, Playback::Lunar);
+        let projected = |pose: &crate::Pose| screen(pose, Camera::new(pose, POSTER_SIZE), &[]);
+        assert_eq!(lunar_views(&score, projected).err(), expected, "{seed}");
+        // In 98 the plates cross before the clipping view is reached.
+        assert_eq!(
+            inspect(&score).err(),
+            if seed == 98 {
+                Some("intersecting plates")
+            } else {
+                expected
+            },
+            "{seed}"
+        );
         if matches!(expected, Some("clipped seat" | "bridge through center")) {
             for id in Phase::ALL {
                 let pose = Rig::with_formation(id, score.clone()).pose(crate::still_time(id));
-                assert_eq!(check(&pose), Ok(()), "{seed} {id:?}");
+                assert_eq!(projected(&pose), Ok(()), "{seed} {id:?}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod admission {
+    use super::super::composition::{circle, dial, line, mount, plane, score};
+    use super::*;
+    use serde::Deserialize;
+    use serde_json::{Value, json};
+
+    fn parse(layout: &Value) -> Formation {
+        Formation::deserialize(layout).unwrap()
+    }
+
+    fn rejection(layout: &Value) -> Option<&'static str> {
+        inspect(&parse(layout)).err()
+    }
+
+    #[test]
+    fn admission_is_independent_of_seat_order_and_focal_weight() {
+        let ends = [Vec2::NEG_X * 0.5, Vec2::X * 0.5];
+        let mut v = score(vec![], vec![line(&[ends[0], Vec2::Y * 0.2, ends[1]], 2.)]);
+        v["playback"] = json!(Playback::Static);
+        mount(&mut v, "left", ends[0], 0.48, -0.24, None);
+        mount(&mut v, "right", ends[1], 0.36, 0.24, None)["fold_deg"] = json!(35);
+        let before = inspect(&parse(&v)).unwrap();
+        v["children"].as_array_mut().unwrap().reverse();
+        assert!(before.near(&inspect(&parse(&v)).unwrap()));
+
+        v["children"] = json!([]);
+        mount(&mut v, "east", Vec2::X * 0.8, 0.55, 0., None);
+        mount(&mut v, "near", Vec2::X * 0.05, 0.23, 0., None);
+        assert_eq!(rejection(&v), None);
+
+        v["children"] = json!([]);
+        assert_eq!(rejection(&v), None);
+        mount(&mut v, "left", ends[0], 0.43, 0., Some(dial(6)));
+        assert_eq!(rejection(&v), None);
+        mount(&mut v, "right", ends[1], 0.43, 0., Some(dial(6)));
+        assert_eq!(rejection(&v), None);
+        v["children"][0]["offset"] = json!([-0.95, 0, 0]);
+        v["children"][1]["offset"] = json!([0.95, 0, 0]);
+        assert_eq!(rejection(&v), None);
+    }
+
+    #[test]
+    fn moving_a_wall_invalidates_the_same_seat() {
+        let mut layout = score(
+            vec![],
+            vec![
+                line(&[Vec2::NEG_X, Vec2::Y, Vec2::X], 3.),
+                line(&[Vec2::NEG_X, Vec2::X], 3.),
+            ],
+        );
+        layout["playback"] = json!("static");
+        mount(&mut layout, "inside", Vec2::Y * 0.4, 0.4, 0., None);
+        layout["relations"] = json!([{"cell":{"seat":"inside","walls":[[0,0],[0,1],[1,0]]}}]);
+        assert_eq!(rejection(&layout), None);
+        layout["rings"][0]["motif"]["drawing"]["paths"][0]["shape"]["fold"][1] =
+            json!([-0.42, 0.61]);
+        assert_eq!(rejection(&layout), Some("outside cell"));
+    }
+
+    #[test]
+    fn arc_checks_the_flight_between_two_valid_anchors() -> anyhow::Result<()> {
+        let at = crate::geometry::spiral(Vec2::ZERO, 0., 90., [0.8; 2]);
+        let points: Vec<_> = (0..=24).map(|i| at(i as f32 / 24.)).collect();
+        let mut layout = score(vec![], vec![line(&points, 3.)]);
+        layout["playback"] = json!("static");
+        mount(&mut layout, "pin", points[0], 0.04, 0., None);
+        layout["relations"] = json!([{"on_arc":{"seats":["pin"],"path":0,"hub":[0,0],"radius":0.8,"start":0,"sweep":90}}]);
+        let base = Formation::deserialize(&layout)?;
+        let mut scene = crate::Scene::from_formation(&base);
+        let forms = json!({"initial":"a","seconds":1,"redirect":"target","forms":{
+        "a":{"to":["b"]},"b":{"offsets":{"pin":[-0.8,0.8,0,0]}}}});
+        let err = scene.set_forms(serde_json::from_value(forms)?).unwrap_err();
+        assert!(err.to_string().contains("a -> b"));
+        assert_eq!(err.root_cause().to_string(), "off arc");
+        assert_eq!(scene.pose(), &base.initial_pose());
+        layout["rings"][0]["motif"]["drawing"]["paths"][0]["shape"]["fold"] =
+            json!([[0.8, 0.], [0., 0.8]]);
+        assert_eq!(rejection(&layout), Some("unscreened relation"));
+        let rig = Rig::with_formation(Phase::New, base);
+        for p in points {
+            let offset = (p - at(0.)).extend(0.).extend(0.);
+            assert_eq!(
+                check(&rig.pose_with_offsets(rig::STATIC_TIME, &[offset])),
+                Ok(())
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn orthogonal_empty_circles_intersect_only_at_equal_radius() {
+        let mut layout = score(vec![circle(0.5)], vec![]);
+        layout["playback"] = json!("static");
+        let other = plane(json!({"regions":[circle(0.4)]}), 90., 0.);
+        layout["rings"].as_array_mut().unwrap().push(other);
+        layout["relations"] = json!([{"orthogonal_rims":["base","meridian"]}]);
+        assert_eq!(rejection(&layout), None);
+        layout["rings"][1]["radius"] = json!(6.);
+        assert_eq!(rejection(&layout), Some("clipped rim"));
+        layout["rings"][1]["radius"] = json!(1.);
+        layout["rings"][1]["motif"]["drawing"]["regions"][0]["outer"]["radius"] = json!(0.5);
+        assert_eq!(rejection(&layout), Some("intersecting rims"));
+        let region = &mut layout["rings"][1]["motif"]["drawing"]["regions"][0];
+        region["outer"]["radius"] = json!(0.4);
+        region["seals"] = json!(["hourglass"]);
+        assert_eq!(rejection(&layout), Some("unscreened relation"));
+        layout["rings"][1]["motif"]["drawing"]["regions"][0]["seals"] = json!([]);
+        layout["rings"][1]["motif"]["drawing"]["regions"][0]["fill"] = json!(0.25);
+        assert_eq!(rejection(&layout), Some("unscreened relation"));
+    }
+
+    #[test]
+    fn declared_cover_is_local_and_still_requires_separate_plates() {
+        let mut layout = dial(6);
+        layout["playback"] = json!("static");
+        mount(&mut layout, "outer", Vec2::ZERO, 0.55, 0., None);
+        mount(&mut layout, "inset", Vec2::ZERO, 0.18, 0.1, None);
+        assert_eq!(rejection(&layout), Some("occluded center"));
+        layout["relations"] = json!([{"cover":["inset","outer"]}]);
+        assert_eq!(rejection(&layout), None);
+        layout["children"].as_array_mut().unwrap().reverse();
+        assert_eq!(rejection(&layout), None);
+        layout["children"][0]["offset"][2] = json!(-0.1);
+        assert_eq!(rejection(&layout), Some("reversed plate order"));
+        layout["children"][0]["fold_deg"] = json!(60);
+        assert_eq!(rejection(&layout), Some("intersecting plates"));
+        layout["children"][0]["fold_deg"] = json!(0);
+        layout["children"][0]["offset"][2] = json!(0.1);
+        mount(&mut layout, "third", Vec2::X * 0.3, 0.1, 0.2, None);
+        assert_eq!(rejection(&layout), Some("occluded center"));
+    }
+
+    #[test]
+    fn center_connections_only_exempt_their_own_two_anchors() {
+        let mut layout = dial(6);
+        layout["playback"] = json!("static");
+        mount(&mut layout, "a", Vec2::NEG_X * 0.7, 0.2, 0., None);
+        mount(&mut layout, "b", Vec2::X * 0.7, 0.2, 0., None);
+        layout["links"] = json!([{"from":"a","to":"b","power":"always","route":{"beam":{}}}]);
+        assert_eq!(rejection(&layout), None);
+        mount(&mut layout, "c", Vec2::ZERO, 0.2, 0., None);
+        assert_eq!(rejection(&layout), Some("bridge through center"));
+        layout["links"][0]["route"]["beam"]["branches"] = json!([{"at":0.4,"to":"c"}]);
+        assert_eq!(rejection(&layout), Some("unscreened route"));
+        layout["links"][0]["route"] = json!({"arc":{"via":"c","width":0.02}});
+        assert_eq!(rejection(&layout), Some("unscreened route"));
+        let mut nested = dial(6);
+        nested["playback"] = json!("static");
+        mount(&mut nested, "island", Vec2::ZERO, 0.55, 0., Some(layout));
+        assert_eq!(rejection(&nested), Some("unscreened route"));
+    }
+
+    #[test]
+    fn folded_solid_rims_can_pierce_without_hiding_either_center() {
+        let mut layout = dial(6);
+        layout["playback"] = json!("static");
+        mount(&mut layout, "a", Vec2::NEG_X * 0.4, 0.45, 0., None);
+        let right = mount(&mut layout, "b", Vec2::X * 0.4, 0.45, 0., None);
+        right["fold_deg"] = json!(45);
+        assert_eq!(rejection(&layout), Some("intersecting plates"));
+        layout["children"][1]["offset"][2] = json!(0.4);
+        assert_eq!(rejection(&layout), None);
+    }
+
+    #[test]
+    fn a_strand_still_has_to_fit_the_frame() -> anyhow::Result<()> {
+        let strand = crate::sample_for(16, Playback::Static)?;
+        let mut layout: Value = serde_json::from_slice(&strand.config)?;
+        layout["rings"][0]["motif"]["drawing"]["paths"][0]["scale"] = json!(2.);
+        let score = Formation::parse(&serde_json::to_vec(&layout)?)?;
+        assert_eq!(inspect(&score).err(), Some("clipped path"));
+        layout["rings"] = json!([]);
+        assert!(Formation::parse(&serde_json::to_vec(&layout)?).is_err());
+        Ok(())
     }
 }

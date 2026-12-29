@@ -1,6 +1,7 @@
 mod composition;
 mod outline;
 pub(crate) mod quality;
+mod relations;
 use composition::{
     chain, circle, dial, dress_from, knot, mount, offset_circle, path, plane, polygon, score,
 };
@@ -18,6 +19,8 @@ pub fn generate(seed: u64) -> Result<Vec<u8>> {
 }
 
 pub struct Sample {
+    /// Zero-based position in the seed stream, including rejected candidates.
+    pub index: usize,
     pub config: Vec<u8>,
     pub wire: Formation,
     pub first_rejected: Option<Formation>,
@@ -30,56 +33,86 @@ pub fn sample(seed: u64) -> Result<Sample> {
     sample_for(seed, Playback::Lunar)
 }
 
-/// Both uses consume the same candidate stream, including rejected layouts.
 pub fn sample_for(seed: u64, playback: Playback) -> Result<Sample> {
+    candidates(seed, playback)
+        .next()
+        .expect("nonempty candidate budget")
+}
+
+/// Yield admitted, assembled candidates in stream order. Each carries the
+/// rejection history since the previous success. A caller can stop at any time.
+pub fn candidates(seed: u64, playback: Playback) -> impl Iterator<Item = Result<Sample>> {
     let mut stream = blake3::Hasher::new()
         .update(&seed.to_le_bytes())
         .finalize_xof();
-    let mut rejected = Vec::new();
-    let mut first_rejected = None;
-    for _ in 0..128 {
-        let mut key = [0; 32];
-        stream.fill(&mut key);
-        let (distribution, mut layout) = compose(&key, playback)?;
-        let wire = outline::apply(&mut layout, key[6])?;
-        match quality::inspect(&wire) {
-            Err(reason) => {
-                first_rejected.get_or_insert(wire);
-                rejected.push(reason);
-            }
-            Ok(skeleton) => {
-                let style = if key[0] & 1 == 0 {
-                    Style::Amber
-                } else {
-                    Style::Frost
-                };
-                let wire = simplify(&mut layout, wire)?;
-                let mut seals = dress_from(&mut layout, style, key[1]);
-                layout["assembled"] = true.into();
-                let pose = wire.initial_pose();
-                assemble(
-                    &mut layout,
-                    &pose,
-                    Camera::new(&pose, POSTER_SIZE),
-                    None,
-                    style,
-                    &mut seals,
-                );
-                if playback == Playback::Static {
-                    single_pose(&mut layout);
+    // Keep the construction rule fixed across alternatives of a static seed.
+    let mut choice = [0];
+    stream.clone().fill(&mut choice);
+    const BUDGET: usize = 128;
+    let mut indices = 0..BUDGET;
+    let mut next = move || -> Result<Option<Sample>> {
+        let mut rejected = Vec::new();
+        let mut first_rejected = None;
+        for index in indices.by_ref() {
+            let mut key = [0; 32];
+            stream.fill(&mut key);
+            let (distribution, mut layout, wire) = if playback == Playback::Static
+                && let Some((name, mut layout)) = composition::structure(choice[0] >> 4, &key)
+            {
+                // These paths already own the outline. Fitting a replacement
+                // from the seat positions would discard the declared walls.
+                layout["playback"] = json!(playback);
+                let wire = Formation::deserialize(&layout)?;
+                (name, layout, wire)
+            } else {
+                let (name, mut layout) = compose(&key, playback)?;
+                let wire = outline::apply(&mut layout, key[6])?;
+                (name, layout, wire)
+            };
+            let skeleton = match quality::inspect(&wire) {
+                Err(reason) => {
+                    first_rejected.get_or_insert(wire);
+                    rejected.push(reason);
+                    continue;
                 }
-                return Ok(Sample {
-                    config: serde_json::to_vec_pretty(&layout)?,
-                    wire,
-                    first_rejected,
-                    distribution,
-                    rejected,
-                    skeleton,
-                });
+                Ok(skeleton) => skeleton,
+            };
+            let style = if key[0] & 1 == 0 {
+                Style::Amber
+            } else {
+                Style::Frost
+            };
+            let wire = simplify(&mut layout, wire)?;
+            let mut seals = dress_from(&mut layout, style, key[1]);
+            layout["assembled"] = true.into();
+            let pose = wire.initial_pose();
+            assemble(
+                &mut layout,
+                &pose,
+                Camera::new(&pose, POSTER_SIZE),
+                None,
+                style,
+                &mut seals,
+            );
+            if playback == Playback::Static {
+                single_pose(&mut layout);
             }
+            return Ok(Some(Sample {
+                index,
+                config: serde_json::to_vec_pretty(&layout)?,
+                wire,
+                first_rejected,
+                distribution,
+                rejected,
+                skeleton,
+            }));
         }
-    }
-    anyhow::bail!("seed {seed} exhausted candidates: {rejected:?}")
+        if rejected.len() == BUDGET {
+            anyhow::bail!("seed {seed} exhausted candidates: {rejected:?}")
+        }
+        Ok(None)
+    };
+    std::iter::from_fn(move || next().transpose())
 }
 
 // The shared drawing builders emit channels in preset order. Write only
@@ -443,6 +476,14 @@ fn compose(k: &[u8; 32], playback: Playback) -> serde_json::Result<(&'static str
 }
 
 #[cfg(test)]
+fn lunar_candidate(seed: u64, index: usize) -> Sample {
+    candidates(seed, Playback::Lunar)
+        .map(Result::unwrap)
+        .find(|sample| sample.index == index)
+        .unwrap()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use rig::{Drawing, Motif, Rig, Shape};
@@ -467,9 +508,17 @@ mod tests {
             let still = sample_for(seed, Playback::Static)?;
             let lunar = sample(seed)?;
             assert_eq!(still.rejected.len(), index);
-            assert_eq!(lunar.rejected.len(), index);
             let a = still.wire.initial_pose();
-            let b = lunar.wire.initial_pose();
+            let b = if seed == 6 {
+                // This candidate now fails during the fold. Keep checking
+                // the same geometry against the moving detail threshold.
+                assert_eq!(lunar.rejected[index], "intersecting plates");
+                let (mut layout, wire) = quality::cluster(seed, index as u64, Playback::Lunar);
+                simplify(&mut layout, wire)?.initial_pose()
+            } else {
+                assert_eq!(lunar.index, index);
+                lunar.wire.initial_pose()
+            };
             assert_eq!(a.satellites, b.satellites);
             let group = &a.instances[0].1;
             assert_eq!(group.satellites, b.instances[0].1.satellites);
@@ -486,8 +535,8 @@ mod tests {
 
     #[test]
     fn arc_and_chamber_can_exchange_layers_without_dressing_the_chord() -> Result<()> {
-        for seed in [22, 28] {
-            let sample = sample(seed)?;
+        for (seed, index) in [(22, 13), (28, 9)] {
+            let sample = lunar_candidate(seed, index);
             let pose =
                 Rig::with_formation(Phase::New, Formation::parse(&sample.config)?).pose(2.75);
             let wire = Rig::with_formation(Phase::New, sample.wire).pose(2.75);
