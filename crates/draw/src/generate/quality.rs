@@ -537,6 +537,35 @@ mod admission {
     }
 
     #[test]
+    fn separated_plates_cannot_waive_a_swept_insert_collision() {
+        let mut local = dial(6);
+        mount(&mut local, "tip", Vec2::Y * 1.2, 0.5, 0., None);
+        let mut layout = dial(6);
+        mount(&mut layout, "a", Vec2::NEG_X * 0.43, 0.4, 0., Some(local))["speed"] = json!(1.);
+        mount(&mut layout, "b", Vec2::X * 0.43, 0.4, 0., None);
+        layout["relations"] = json!([{"cover":["a","b"]}]);
+        assert_eq!(rejection(&layout), Some("occluded center"));
+        layout["playback"] = json!("static");
+        assert_eq!(rejection(&layout), None);
+    }
+
+    #[test]
+    fn a_collapsed_instance_is_not_screened() {
+        let mut layout = dial(6);
+        layout["playback"] = json!("static");
+        layout["formations"]["insert"] = dial(6);
+        // Each reference costs one plane, even when the definition is shared.
+        for i in 0..49 {
+            let grid = Vec2::new((i % 7) as f32 - 3., (i / 7) as f32 - 3.);
+            let seat = mount(&mut layout, &i.to_string(), grid * 0.3, 0.13, 0., None);
+            seat["instance"] = json!({"formation":"insert"});
+        }
+        assert_eq!(rejection(&layout), Some("unscreened instance"));
+        layout["children"].as_array_mut().unwrap().pop();
+        assert_eq!(rejection(&layout), None);
+    }
+
+    #[test]
     fn center_connections_only_exempt_their_own_two_anchors() {
         let mut layout = dial(6);
         layout["playback"] = json!("static");
