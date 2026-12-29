@@ -359,7 +359,7 @@ fn static_screening_observes_the_actual_frame() -> anyhow::Result<()> {
         (76, "occluded center", Err("occluded center")),
     ] {
         let (_, still) = cluster(seed, 0, Playback::Static);
-        let lunar = crate::sample(seed)?;
+        let lunar = super::first_candidate(seed, Playback::Lunar)?;
         inspect(&still).unwrap();
         assert_eq!(lunar.rejected[0], reason);
         let rejected = lunar.first_rejected.unwrap().initial_pose();
@@ -372,7 +372,7 @@ fn static_screening_observes_the_actual_frame() -> anyhow::Result<()> {
         (8, "occluded center"),
         (30, "bridge through center"),
     ] {
-        let sample = crate::sample_for(seed, Playback::Static)?;
+        let sample = super::first_candidate(seed, Playback::Static)?;
         assert_eq!(sample.rejected[0], reason);
         assert_eq!(
             check(&sample.first_rejected.unwrap().initial_pose()),

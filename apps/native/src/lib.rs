@@ -114,7 +114,7 @@ pub async fn samples_for(
     for seed in seeds {
         let dir = out.join(seed.to_string());
         fs::create_dir(&dir).with_context(|| format!("creating sample {}", dir.display()))?;
-        let sample = match draw::sample_for(seed, playback) {
+        let selection = match draw::compare(seed, playback) {
             Ok(sample) => sample,
             Err(error) => {
                 fs::write(dir.join("failure.txt"), format!("{error:#}"))?;
@@ -122,6 +122,7 @@ pub async fn samples_for(
                 continue;
             }
         };
+        let sample = selection.winner;
         let near: Vec<_> = selected
             .iter()
             .filter_map(|(id, prior)| sample.skeleton.near(prior).then_some(*id))
@@ -129,7 +130,7 @@ pub async fn samples_for(
         selected.push((seed, sample.skeleton));
         let report = serde_json::json!({
             "seed":seed, "candidate":sample.index, "distribution":sample.distribution, "playback":playback,
-            "rejected":sample.rejected, "nearEarlier":near
+            "trials":selection.trials, "rejected":sample.rejected, "nearEarlier":near
         });
         fs::write(
             dir.join("quality.json"),
@@ -299,14 +300,21 @@ pub fn forms(
     spin: Option<&Path>,
 ) -> Result<(Pack, Scene)> {
     let source = source.to_string();
+    let forms: draw::Forms = serde_json::from_slice(&fs::read(path)?)?;
+    let spin = spin
+        .map(fs::read)
+        .transpose()?
+        .as_deref()
+        .map(serde_json::from_slice)
+        .transpose()?;
     let pack = match source.parse() {
-        Ok(seed) => static_pack(root, seed)?,
+        Ok(seed) => configured_pack(root, &forms.compare(seed, spin)?.winner.config)?,
         Err(_) => configured_pack(root, &fs::read(source)?)?,
     };
     let mut scene = Scene::from_formation(&pack.formation);
-    scene.set_forms(serde_json::from_slice(&fs::read(path)?)?)?;
-    if let Some(file) = spin {
-        scene.set_rotation(Some(serde_json::from_slice(&fs::read(file)?)?))?;
+    scene.set_forms(forms)?;
+    if spin.is_some() {
+        scene.set_rotation(spin)?;
     }
     Ok((pack, scene))
 }

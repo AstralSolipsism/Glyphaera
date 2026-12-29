@@ -5,7 +5,7 @@ use rig::{Rig, Track};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Redirect {
     Target,
@@ -54,7 +54,7 @@ pub(super) struct Player {
 }
 
 impl Player {
-    fn bind(asset: Forms, base: &Pose) -> Result<Self> {
+    fn bind(asset: &Forms, base: &Pose) -> Result<Self> {
         ensure!(
             base.formation.playback() == Playback::Static,
             "forms require a static composition"
@@ -73,9 +73,9 @@ impl Player {
         };
         let mut layers = Vec::new();
         let first = base.formation.chains().count();
-        for [front, back] in asset.front_of {
+        for [front, back] in &asset.front_of {
             ensure!(front != back, "same plate in layer pair");
-            let pair = [seat_index(&front)?, seat_index(&back)?];
+            let pair = [seat_index(front)?, seat_index(back)?];
             ensure!(
                 pair.iter().all(|&i| children[i].face == rig::Face::Plate),
                 "front_of requires two plates"
@@ -113,7 +113,7 @@ impl Player {
             duration,
             flight: Flight {
                 settled: asset.initial.clone(),
-                target: asset.initial,
+                target: asset.initial.clone(),
                 from: vec![],
                 elapsed: duration,
             },
@@ -216,9 +216,47 @@ impl Player {
     }
 }
 
+impl Forms {
+    /// The same graph and spin must fit every candidate before comparing its
+    /// reachable poses. The show can trigger any of these edges at runtime.
+    pub fn compare(&self, seed: u64, spin: Option<Rotation>) -> Result<crate::Selection> {
+        crate::generate::choose(seed, Playback::Static, |formation| {
+            let player = Player::bind(self, &formation.initial_pose())?;
+            let rig = Rig::with_formation(crate::Phase::New, formation.clone());
+            player.validate(&rig, None)?;
+            if let Some(r) = spin {
+                player.validate(&rig, Some((r, 0.)))?;
+            }
+            // Mount validation uses the scene camera. Check each scoring
+            // pose after moving to the front view, including the turned pose.
+            let front = |name: &str, mut pose: Pose| -> Result<Pose> {
+                pose.yaw = 0.;
+                player
+                    .check(&pose)
+                    .with_context(|| format!("front {name}"))?;
+                Ok(pose)
+            };
+            let first = front(&self.initial, player.pose(&rig))?;
+            let mut others = Vec::with_capacity(player.nodes.len());
+            for (name, node) in &player.nodes {
+                if name != &self.initial {
+                    let pose = rig.pose_with_offsets(rig::STATIC_TIME, &node.offsets);
+                    others.push(front(name, pose)?);
+                }
+            }
+            if let Some(r) = spin {
+                let mut pose = first.clone();
+                r.apply(&mut pose, 0.25);
+                others.push(front("quarter turn", pose)?);
+            }
+            Ok(crate::Rating::measure(&first, others))
+        })
+    }
+}
+
 impl Scene {
     pub fn set_forms(&mut self, asset: Forms) -> Result<()> {
-        let player = Player::bind(asset, self.pose())?;
+        let player = Player::bind(&asset, self.pose())?;
         player.validate(self.0.world().resource::<Rig>(), self.frame().rotation)?;
         self.0.world_mut().resource_mut::<Frame>().forms = Some(player);
         self.0.update();

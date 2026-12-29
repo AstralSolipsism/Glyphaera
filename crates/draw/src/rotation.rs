@@ -94,11 +94,11 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Formation, sample_for};
+    use crate::{Formation, generate::first_candidate};
 
     fn scene(seed: u64) -> Result<Scene> {
         Ok(Scene::from_formation(&Formation::parse(
-            &sample_for(seed, Playback::Static)?.config,
+            &first_candidate(seed, Playback::Static)?.config,
         )?))
     }
 

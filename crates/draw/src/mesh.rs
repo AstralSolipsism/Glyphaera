@@ -15,7 +15,7 @@ mod routes;
 #[cfg(test)]
 mod styles;
 
-pub(crate) use drawing::{BORDER_SCALE, edges, seal_count};
+pub(crate) use drawing::{BORDER_SCALE, Ink, edges, seal_count};
 
 // The enclosing plate and the index of the mount occupied by this view.
 pub(crate) type Parent<'a> = (&'a Pose, Camera, usize);
