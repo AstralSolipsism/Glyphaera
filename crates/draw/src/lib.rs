@@ -3,6 +3,8 @@ mod generate;
 mod geometry;
 mod mesh;
 mod renderer;
+mod rotation;
+pub use rotation::Rotation;
 
 pub use generate::{Sample, dress, generate, motions, sample, sample_for, studies, wireframes};
 pub use geometry::{Bridge, Camera, GAUGE};
@@ -79,10 +81,14 @@ impl Pack {
 struct Frame {
     seconds: f64,
     pose: Pose,
+    rotation: Option<(Rotation, f64)>,
 }
 
 fn animate(rig: Res<Rig>, mut frame: ResMut<Frame>) {
     frame.pose = rig.pose(frame.seconds);
+    if let Some((rotation, elapsed)) = frame.rotation {
+        rotation.apply(&mut frame.pose, elapsed % rotation.period / rotation.period);
+    }
 }
 
 /// One resident Bevy world. Hosts advance the clock and submit choices only.
@@ -104,6 +110,7 @@ impl Scene {
         app.insert_resource(Frame {
             seconds,
             pose: rig.pose(seconds),
+            rotation: None,
         })
         .insert_resource(rig)
         .add_systems(Update, animate);
@@ -117,10 +124,14 @@ impl Scene {
     }
 
     pub fn advance(&mut self, delta: f64) {
-        if self.pose().formation.playback() == Playback::Static {
+        let mut frame = self.0.world_mut().resource_mut::<Frame>();
+        if let Some((_, elapsed)) = &mut frame.rotation {
+            *elapsed += delta;
+        } else if frame.pose.formation.playback() == Playback::Static {
             return;
+        } else {
+            frame.seconds += delta;
         }
-        self.0.world_mut().resource_mut::<Frame>().seconds += delta;
         self.0.update();
     }
 

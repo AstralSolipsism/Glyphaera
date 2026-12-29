@@ -278,6 +278,28 @@ target/debug/native "$dir"
 - 固定 1344 × 960、2.75 秒，按实际盘位、桥路和子盘投影检查画边与中心保护区。静态不加翻折抬升，不为自转预留整圈空间。局部投影半径低于 48 px 时简化为单印。缩小窗口仍会按实际像素省略细节。
 - 30 号两种用途都选候选 2（从零计数）。静态主盘内的次盘半径 52.01 px，保留内部构型。四态盈帧仅 37.89 px，改配单印。91 号候选 0 在固定视角通过，四态偏航时盘缘越界。两种用途共用候选序列，实际入选编号可能不同。
 
+### 单形态持续自转
+
+静态包可单独挂载 `draw::Rotation`。运动种子只决定周期和方向，不参与构图筛选。第一直属盘带动整组子阵，其他直属盘共用另一档速度。盘心、相机、桥端和局部构型保持原值。
+
+```rust
+let mut scene = draw::Scene::from_formation(&pack.formation);
+let mut motion = draw::Rotation::from_seed(42);
+scene.set_rotation(Some(motion))?;
+scene.advance(2.0); // 游戏每帧传入增量秒数，渲染 scene.pose()
+motion.others = 0;
+scene.set_rotation(Some(motion))?; // 成功替换时从原定帧重新计时
+scene.set_rotation(None)?; // 立即回到静态
+```
+
+独立保存运动 JSON 和启用后的累计秒数即可从同一构图复现。旧四态包拒绝挂载。编辑 [rotation.json](apps/native/examples/rotation.json) 中两组参数，`period` 为周期秒数，`primary` 和 `others` 为每周期有符号整圈数（i8），零为静止。烘焙后运行以下命令，左至右为静态、只转主盘、主盘反转且其余盘双速正转。每栏以 1344 × 960 渲染，视频原速 6 秒。
+
+```sh
+cargo run --locked -p native --example rotation -- target/glyphaera 30 apps/native/examples/rotation.json | ffmpeg -f rawvideo -pix_fmt rgba -s 4032x960 -r 24 -i - -vf scale=2688:640 -pix_fmt yuv420p target/rotation.mp4
+```
+
+安装时按最快盘每 3° 采样一周期，在定帧尺寸复查画边、盘心遮挡、桥路和各层 48 px 细节门槛。采样不能排除两点之间的短暂冲突。6 号主盘正转一圈、其余反转两圈时，桥路穿入旋转子盘的中心保护区。调用返回错误，旧运动和时钟继续，游戏可自行换参数或停用，构图不会重抽。
+
 ### 构图与官网预设
 
 在朔态平面上，生成器把直属盘和连桥在半径 0.70 以外占用的角度合并，用最长空段安排外缘。种子可选原骨架、变宽开弧或交角分舱。空段太窄时沿用原骨架。新轮廓共用首环的翻折平面，直属盘随折角抬升，让盘心保护区保持在框线前面。完成这些调整后再筛选。
