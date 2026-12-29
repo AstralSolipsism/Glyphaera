@@ -82,7 +82,7 @@ fn only_reachable_curves_are_screened() -> Result<()> {
 fn spin_can_fail_on_a_non_initial_form() -> Result<()> {
     let mut a = scene()?;
     let mut asset: Value = serde_json::from_str(FIVE)?;
-    asset["forms"]["lean"]["offsets"]["node0"][3] = json!(28);
+    asset["forms"]["lean"]["offsets"]["node0"] = json!([0, 0, 0.12, 28]);
     a.set_forms(serde_json::from_value(asset)?)?;
     let err = a
         .set_rotation(Some(serde_json::from_str(SPIN)?))
@@ -152,5 +152,56 @@ fn rejected_cue_keeps_rotation_running() -> Result<()> {
     assert!(!show.tick(&mut a, Duration::from_secs(1), None)?);
     expected.advance(1.);
     assert_eq!(a.pose(), expected.pose());
+    Ok(())
+}
+
+#[test]
+fn cast_keeps_the_focal_plate_above_the_flower() -> Result<()> {
+    let config = sample_for(31, Playback::Static)?.config;
+    let mut scene = Scene::from_formation(&Formation::parse(&config)?);
+    scene.set_forms(serde_json::from_str(FIVE)?)?;
+    scene.set_rotation(Some(serde_json::from_str(SPIN)?))?;
+    // Cover the interrupted cast, all settled edges and two late redirects.
+    for (target, frames) in [
+        ("rise", 18),
+        ("fan", 36),
+        ("lean", 36),
+        ("sink", 36),
+        ("rest", 36),
+        ("lean", 36),
+        ("sink", 36),
+        ("rest", 36),
+        ("rise", 36),
+        ("rest", 36),
+        ("rise", 36),
+        ("fan", 36),
+        ("lean", 36),
+        ("sink", 36),
+        ("rest", 36),
+        // Release near the furthest rise control point.
+        ("rise", 28),
+        ("fan", 36),
+        ("lean", 36),
+        ("sink", 36),
+        ("rest", 36),
+        // Redirect late in fan starting from a settled rise.
+        ("rise", 36),
+        ("fan", 33),
+        ("lean", 36),
+    ] {
+        scene.select_form(target)?;
+        for frame in 0..=frames {
+            if frame > 0 {
+                scene.advance(1. / 24.);
+            }
+            // Both plates hinge about X. Spin leaves their depth spans unchanged.
+            let [a, b] = [0, 1].map(|i| {
+                let d = scene.pose().satellites[i];
+                let reach = (d.point([0., d.radius].into()).z - d.center.z).abs();
+                (d.center.z - reach, d.center.z + reach)
+            });
+            assert!(a.0 > b.1, "{target} frame {frame}: {a:?} vs {b:?}");
+        }
+    }
     Ok(())
 }
