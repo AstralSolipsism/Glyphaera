@@ -895,7 +895,11 @@ impl Pen<'_> {
         let (a, b, w) = (link.start.center, link.end.center, link.weight);
         match route {
             Route::Tangent => self.bridge(link, wire),
-            Route::Beam { gauge, branches } => {
+            Route::Beam {
+                gauge,
+                branches,
+                rim,
+            } => {
                 for branch in branches {
                     self.line(
                         a.lerp(b, branch.at),
@@ -905,7 +909,7 @@ impl Pen<'_> {
                     );
                 }
                 // The opaque channel hides coplanar branches up to its rails.
-                self.beam(link, gauge);
+                self.beam(link, gauge, rim);
             }
             Route::Arc { via, width } => {
                 self.arc(a, via.center, b, w.min(via.opacity), width);
@@ -913,38 +917,31 @@ impl Pen<'_> {
         }
     }
 
-    // Keep the entire span. Partition and the foreground plates determine
-    // which parts of both rails survive in the current camera.
-    fn beam(&mut self, link: Link, gauge: f32) {
-        let (a, b, normal, weight) = (
-            link.start.center,
-            link.end.center,
-            link.start.rotation * Vec3::Z,
-            link.weight,
-        );
+    fn beam(&mut self, link: Link, gauge: f32, rim: bool) {
+        let Some([a, b]) = self.camera.beam_span(link.start, link.end, rim) else {
+            return;
+        };
+        let weight = link.weight;
         if gauge == 0. {
             self.line(a, b, weight, 1.5);
             return;
         }
-        let side = normal
-            .cross(b - a)
-            .try_normalize()
-            .unwrap_or_else(|| normal.any_orthonormal_vector())
-            * (gauge * 0.5);
+        let side = crate::geometry::beam_side(link.start, link.end, gauge);
         self.quad(
             [a - side, b - side, b + side, a + side],
             [0.; 4],
             weight,
             [BEAM, 0., 0., 0.],
         );
+        let inset = |seat: Disc| if rim { 0. } else { seat.radius };
         if self.style.is_some()
             && gauge >= 0.025
-            && a.distance(b) > link.start.radius + link.end.radius + gauge * 4.
+            && a.distance(b) > inset(link.start) + inset(link.end) + gauge * 4.
         {
             // A ferrule just outside each plate, on the beam plane.
             let axis = (b - a).normalize_or_zero();
-            for (seat, dir) in [(link.start, axis), (link.end, -axis)] {
-                let p = seat.center + dir * (seat.radius + gauge);
+            for (seat, tip, dir) in [(link.start, a, axis), (link.end, b, -axis)] {
+                let p = tip + dir * (inset(seat) + gauge);
                 self.cap(seat, [p - side * 0.35, p + side * 0.35], weight);
             }
         }

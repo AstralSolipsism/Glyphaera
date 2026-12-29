@@ -17,6 +17,11 @@ fn reject_invalid_route_anchors_before_sampling() {
     for (src, path, value) in [
         (BOW, "/arc/via", json!("missing")),
         (BOW, "/arc/via", json!("left")),
+        (
+            FORK,
+            "/beam",
+            json!({"rim":true,"branches":[{"at":0.38,"to":"c"}]}),
+        ),
         (FORK, "/beam/branches/0/to", json!("missing")),
         (FORK, "/beam/branches/0/at", json!(1.1)),
         (VAULT, "/beam/gauge", json!(-0.1)),
@@ -318,5 +323,25 @@ fn spatial_scores_keep_their_mounts_across_reversals_and_redirects() {
             rig.pose(8.61),
             Rig::with_formation(Phase::Quarter, formation).pose(8.61)
         );
+    }
+}
+
+#[test]
+fn rim_beam_stops_at_the_projected_edges_of_tilted_plates() {
+    let mut pose = score(VAULT).pose(0.);
+    pose.yaw = 0.14;
+    let (mut link, _) = pose.routes().next().unwrap();
+    link.start.rotation = bevy::math::Quat::from_rotation_y(0.65);
+    let camera = Camera::new(&pose, POSTER_SIZE);
+    let layers = layers_at(&pose, None, 0, |pen| pen.beam(link, 0.035, true));
+    let vertices: Vec<_> = layers
+        .into_iter()
+        .flatten()
+        .filter(|v| v.params[0] == BEAM)
+        .collect();
+    assert_eq!(vertices.len(), 6);
+    for (seat, tip) in [link.start, link.end].into_iter().zip(ends(&vertices)) {
+        let local = camera.plate(seat).inverse() * tip.xyw();
+        assert!((local.truncate().length() / local.z - 1.).abs() < 1e-4);
     }
 }

@@ -1,5 +1,14 @@
-use bevy::math::{Mat4, Quat, Vec2, Vec3, Vec3Swizzles, Vec4, Vec4Swizzles};
+use bevy::math::{Mat3, Mat4, Quat, Vec2, Vec3, Vec3Swizzles, Vec4, Vec4Swizzles};
 use rig::{Disc, Pose};
+
+pub(crate) fn beam_side(start: Disc, end: Disc, gauge: f32) -> Vec3 {
+    let normal = start.rotation * Vec3::Z;
+    normal
+        .cross(end.center - start.center)
+        .try_normalize()
+        .unwrap_or_else(|| normal.any_orthonormal_vector())
+        * (gauge * 0.5)
+}
 
 pub const GAUGE: f32 = 0.013;
 
@@ -95,6 +104,30 @@ impl Camera {
         Self {
             projection: self.projection * local,
         }
+    }
+
+    // Homography from the unit plate to homogeneous screen coordinates.
+    pub(crate) fn plate(self, seat: Disc) -> Mat3 {
+        let m = self.mounted(seat).projection;
+        Mat3::from_cols(m.x_axis.xyw(), m.y_axis.xyw(), m.w_axis.xyw())
+    }
+
+    /// Intersect the projected chord with both rims. Pulling the far end
+    /// back into the near plate gives (t*x,t*y,1-t+t*w) along the chord.
+    pub(crate) fn beam_span(self, a: Disc, b: Disc, rim: bool) -> Option<[Vec3; 2]> {
+        if !rim {
+            return Some([a.center, b.center]);
+        }
+        let trim = |seat, other| {
+            let plate = self.plate(seat);
+            if plate.determinant() == 0. {
+                return 0.; // Edge-on plate has no projected interior.
+            }
+            let p = plate.inverse() * self.clip(other).xyw();
+            1. / (1. + (p.truncate().length() - p.z).max(0.))
+        };
+        let (start, end) = (trim(a, b.center), trim(b, a.center));
+        (start + end < 1.).then(|| [a.center.lerp(b.center, start), b.center.lerp(a.center, end)])
     }
 
     /// Radius of an equal-area circle, from the projected unit axes at the seat.

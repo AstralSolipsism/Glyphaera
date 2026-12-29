@@ -1,5 +1,5 @@
 use crate::{Bridge, Camera, Formation, POSTER_SIZE, Phase};
-use bevy::math::{Vec2, Vec3};
+use bevy::math::{Mat3, Vec2, Vec3};
 use rig::{Rig, Route};
 
 /// Compare only the large-scale structure. Sorting removes node labels,
@@ -72,72 +72,146 @@ pub(super) fn inspect(score: &Formation) -> Result<Skeleton, &'static str> {
         return Err("repeated dial");
     }
 
-    // Check the same four stills as the native exporter. Protect the ink
-    // inside a plate, leaving its rim free for intentional intersections.
-    let half = Vec2::from(POSTER_SIZE.map(|v| v as f32)) * 0.5;
     for id in Phase::ALL {
-        let pose = Rig::with_formation(id, score.clone()).pose(crate::still_time(id));
-        let cam = Camera::new(&pose, POSTER_SIZE);
-        let project = |p| {
-            let q = cam.clip(p);
-            q.truncate().truncate() * half / q.w
-        };
-        let mut marks = Vec::new();
-        for disc in &pose.satellites {
-            let c = project(disc.center);
-            let mut r = 0_f32;
-            for k in 0..16 {
-                let dir = Vec2::from_angle(k as f32 * std::f32::consts::TAU / 16.);
-                let edge = project(disc.point(dir * disc.radius));
-                if !edge.abs().cmplt(half).all() {
-                    return Err("clipped seat");
-                }
-                r = r.max(c.distance(edge));
-            }
-            let ink = r * 0.68;
-            if marks.iter().any(|&(p, s)| c.distance(p) < ink + s) {
-                return Err("occluded center");
-            }
-            marks.push((c, ink));
-        }
-        for (link, route) in pose.routes() {
-            if link.weight == 0. {
-                continue;
-            }
-            let clear = |point| {
-                let p = project(point);
-                if !p.abs().cmplt(half).all() {
-                    return Err("clipped bridge");
-                }
-                for (&(c, r), seat) in marks.iter().zip(&pose.satellites) {
-                    // Beams run behind both endpoint plates.
-                    if matches!(route, Route::Beam { .. })
-                        && (seat == &link.start || seat == &link.end)
-                    {
-                        continue;
-                    }
-                    if p.distance(c) < r {
-                        return Err("bridge through center");
-                    }
-                }
-                Ok(())
-            };
-            let steps = (0..=40).map(|k| k as f32 / 40.);
-            match route {
-                Route::Tangent => {
-                    let bridge = Bridge::arc(link.start, link.end, link.bend);
-                    for point in steps.flat_map(|t| bridge.rails(t)) {
-                        clear(point)?;
-                    }
-                }
-                Route::Beam { .. } => {
-                    for t in steps {
-                        clear(link.start.center.lerp(link.end.center, t))?;
-                    }
-                }
-                Route::Arc { .. } => return Err("unscreened route"),
+        let mut rig = Rig::with_formation(id, score.clone());
+        check(&rig.pose(crate::still_time(id)))?;
+        // Generated mounts have no orbital speed or planar shifts. During
+        // closure the lift and fold travel together to the common flat pose.
+        rig.select(
+            if id == Phase::New {
+                Phase::Full
+            } else {
+                Phase::New
+            },
+            0.,
+        );
+        for step in 0..=4 {
+            let t = rig::CLOSE * step as f64 / 4.;
+            let mut pose = rig.pose(t);
+            for yaw in [-rig::YAW, rig::YAW] {
+                pose.yaw = yaw;
+                check(&pose)?;
             }
         }
     }
     Ok(Skeleton { radii, spans })
+}
+
+const INK: f32 = 0.68;
+
+fn check(pose: &crate::Pose) -> Result<(), &'static str> {
+    let cam = Camera::new(pose, POSTER_SIZE);
+    let half = Vec2::from(POSTER_SIZE.map(|v| v as f32)) * 0.5;
+    let mut marks = Vec::new();
+    for (i, &disc) in pose.satellites.iter().enumerate() {
+        let plate = cam.plate(disc);
+        // A screen half-plane pulled back onto a unit disc reaches its
+        // maximum at the length of the two radial coefficients.
+        for axis in 0..2 {
+            for sign in [-1., 1.] {
+                let edge = plate.row(axis) * sign - plate.row(2) * (1. - 2. / half[axis]);
+                if edge.truncate().length() + edge.z >= 0. {
+                    return Err("clipped seat");
+                }
+            }
+        }
+        let center = plate.z_axis.truncate() * half / plate.z_axis.z;
+        // A local group rotates through every bearing. Reserve the outer
+        // reach of its protected marks, not the whole parent plate.
+        let reach = pose
+            .instances
+            .iter()
+            .filter(|(index, _)| *index == i)
+            .flat_map(|(_, local)| &local.satellites)
+            .map(|d| d.center.truncate().length() + INK * d.radius)
+            .fold(INK, f32::max);
+        let swept = plate * Mat3::from_scale(Vec2::splat(reach / INK));
+        for &(other, p, _) in &marks {
+            let axis: Vec2 = center - other;
+            if axis == Vec2::ZERO || extent(p, axis * half) + extent(swept, -axis * half) > 0. {
+                return Err("occluded center");
+            }
+        }
+        marks.push((center, swept, plate.inverse()));
+    }
+
+    for (link, route) in pose.routes() {
+        if link.weight == 0. {
+            continue;
+        }
+        let clear = |point| {
+            let q = cam.clip(point);
+            if q.x.abs().max(q.y.abs()) >= q.w {
+                return Err("clipped bridge");
+            }
+            for (_, _, m) in &marks {
+                let local = *m * Vec3::new(q.x, q.y, q.w);
+                if local.truncate().length_squared() < (local.z * INK).powi(2) {
+                    return Err("bridge through center");
+                }
+            }
+            Ok(())
+        };
+        let steps = (0..=40).map(|k| k as f32 / 40.);
+        match route {
+            Route::Tangent => {
+                let bridge = Bridge::arc(link.start, link.end, link.bend);
+                for point in steps.flat_map(|t| bridge.rails(t)) {
+                    clear(point)?;
+                }
+            }
+            Route::Beam { rim, gauge, .. } => {
+                if let Some([a, b]) = cam.beam_span(link.start, link.end, rim) {
+                    let side = crate::geometry::beam_side(link.start, link.end, gauge);
+                    for t in steps {
+                        let p = a.lerp(b, t);
+                        clear(p)?;
+                        clear(p + side)?;
+                        clear(p - side)?;
+                    }
+                }
+            }
+            Route::Arc { .. } => return Err("unscreened route"),
+        }
+    }
+    Ok(())
+}
+
+// Maximum projected coordinate along an axis. At tangency the pulled
+// back line (n - x*w) just touches the protected circle of radius INK.
+fn extent(plate: Mat3, axis: Vec2) -> f32 {
+    let n = plate.transpose() * axis.extend(0.);
+    let w = plate.row(2);
+    let dot = |a: Vec3, b: Vec3| a.z * b.z - INK * INK * a.truncate().dot(b.truncate());
+    let a = dot(w, w);
+    let b = dot(n, w);
+    (b + (b * b - a * dot(n, n)).max(0.).sqrt()) / a
+}
+
+#[test]
+fn inspect_original_candidates_even_when_an_earlier_pick_now_passes() {
+    use serde::Deserialize;
+    for (seed, index, expected) in [
+        (16_u64, 61, Some("clipped seat")),
+        (49, 9, Some("clipped seat")),
+        (1, 6, Some("bridge through center")),
+        (75, 7, Some("occluded center")),
+        (15, 42, None),
+    ] {
+        let mut stream = blake3::Hasher::new()
+            .update(&seed.to_le_bytes())
+            .finalize_xof();
+        let mut key = [0; 32];
+        stream.set_position(index * 32);
+        stream.fill(&mut key);
+        let (_, layout) = super::compose(&key);
+        let score = Formation::deserialize(layout).unwrap();
+        assert_eq!(inspect(&score).err(), expected, "{seed}");
+        if matches!(expected, Some("clipped seat" | "bridge through center")) {
+            for id in Phase::ALL {
+                let pose = Rig::with_formation(id, score.clone()).pose(crate::still_time(id));
+                assert_eq!(check(&pose), Ok(()), "{seed} {id:?}");
+            }
+        }
+    }
 }

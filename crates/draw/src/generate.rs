@@ -202,7 +202,15 @@ fn compose(k: &[u8; 32]) -> (&'static str, Value) {
         } else {
             match family {
                 0 => curl(t),
-                1 => axis * (2. * t - 1.) * 1.07 + axis.perp() * side * reach * 0.55,
+                1 => {
+                    // Keep the ends within reach and open up the turns beside
+                    // the focal plate. Reuse the spiral's two trajectory bytes.
+                    let along = 2. * t - 1.;
+                    let span = 0.76 + f32::from(k[8]) / 255. * 0.31;
+                    let flare = 0.18 + f32::from(k[9]) / 255. * 0.2;
+                    let across = reach * (0.55 + flare * (1. - along.abs()));
+                    axis * (along * span) + axis.perp() * (side * across)
+                }
                 2 => hub + axis.rotate(Vec2::from_angle(f32::from(a) * 0.025)) * reach,
                 _ => axis * side * reach + axis.perp() * (t - 0.5) * 1.24,
             }
@@ -234,7 +242,7 @@ fn compose(k: &[u8; 32]) -> (&'static str, Value) {
                 link["power"] = json!({"lace":[true,false,true,false]});
             }
             if a & 16 != 0 {
-                link["route"] = json!({"beam":{"gauge":0.035}});
+                link["route"] = json!({"beam":{"gauge":0.035,"rim":true}});
             } else {
                 link["bend"] = 0.12.into();
             }
