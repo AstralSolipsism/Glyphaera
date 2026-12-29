@@ -439,6 +439,14 @@ mod admission {
         mount(&mut layout, "inside", Vec2::Y * 0.4, 0.4, 0., None);
         layout["relations"] = json!([{"cell":{"seat":"inside","walls":[[0,0],[0,1],[1,0]]}}]);
         assert_eq!(rejection(&layout), None);
+        // The same wall rotated into place has roundoff at both ends.
+        let wall = &mut layout["rings"][0]["motif"]["drawing"]["paths"][1];
+        wall["shape"]["fold"] = json!([[0, 1], [0, -1]]);
+        wall["angle_deg"] = json!(90.);
+        assert_eq!(rejection(&layout), None);
+        layout["rings"][0]["motif"]["drawing"]["paths"][1]["scale"] = json!(0.99);
+        assert_eq!(rejection(&layout), Some("unscreened relation"));
+        layout["rings"][0]["motif"]["drawing"]["paths"][1]["scale"] = json!(1.);
         layout["rings"][0]["motif"]["drawing"]["paths"][0]["shape"]["fold"][1] =
             json!([-0.42, 0.61]);
         assert_eq!(rejection(&layout), Some("outside cell"));

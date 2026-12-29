@@ -154,7 +154,7 @@ pub(super) fn check(pose: &Pose, cam: crate::Camera) -> Result<Vec<[usize; 2]>, 
                 let vertex = |i: usize, j: usize| {
                     sides[i]
                         .into_iter()
-                        .find(|p| sides[j].contains(p))
+                        .find(|p| sides[j].iter().any(|q| q.distance(*p) <= COPLANAR))
                         .ok_or(UNKNOWN)
                 };
                 let (a, b, c) = (vertex(2, 0)?, vertex(0, 1)?, vertex(1, 2)?);
