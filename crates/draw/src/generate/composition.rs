@@ -626,14 +626,19 @@ fn transfers(vault: &Value, tide: &Value) -> Vec<(&'static str, Value)> {
 pub fn dress(score: &mut Value, style: rig::Style) -> Result<()> {
     use serde::Deserialize;
     rig::Formation::deserialize(&*score)?;
-    dress_from(score, style, 0);
+    let _ = dress_from(score, style, 0);
     Ok(())
 }
 
-pub(super) fn dress_from(score: &mut Value, style: rig::Style, start: usize) {
+// Continue the same seal sequence when fitting additional seats.
+pub(super) fn dress_from(
+    score: &mut Value,
+    style: rig::Style,
+    start: u8,
+) -> impl Iterator<Item = &'static str> + use<> {
     use crate::mesh::SEALS;
     let mut seals = SEALS.into_iter().cycle().skip(
-        start
+        usize::from(start) % SEALS.len()
             + match style {
                 rig::Style::Frost => 0,
                 rig::Style::Amber => SEALS.len() / 2,
@@ -673,6 +678,7 @@ pub(super) fn dress_from(score: &mut Value, style: rig::Style, start: usize) {
         }
     }
     apply(score, style, &mut seals);
+    seals
 }
 
 /// Matching large and nested examples for the same style pass.

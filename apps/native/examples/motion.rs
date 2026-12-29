@@ -16,11 +16,15 @@ fn views(renderer: &mut Renderer, scene: &Scene) -> Result<[image::RgbaImage; 2]
 }
 
 fn comparison(renderer: &mut Renderer, scene: &Scene) -> Result<[image::RgbaImage; 2]> {
-    let original = native::capture(renderer, scene.pose(), POSTER_SIZE)?;
+    let first = native::capture(renderer, scene.pose(), POSTER_SIZE)?;
     renderer.toggle_assembly();
-    let dressed = native::capture(renderer, scene.pose(), POSTER_SIZE)?;
+    let second = native::capture(renderer, scene.pose(), POSTER_SIZE)?;
     renderer.toggle_assembly();
-    Ok([original, dressed])
+    Ok(if scene.pose().formation.assembled() {
+        [second, first]
+    } else {
+        [first, second]
+    })
 }
 
 fn record(renderer: &mut Renderer, formation: &Formation, compare: bool) -> Result<()> {

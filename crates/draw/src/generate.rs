@@ -6,9 +6,10 @@ use composition::{
 };
 pub use composition::{dress, motions, studies, wireframes};
 
-use crate::{Formation, Style, geometry::spiral, mesh::SEALS};
+use crate::{Camera, Formation, POSTER_SIZE, Phase, Style, geometry::spiral, mesh};
 use anyhow::Result;
 use bevy::math::Vec2;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// Game and batch callers use the same selection, independent of batch history.
@@ -34,7 +35,7 @@ pub fn sample(seed: u64) -> Result<Sample> {
     for _ in 0..128 {
         let mut key = [0; 32];
         stream.fill(&mut key);
-        let (distribution, mut layout) = compose(&key);
+        let (distribution, mut layout) = compose(&key)?;
         let wire = outline::apply(&mut layout, key[6])?;
         match quality::inspect(&wire) {
             Err(reason) => {
@@ -47,7 +48,18 @@ pub fn sample(seed: u64) -> Result<Sample> {
                 } else {
                     Style::Frost
                 };
-                dress_from(&mut layout, style, key[1] as usize % SEALS.len());
+                let wire = simplify(&mut layout, wire)?;
+                let mut seals = dress_from(&mut layout, style, key[1]);
+                layout["assembled"] = true.into();
+                let pose = rig::Rig::with_formation(Phase::New, wire.clone()).pose(0.);
+                assemble(
+                    &mut layout,
+                    &pose,
+                    Camera::new(&pose, POSTER_SIZE),
+                    None,
+                    style,
+                    &mut seals,
+                );
                 return Ok(Sample {
                     config: serde_json::to_vec_pretty(&layout)?,
                     wire,
@@ -60,6 +72,80 @@ pub fn sample(seed: u64) -> Result<Sample> {
         }
     }
     anyhow::bail!("seed {seed} exhausted candidates: {rejected:?}")
+}
+
+// A small insert can cross the renderer's detail threshold during a fold.
+// Keep its plate and incident links for the whole motion, and let dress_from
+// put one seal on it. Each generated definition belongs to just one seat.
+fn simplify(layout: &mut Value, wire: Formation) -> serde_json::Result<Formation> {
+    fn prune(layout: &mut Value, pose: &crate::Pose, camera: Camera) {
+        for (i, local) in &pose.instances {
+            let key = &pose.formation.children()[*i].id;
+            let locals = layout["formations"].as_object_mut().unwrap();
+            let mounted = camera.mounted(pose.satellites[*i]);
+            let size = Vec2::from_array(POSTER_SIZE.map(|n| n as f32));
+            if mounted.pixel_radius(size) < mesh::MIN_INSTANCE_RADIUS_PX + 2. {
+                locals.remove(key);
+                layout["children"][*i]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("instance");
+            } else if let Some(child) = locals.get_mut(key) {
+                prune(child, local, mounted);
+            }
+        }
+    }
+    for phase in Phase::ALL {
+        let mut pose = rig::Rig::with_formation(phase, wire.clone()).pose(0.);
+        for yaw in [-rig::YAW, rig::YAW] {
+            pose.yaw = yaw;
+            prune(layout, &pose, Camera::new(&pose, POSTER_SIZE));
+        }
+    }
+    Formation::deserialize(&*layout)
+}
+
+// Generated seats own their definition. Choose accents in the mounted frame,
+// after screening, without changing paths or advancing the candidate stream.
+fn assemble(
+    layout: &mut Value,
+    pose: &crate::Pose,
+    camera: Camera,
+    parent: Option<mesh::Parent>,
+    style: Style,
+    seals: &mut impl Iterator<Item = &'static str>,
+) {
+    // Leave a crossing halo and partition tips clear. Only a single
+    // difference of circles provides a continuous seat-bearing strip.
+    if pose.rings.len() == 1
+        && let Some(rig::Motif::Drawing(d)) = pose.formation.motifs().next()
+        && let [region] = d.regions.as_slice()
+        && region.cut.is_some()
+    {
+        let count = mesh::seal_count(pose, camera, region, parent);
+        if count > 0 {
+            let rim = &mut layout["rings"][0]["motif"]["drawing"]["regions"][0];
+            rim["seals"] = seals.by_ref().take(count).collect::<Vec<_>>().into();
+        }
+        if region.reverse {
+            layout["style"] = json!(match style {
+                Style::Amber => Style::Frost,
+                Style::Frost => Style::Amber,
+            });
+        }
+    }
+    for (index, local) in &pose.instances {
+        let seat = &pose.formation.children()[*index];
+        let child = &mut layout["formations"][&seat.id];
+        assemble(
+            child,
+            local,
+            camera.mounted(pose.satellites[*index]),
+            Some((pose, camera, *index)),
+            style,
+            seals,
+        );
+    }
 }
 
 fn local(kind: u8, n: u8, nested: bool) -> Value {
@@ -94,9 +180,9 @@ fn local(kind: u8, n: u8, nested: bool) -> Value {
         ),
         4 => {
             let mut rim = circle(0.98);
-            rim["cut"] = offset_circle(Vec2::X * 0.32, 0.64)["outer"].take();
+            let offset = 0.18 + 0.025 * f32::from(n - 4);
+            rim["cut"] = offset_circle(Vec2::X * offset, 0.96 - offset)["outer"].take();
             rim["reverse"] = true.into();
-            rim["seals"] = json!(&SEALS[..3]);
             score(vec![rim], vec![polygon(n, 0.86, 0.)])
         }
         _ => {
@@ -125,28 +211,38 @@ fn local(kind: u8, n: u8, nested: bool) -> Value {
     disc
 }
 
-fn subtree(primary: bool, radius: f32, [a, b, c]: [u8; 3]) -> Value {
+fn subtree(primary: bool, radius: f32, [a, b, c]: [u8; 3]) -> serde_json::Result<Value> {
     let n = 4 + c % 6;
     if primary && a & 1 == 1 {
         // A second, local trajectory inside the focal plate.
         let mut group = score(vec![circle(0.97), circle(0.9)], vec![]);
-        chain(
-            &mut group,
-            [
-                (0.48, Some(local(b % 8, n, true))),
-                (0.29, Some(local((b % 8 + 3) % 8, n + 1, false))),
-                (0.14, None),
-            ],
-            spiral(Vec2::ZERO, f32::from(a), 246., [0.32, 0.72]),
-            (a & 4 != 0).then_some(0.03),
-        );
-        group
+        let gauge = (a & 4 != 0).then_some(0.03);
+        let focus = local(b % 8, n, true);
+        let satellite = local((b % 8 + 3) % 8, n + 1, false);
+        if a & 8 == 0 {
+            chain(
+                &mut group,
+                [(0.48, Some(focus)), (0.29, Some(satellite)), (0.14, None)],
+                spiral(Vec2::ZERO, f32::from(a), 246., [0.32, 0.72]),
+                gauge,
+            );
+        } else {
+            let axis = Vec2::from_angle(f32::from(a).to_radians());
+            chain(
+                &mut group,
+                [(0.54, Some(focus)), (0.25, Some(satellite))],
+                |t| axis * (0.95 * t - 0.31),
+                gauge,
+            );
+        }
+        outline::apply(&mut group, c)?;
+        Ok(group)
     } else {
-        local(b % 8, n, primary || (radius > 0.3 && a & 1 == 1))
+        Ok(local(b % 8, n, primary || (radius > 0.3 && a & 1 == 1)))
     }
 }
 
-fn compose(k: &[u8; 32]) -> (&'static str, Value) {
+fn compose(k: &[u8; 32]) -> serde_json::Result<(&'static str, Value)> {
     // Two material bytes, nine layout choices, then three bytes per seat.
     // Give sparse arrangements half weight since they pass screening more often.
     let count = 3 + usize::from((k[2] % 9).div_ceil(2));
@@ -222,7 +318,9 @@ fn compose(k: &[u8; 32]) -> (&'static str, Value) {
         } else {
             0.16 + f32::from(c % 23) * 0.01
         };
-        let child = (i != count - 1).then(|| subtree(i == 0, radius, [a, b, c]));
+        let child = (i != count - 1)
+            .then(|| subtree(i == 0, radius, [a, b, c]))
+            .transpose()?;
         let seat = mount(&mut base, &format!("node{i}"), at, radius, 0.06, child);
         let sign = if a & 2 == 0 { 1. } else { -1. };
         seat["speed"] = (sign * (0.08 + f32::from(c) * 0.001)).into();
@@ -249,8 +347,68 @@ fn compose(k: &[u8; 32]) -> (&'static str, Value) {
             base["links"].as_array_mut().unwrap().push(link);
         }
     }
-    (
+    Ok((
         ["spiral", "zigzag", "scatter", "flanks"][usize::from(family)],
         base,
-    )
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rig::{Drawing, Motif, Rig, Shape};
+
+    fn drawing(pose: &crate::Pose) -> &Drawing {
+        let Some(Motif::Drawing(d)) = pose.formation.motifs().next() else {
+            panic!()
+        };
+        d
+    }
+
+    #[test]
+    fn arc_and_chamber_can_exchange_layers_without_dressing_the_chord() -> Result<()> {
+        for seed in [22, 28] {
+            let sample = sample(seed)?;
+            let pose =
+                Rig::with_formation(Phase::New, Formation::parse(&sample.config)?).pose(2.75);
+            let wire = Rig::with_formation(Phase::New, sample.wire).pose(2.75);
+            assert_eq!(pose.satellites, wire.satellites);
+            let focus = &pose.instances[0].1;
+            assert_eq!(focus.satellites, wire.instances[0].1.satellites);
+            let (arc, chamber) = if seed == 22 {
+                (drawing(&pose), drawing(focus))
+            } else {
+                (drawing(focus), drawing(&pose))
+            };
+            assert!(arc.regions[0].cut.is_some() && !arc.border);
+            assert_eq!(arc.regions[0].seals.len(), if seed == 22 { 1 } else { 2 });
+            assert!(chamber.regions.is_empty() && !chamber.border);
+            assert!(matches!(chamber.paths[1].shape, Shape::Fold(_)));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mounted_width_and_siblings_limit_the_reverse_engraving() -> Result<()> {
+        let pose = Rig::with_formation(Phase::New, Formation::parse(&generate(20)?)?).pose(0.);
+        let main = &pose.instances[0].1;
+        let small = &pose.instances[1].1;
+        let band = &drawing(main).regions[0];
+        let camera = Camera::new(&pose, POSTER_SIZE);
+        assert!(band.reverse && drawing(small).regions[0].reverse);
+        assert_ne!(main.formation.style(), pose.formation.style());
+        assert_eq!(band.seals.len(), 2);
+        assert!(drawing(small).regions[0].seals.is_empty());
+        // The same band in isolation has room for four. At the smaller
+        // scale even the first impression must fit the projected ink.
+        assert_eq!(
+            mesh::seal_count(main, camera.mounted(pose.satellites[0]), band, None),
+            4
+        );
+        assert_eq!(
+            mesh::seal_count(main, camera.mounted(pose.satellites[3]), band, None),
+            0
+        );
+        Ok(())
+    }
 }

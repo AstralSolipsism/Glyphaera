@@ -39,6 +39,8 @@ pub(super) struct Layout {
     #[serde(default)]
     pub bowl_turn: [f32; 4],
     pub style: Option<Style>,
+    #[serde(default)]
+    pub assembled: bool,
     pub rings: Vec<Ring>,
     #[serde(default)]
     pub satellites: Vec<Satellite>,
@@ -613,6 +615,11 @@ impl Formation {
 
     pub fn style(&self) -> Option<Style> {
         self.0.style
+    }
+
+    /// The root score selects the initial assembly for the entire scene.
+    pub fn assembled(&self) -> bool {
+        self.0.assembled
     }
 
     pub fn definitions(&self) -> impl Iterator<Item = &Formation> {

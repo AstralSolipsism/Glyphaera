@@ -1,4 +1,4 @@
-use super::{Pen, polar};
+use super::{Parent, Pen, polar};
 use bevy::math::{Vec2, Vec4Swizzles};
 use rig::{Circle, Disc, Drawing, Path, Pose, Shape};
 use std::f32::consts::{PI, TAU};
@@ -49,6 +49,13 @@ struct Area {
 }
 
 impl Area {
+    fn sample(region: &rig::Region, pose: &Pose) -> Self {
+        Self {
+            outer: Disk::sample(&region.outer, pose),
+            cut: region.cut.as_ref().map(|c| Disk::sample(c, pose)),
+        }
+    }
+
     // Erode the outer disc and inflate the hole by the largest seal's
     // footprint. The cosine rule gives the usable arc around the far pole.
     fn seats(self, count: usize) -> Vec<Disk> {
@@ -85,6 +92,31 @@ impl Area {
             })
             .collect()
     }
+}
+
+// Reserve complete seats on the broad side. A shorter row reflows around
+// the pole, so test its actual footprints against the same projected rails.
+pub(crate) fn seal_count(
+    pose: &Pose,
+    camera: crate::Camera,
+    region: &rig::Region,
+    parent: Option<Parent>,
+) -> usize {
+    let d = pose.rings[0];
+    let size = Vec2::from_array(crate::POSTER_SIZE.map(|v| v as f32));
+    let pixels = camera.mounted(d).pixel_radius(size);
+    let area = Area::sample(region, pose);
+    let clear = clearance(camera, size, pose, d, false, parent);
+    (1..=4)
+        .rev()
+        .find(|&n| {
+            let seats = area.seats(n);
+            seats.len() == n
+                && seats.iter().all(|s| {
+                    pixels * s.radius >= 8. + 3. * n as f32 && clear(s.center, s.radius) > 0.5
+                })
+        })
+        .unwrap_or(0)
 }
 
 // Standard 20° involute sampled in module units. Leave a little backlash
@@ -442,20 +474,14 @@ fn clearance(
     pose: &Pose,
     d: Disc,
     avoid_corners: bool,
+    parent: Option<Parent>,
 ) -> impl Fn(Vec2, f32) -> f32 + use<> {
-    let project = move |p| {
+    let project = move |camera: crate::Camera, p| {
         let c = camera.clip(p);
         c.xy() / c.w * size * 0.5
     };
     let pixels = camera.mounted(d).pixel_radius(size);
-    let mut keep_out: Vec<_> = pose
-        .satellites
-        .iter()
-        .map(|&seat| Disk {
-            center: project(seat.center),
-            radius: camera.mounted(seat).pixel_radius(size),
-        })
-        .collect();
+    let mut keep_out = Vec::new();
     // The companion ring can cross the open frame on another plane.
     if avoid_corners {
         for (ring, motif) in pose.rings.iter().zip(pose.formation.motifs()) {
@@ -470,7 +496,7 @@ fn clearance(
                 for &[tip, _] in Stroke::sample(path, pose).edges.iter().skip(1) {
                     let p = Vec2::from_angle(ring.spin).rotate(tip) * radius;
                     keep_out.push(Disk {
-                        center: project(ring.point(p)),
+                        center: project(camera, ring.point(p)),
                         radius: pixels * 0.06,
                     });
                 }
@@ -480,29 +506,43 @@ fn clearance(
     // Sample the same rails as layout screening. A fading bridge releases
     // the inscription continuously during a reroute.
     let mut rails = Vec::new();
-    for (link, route) in pose.routes() {
-        let mut add = |p| rails.push((project(p), link.weight));
-        let steps = (0..=40).map(|i| i as f32 / 40.);
-        match route {
-            rig::Route::Tangent => {
-                let bridge = crate::Bridge::arc(link.start, link.end, link.bend);
-                for t in steps {
-                    let [a, b] = bridge.rails(t);
-                    add(a.midpoint(b));
-                }
+    let mut reserve = |pose: &Pose, camera: crate::Camera, own: Option<usize>| {
+        for (i, &seat) in pose.satellites.iter().enumerate() {
+            if Some(i) != own {
+                keep_out.push(Disk {
+                    center: project(camera, seat.center),
+                    radius: camera.mounted(seat).pixel_radius(size),
+                });
             }
-            rig::Route::Beam { rim, .. } => {
-                if let Some([a, b]) = camera.beam_span(link.start, link.end, rim) {
+        }
+        for (link, route) in pose.routes() {
+            let mut add = |p| rails.push((project(camera, p), link.weight));
+            let steps = (0..=40).map(|i| i as f32 / 40.);
+            match route {
+                rig::Route::Tangent => {
+                    let bridge = crate::Bridge::arc(link.start, link.end, link.bend);
                     for t in steps {
-                        add(a.lerp(b, t));
+                        let [a, b] = bridge.rails(t);
+                        add(a.midpoint(b));
                     }
                 }
+                rig::Route::Beam { rim, .. } => {
+                    if let Some([a, b]) = camera.beam_span(link.start, link.end, rim) {
+                        for t in steps {
+                            add(a.lerp(b, t));
+                        }
+                    }
+                }
+                rig::Route::Arc { .. } => {}
             }
-            rig::Route::Arc { .. } => {}
         }
+    };
+    reserve(pose, camera, None);
+    if let Some((outer, view, seat)) = parent {
+        reserve(outer, view, Some(seat));
     }
     move |p, pad| {
-        let center = project(d.point(p * d.radius));
+        let center = project(camera, d.point(p * d.radius));
         let fade = |gap: f32| (gap / (pad * pixels).max(1.) - 1.).clamp(0., 1.);
         let alpha = keep_out
             .iter()
@@ -521,7 +561,7 @@ impl Pen<'_> {
         let width = slot / outer;
         let radius = 1. - ticks / outer - width * 0.5;
         let pixels = self.camera.mounted(d).pixel_radius(self.size);
-        let clear = clearance(self.camera, self.size, pose, d, true);
+        let clear = clearance(self.camera, self.size, pose, d, true, self.parent);
         let legible = ((pixels * width - 13.) / 8.).clamp(0., 1.);
         self.dial(
             d,
@@ -625,10 +665,7 @@ impl Pen<'_> {
         let areas: Vec<_> = drawing
             .regions
             .iter()
-            .map(|r| Area {
-                outer: Disk::sample(&r.outer, pose),
-                cut: r.cut.as_ref().map(|c| Disk::sample(c, pose)),
-            })
+            .map(|r| Area::sample(r, pose))
             .collect();
         if assemble
             && drawing.paths.is_empty()
@@ -685,7 +722,7 @@ impl Pen<'_> {
                 && let Shape::Polygon { opening, sides, .. } = path.shape
                 && opening > 0.
             {
-                let clear = clearance(self.camera, self.size, pose, d, false);
+                let clear = clearance(self.camera, self.size, pose, d, false, self.parent);
                 // Keep the open edge free. Point each ornament along the bisector.
                 for &[tip, _] in stroke.edges.iter().skip(1) {
                     let size = tip.length() * (PI / sides as f32).sin() * 0.14;
@@ -741,6 +778,9 @@ impl Pen<'_> {
                 region.reverse && !drawing.wireframe,
             );
             let seats = area.seats(region.seals.len());
+            let mask = (assemble && !seats.is_empty())
+                .then(|| clearance(self.camera, self.size, pose, d, false, self.parent));
+            let opacity = |p, r| mask.as_ref().map_or(1., |clear| clear(p, r));
             if assemble
                 && region.reverse
                 && let Some(hole) = area.cut
@@ -761,7 +801,7 @@ impl Pen<'_> {
                             p * d.radius,
                             axis,
                             Vec2::new(1.6, 1.) * free * d.radius,
-                            ((pixels * free - 5.) / 6.).clamp(0., 1.),
+                            opacity(p, free) * ((pixels * free - 5.) / 6.).clamp(0., 1.),
                         );
                     }
                 }
@@ -774,18 +814,20 @@ impl Pen<'_> {
                 let center = seat.center * d.radius;
                 let angle = (seat.center - area.outer.center).to_angle();
                 let radius = seat.radius * d.radius * 0.7;
+                let alpha = opacity(seat.center, seat.radius);
                 if region.reverse {
                     self.intaglio(
                         Disc {
                             center: d.point(center),
                             spin: angle,
+                            opacity: d.opacity * alpha,
                             radius,
                             ..d
                         },
                         key,
                     );
                 } else {
-                    self.stamp(key, d, center, angle, Vec2::splat(radius * 2.), 1.);
+                    self.stamp(key, d, center, angle, Vec2::splat(radius * 2.), alpha);
                 }
             }
         }
@@ -794,7 +836,7 @@ impl Pen<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Batch, fixture_batch, fixture_pack as load, sprite_params};
+    use super::super::{Batch, INTAGLIO, fixture_batch, fixture_pack as load, sprite_params};
     use super::*;
     use crate::{Camera, POSTER_SIZE};
     use bevy::math::Vec4;
@@ -827,7 +869,7 @@ mod tests {
             .as_chunks::<6>()
             .0
             .iter()
-            .filter(move |q| q[0].uv == uv && matches!(q[0].params[0], 5. | 8.))
+            .filter(move |q| q[0].uv == uv && matches!(q[0].params[0], 5. | 8. | INTAGLIO))
             .map(move |q| {
                 let point = |i: usize| {
                     let p = inverse * Vec4::from(q[i].clip).xyw();
@@ -836,6 +878,105 @@ mod tests {
                 let (a, b) = (point(0), point(2));
                 (a.midpoint(b), a.distance(b) * 0.5, q[0].ink[3])
             })
+    }
+
+    #[test]
+    fn seed_assembly_follows_the_pose_across_a_shared_batch() -> anyhow::Result<()> {
+        let mut batch = fixture_batch();
+        let sample = crate::sample(8)?;
+        let score = Formation::parse(&sample.config)?;
+        let mut legacy: Value = serde_json::from_slice(&sample.config)?;
+        legacy.as_object_mut().unwrap().remove("assembled");
+        let legacy = serde_json::from_value::<Formation>(legacy)?;
+        let pose = |formation| Rig::with_formation(Phase::New, formation).pose(2.75);
+        let (seed, legacy) = (pose(score), pose(legacy));
+        for (toggle, expected) in [(false, CARVED), (true, REVERSE)] {
+            batch.assembled = toggle;
+            let vertices = batch.build(&seed, POSTER_SIZE);
+            assert!(vertices.iter().any(|v| v.params[0] == expected));
+            assert_eq!(
+                vertices.iter().any(|v| v.params[0] == TRACK),
+                expected == CARVED
+            );
+            let reference = bytemuck::cast_slice::<_, u8>(vertices).to_vec();
+            batch.assembled = !toggle;
+            let manual = batch.build(&legacy, POSTER_SIZE);
+            assert!(
+                reference == bytemuck::cast_slice::<_, u8>(manual),
+                "toggle={toggle}"
+            );
+        }
+        batch.assembled = true;
+        let wire = pose(sample.wire);
+        assert!(
+            batch
+                .build(&wire, POSTER_SIZE)
+                .iter()
+                .all(|v| !matches!(v.params[0], CARVED | TRACK | REVERSE))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_neighbor_fades_seals_and_wisp_but_keeps_both_seat_rims() {
+        let mut batch = fixture_batch();
+        let mut config = window();
+        config["style"] = "frost".into();
+        for reverse in [true, false] {
+            config["rings"][0]["motif"]["drawing"] = json!({"regions":[{
+                "outer":{"radius":([1; 4])}, "cut":{"x":([0.3; 4]),"radius":([0.78; 4])},
+                "reverse":reverse, "seals":["gate","oracle"]
+            }]});
+            // Both seals and the gap between them lie on the left of the cut.
+            for (x, assembled, alpha) in [(-0.7, true, 0.), (0.7, true, 1.), (-0.7, false, 1.)] {
+                config["children"] = json!([
+                    {"id":"cover","parent":"base","offset":[x,0,0],"scale":0.38}
+                ]);
+                let score = serde_json::from_value(config.clone()).unwrap();
+                let pose = Rig::with_formation(Phase::New, score).pose(0.);
+                batch.assembled = assembled;
+                batch.build(&pose, POSTER_SIZE);
+                let ink = |key| stamps(&batch, &pose, key).next().map(|(_, _, a)| a);
+                assert_eq!(ink("gate"), Some(alpha));
+                assert_eq!(ink("oracle"), Some(alpha));
+                assert_eq!(ink("wisp"), (reverse && assembled).then_some(alpha));
+                let rims = batch
+                    .vertices
+                    .iter()
+                    .filter(|v| v.params == [REGION, 0., 0., 0.]);
+                assert_eq!(rims.count(), 2 * 6);
+            }
+        }
+    }
+
+    #[test]
+    fn a_parent_beam_releases_the_mounted_channel_when_it_fades() {
+        let mut config = window();
+        config["assembled"] = true.into();
+        config["rings"][0]["motif"]["drawing"] = json!({"regions":[{"outer":{"radius":([1; 4])}}]});
+        let mut local = window();
+        local["style"] = "frost".into();
+        local["rings"][0]["motif"]["drawing"] =
+            json!({"border": true, "regions":[{"outer":{"radius":([1; 4])}}]});
+        config["formations"] = json!({"inner":local});
+        config["children"] = json!([
+            {"id":"plate","parent":"base","offset":[0,0,0],"scale":0.5,"instance":{"formation":"inner"}},
+            {"id":"a","parent":"base","offset":[-0.8,0,0],"scale":0.1},
+            {"id":"b","parent":"base","offset":[0.8,0,0],"scale":0.1}
+        ]);
+        config["links"] = json!([{"from":"a","to":"b","route":{"beam":{"gauge":0.035}},
+            "power":{"lace":[true,false,true,false]}}]);
+        let score = serde_json::from_value::<Formation>(config).unwrap();
+        let mut batch = fixture_batch();
+        for phase in [Phase::New, Phase::Quarter] {
+            let pose = Rig::with_formation(phase, score.clone()).pose(0.);
+            batch.build(&pose, POSTER_SIZE);
+            assert_eq!(
+                sprite_params(&batch, "thorn", 5.).is_some(),
+                phase == Phase::Quarter
+            );
+            assert!(sprite_params(&batch, "spire", 5.).is_some());
+        }
     }
 
     #[test]
@@ -1063,7 +1204,6 @@ mod tests {
 
     #[test]
     fn window_switches_cut_surface_and_seal_together() {
-        use super::super::INTAGLIO;
         let mut config = window();
         let mut batch = fixture_batch();
         for (reverse, wire, surface, seal) in [
