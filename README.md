@@ -280,7 +280,7 @@ for entry in draw::candidates(42, draw::Playback::Static).take(3) {
 | `{"orthogonal_rims":["meridian","crown"]}` | 两环各有单一居中无填充圆周。反色区域即使 `fill` 为零也会在成品中填满盘内，不能声明为空环。要求同心正交且有效半径不同，等径时在公共直径两端相交。只验中心线。 |
 | `{"cover":["inset","outer"]}` | 手编构型可指定前后实盘，验证无穿透及投影层序后才允许这对盘心遮挡。保持其他盘和插入座的保护。 |
 
-投影检查使用 1344 × 960。静态只查实际定帧，四态再从每态收束到归平等时取九点，各看偏航两端。检查根绘图路径中心线和盘缘，盘缘留 2 像素。保护区取盘半径的 68%，按投影连心线检查间隙，四态计入子盘自转扫掠。共面盘缘允许交叠，异面直属实盘沿公共交线验穿透。切向双轨、弧肋双轨、直梁中线与双轨各取 41 点，中心梁和接圈梁仅豁免自己的端盘。接圈梁仍查失活、倒向与中点遮挡。
+投影检查使用 1344 × 960。静态只查实际定帧，四态再从每态收束到归平等时取九点，各看偏航两端。检查根绘图路径中心线和盘缘，盘缘留 2 像素。保护区取盘半径的 68%，按投影连心线检查间隙，四态计入子盘自转扫掠。静态套环保留外缘检查，孔心不设保护区，挂在环上的实盘仍单独检查。共面实盘允许盘缘交叠，异面直属实盘沿公共交线验穿透。带孔环另查环壁相交，见下文「潮冠」。切向双轨、弧肋双轨、直梁中线与双轨各取 41 点，中心梁和接圈梁仅豁免自己的端盘。接圈梁仍查失活、倒向与中点遮挡。
 
 `unscreened` 表示缺少可判定的几何或检查能力，例如分支梁、Arc 桥、用实心区域声明空环。此类候选不入选。检查只覆盖指定关系和采样时刻，不保证连续区间、任意遮罩与孔槽、跨实例穿插、线宽光晕或自定义视角。
 
@@ -396,6 +396,25 @@ show.tick(&mut scene, Duration::from_secs(2), None)?;
 ```sh
 cargo run --locked -p native --example show -- 30 apps/native/examples/cast.json | ffmpeg -f rawvideo -pix_fmt rgba -s 1344x960 -r 24 -i - -pix_fmt yuv420p -preset veryfast -crf 17 target/cast.mp4
 ```
+
+### 潮冠 · 镶嵌套环
+
+[潮冠](apps/native/examples/coronet.json)把旋转的八瓣花嵌在冰蓝底盘上。按 C，花盘沿槽向内收，左右两枚金环下沉。约 0.75 秒后按 R，双环继承速度再翻起。看蓝色后弧从孔中露出、在金壁处中断。调[行程和折角](apps/native/examples/surge.json)时，花槽跟随挂盘。
+
+```sh
+cargo run --locked -p bake
+ex=apps/native/examples
+cargo run --locked -p native -- target/glyphaera --show "$ex/coronet.json" "$ex/surge.json" "$ex/cast.json" "$ex/spin.json"
+cargo run --locked -p native --example show -- "$ex/coronet.json" "$ex/cast.json" "$ex/surge.json" 0 --ink | ffmpeg -f rawvideo -pix_fmt rgba -s 1344x960 -r 24 -i - -pix_fmt yuv420p target/coronet-ink.mp4
+```
+
+末行去掉 `--ink` 可录成品，偏航 0° 改为 55° 看侧视，78° 看近掠射。1.25 秒提前释放，2.75 秒展开，3.25 秒开始回落，4.75 秒归位。去饰方法同下节。
+
+- `rings[].motif.drawing.sockets` 把挂盘名映射到大于 1 的槽半径倍率。例 `{"bloom":1.13}` 沿底盘法线投下花盘中心，在底盘上画出 1.13 倍花盘半径的暗槽，收住底纹和发光。装配字带按整字留边。槽底也会遮住更深的线条，透景孔不设槽底。
+- `children[].face` 可写 `{"annulus":{"inner":0.704}}`，孔径占比须大于 0 且小于 1。内外缘之间遮挡后景。装配时沿每个字形的视线比较深度，只为前方或共面的环壁留边。静态构型的形态检查保留整环画边，允许投影重叠。直属环与实体盘或另一环按零厚度面检查，共面比较径向范围，异面从交线弦段扣除孔内区间。形态的 `front_of` 仅接受两个 `plate`，开弧和带孔环不能借实盘指定层序。
+- 帧间下界沿用上文的 1.22 倍控制点。以底盘为局部坐标，取 rest、rest 加 1.22 倍 rise 偏移、fan 三点的 `0.894 × (z − r |θ|)` 最小值，θ 为相对底盘的弧度。花盘距底盘大于 0.0057，双环大于 0.0600。后弧在 −0.036654，离双环大于 0.0966。仅覆盖本构型静止起步、任意时刻单次释放、展开停稳再回落的这些盘面。其他路径的离散检查可能漏掉短暂相交，边饰和侧视可读性需另看。
+
+运行 `cargo test --locked -p native --test forms coronet`。单独删掉 `sockets.bloom` 会露出底纹，将 `west.face` 改成 `"plate"` 会封孔。这两项以关泛光的原生回读检查。将形态 `rise` 换成 `{"offsets":{"west":[0,0,-0.49,-19]}}`，起止盘面分离，途中切入环壁，挂载时拒绝。
 
 ### 星阙 · 错层盘桥
 

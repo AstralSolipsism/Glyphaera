@@ -148,13 +148,16 @@ fn shade(in:Fragment) -> vec4f {
         return vec4f(DARK,in.ink.a);
     }
     if q.x == PLATE {
-        let inside = 1.-smoothstep(1.-unit,1.,r);
-        let rim = stroke(r-1.,1.8,unit);
         if q.w > 0. {
+            let rim = stroke(r-1.,1.8,unit);
             let axis = vec2f(-sin(q.y),cos(q.y));
             let gap = dot(p,axis)-r*cos(q.w);
             return vec4f(silver,weight*rim*(1.-smoothstep(-tangent,tangent,gap)));
         }
+        // Closed faces use q.y for the bore. Ink and emission share this mask.
+        let edge = select(r-1.,max(r-1.,q.y-r),q.y>0.);
+        let inside = 1.-smoothstep(-unit,0.,edge);
+        let rim = stroke(edge,1.8,unit);
         return engraved(silver*fade,max(rim,q.z*inside),inside,in.ink.a);
     }
     if q.x == TRACK {
