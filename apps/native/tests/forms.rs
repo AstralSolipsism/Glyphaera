@@ -225,7 +225,9 @@ fn sockets_and_declared_layers_reject_broken_poses() -> Result<()> {
     asset["forms"]["rest"]["to"] = json!([]);
     for (seat, offset, reason) in [
         ("key", json!([-0.35, 0.2, 0.32, 0]), "missing socket beam"),
-        ("key", json!([-0.26, 0.16, 0., 0]), "hidden socket beam"),
+        ("key", json!([-0.12, 0.08, 0., 0]), "occluded socket beam"),
+        ("sun", json!([0, 0, 1e-6, 0]), "intersecting plates"),
+        ("sun", json!([0, 0, 1e-6, 0.00001]), "intersecting plates"),
         ("sun", json!([0, 0, 0, 0]), "intersecting plates"),
         ("sun", json!([0, 0, -0.12, -20]), "intersecting plates"),
         ("sun", json!([0, 0, -0.25, 0]), "reversed plate order"),
@@ -237,6 +239,24 @@ fn sockets_and_declared_layers_reject_broken_poses() -> Result<()> {
             .unwrap_err();
         assert_eq!(err.root_cause().to_string(), reason);
     }
+    let mut config: Value = serde_json::from_slice(VESPER)?;
+    config["links"][1]["power"] = json!({"lace":[false,true,false,false]});
+    let mut inactive = Scene::from_formation(&Formation::parse(&serde_json::to_vec(&config)?)?);
+    let err = inactive
+        .set_forms(serde_json::from_value(asset.clone())?)
+        .unwrap_err();
+    assert_eq!(err.root_cause().to_string(), "missing socket beam");
+
+    // No solid plate at the start can hide the reversed beam.
+    config["links"][1]["power"] = json!("always");
+    config["children"][0]["face"] = json!("glass");
+    asset["front_of"] = json!([]);
+    asset["forms"]["rest"]["offsets"]["key"] = json!([-0.26, 0.16, 0., 0]);
+    let mut reversed = Scene::from_formation(&Formation::parse(&serde_json::to_vec(&config)?)?);
+    let err = reversed
+        .set_forms(serde_json::from_value(asset)?)
+        .unwrap_err();
+    assert_eq!(err.root_cause().to_string(), "reversed socket beam");
     Ok(())
 }
 

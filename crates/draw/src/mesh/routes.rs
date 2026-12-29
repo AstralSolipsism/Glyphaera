@@ -24,6 +24,13 @@ fn reject_invalid_route_anchors_before_sampling() {
         ),
         (FORK, "/beam/branches/0/to", json!("missing")),
         (FORK, "/beam/branches/0/at", json!(1.1)),
+        (VAULT, "/beam", json!({"rim":[0,1]})),
+        (VAULT, "/beam", json!({"rim":[0.5,1.1]})),
+        (
+            FORK,
+            "/beam",
+            json!({"rim":[0.5,1],"branches":[{"at":0.38,"to":"c"}]}),
+        ),
         (VAULT, "/beam/gauge", json!(-0.1)),
     ] {
         let mut data: Value = serde_json::from_slice(src).unwrap();
@@ -323,6 +330,21 @@ fn spatial_scores_keep_their_mounts_across_reversals_and_redirects() {
             rig.pose(8.61),
             Rig::with_formation(Phase::Quarter, formation).pose(8.61)
         );
+    }
+}
+
+#[test]
+fn socket_occlusion_compares_both_depths_after_projection() {
+    let mut pose = score(VAULT).pose(0.);
+    pose.yaw = 0.;
+    pose.tilt = 0.;
+    let camera = Camera::new(&pose, POSTER_SIZE);
+    let mut plate = pose.satellites[0];
+    plate.rotation = bevy::math::Quat::IDENTITY;
+    for z in [-0.3, 0.3] {
+        plate.center = Vec3::Z * z;
+        assert!(camera.covers(plate, plate.center - Vec3::Z * 0.01));
+        assert!(!camera.covers(plate, plate.center + Vec3::Z * 0.01));
     }
 }
 

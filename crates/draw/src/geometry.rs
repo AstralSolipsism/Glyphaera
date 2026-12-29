@@ -72,6 +72,8 @@ impl Bridge {
     }
 }
 
+pub(crate) const COPLANAR: f32 = 1e-5;
+
 // For solid zero-thickness plates, intersect the two plane chords on
 // their common line. A shared depth interval alone says nothing about contact.
 fn intersect(a: Disc, b: Disc) -> bool {
@@ -79,11 +81,14 @@ fn intersect(a: Disc, b: Disc) -> bool {
     let nb = b.rotation * Vec3::Z;
     let axis = na.cross(nb);
     let delta = b.center - a.center;
-    let Some(dir) = axis.try_normalize() else {
-        return na.dot(delta) == 0. && delta.length() < a.radius + b.radius;
-    };
+    let sin_sq = axis.length_squared();
+    if sin_sq <= 1e-12 {
+        return na.dot(delta).abs() <= COPLANAR
+            && na.cross(delta).length_squared() < (a.radius + b.radius).powi(2);
+    }
+    let dir = axis / sin_sq.sqrt();
     let chord = |r: f32, distance: f32| {
-        let half_sq = r * r - distance * distance / axis.length_squared();
+        let half_sq = r * r - distance * distance / sin_sq;
         (half_sq > 0.).then(|| half_sq.sqrt())
     };
     match (

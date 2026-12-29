@@ -206,17 +206,14 @@ pub(super) fn visit_bridges(
                             v.xy() / v.w
                         };
                         let axis = screen(link.end.center) - screen(link.start.center);
-                        let blocked = pose
-                            .formation
-                            .children()
-                            .iter()
-                            .rev()
-                            .zip(pose.satellites.iter().rev())
-                            .any(|(child, &plate)| {
-                                child.face == rig::Face::Plate && cam.covers(plate, a.midpoint(b))
-                            });
-                        if blocked || (screen(b) - screen(a)).dot(axis) <= 0. {
-                            return Err("hidden socket beam");
+                        if (screen(b) - screen(a)).dot(axis) <= 0. {
+                            return Err("reversed socket beam");
+                        }
+                        let seats = &pose.satellites[pose.formation.chains().count()..];
+                        for (child, &plate) in pose.formation.children().iter().zip(seats) {
+                            if child.face == rig::Face::Plate && cam.covers(plate, a.midpoint(b)) {
+                                return Err("occluded socket beam");
+                            }
                         }
                     }
                     let side = crate::geometry::beam_side(link.start, link.end, gauge);

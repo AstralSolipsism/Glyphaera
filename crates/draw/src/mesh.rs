@@ -1,4 +1,4 @@
-use crate::{Bridge, Camera, GAUGE};
+use crate::{Bridge, Camera, GAUGE, geometry::COPLANAR};
 use anyhow::{Result, ensure};
 use atlas::{Kind, Sprite};
 use bevy::math::{Vec2, Vec3, Vec4, Vec4Swizzles};
@@ -224,8 +224,8 @@ fn partition(
         let mut far = false;
         for v in face {
             let d = splitter.plane.dot(v.anchor);
-            near |= d > 1e-5;
-            far |= d < -1e-5;
+            near |= d > COPLANAR;
+            far |= d < -COPLANAR;
         }
         match (near, far) {
             (true, true) => {
