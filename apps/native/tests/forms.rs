@@ -2,6 +2,7 @@ use anyhow::Result;
 use draw::{Formation, Playback, Scene, candidates};
 use serde_json::{Value, json};
 
+const ONE: &str = include_str!("../examples/one.json");
 const FIVE: &str = include_str!("../examples/five.json");
 const SPIN: &str = include_str!("../examples/spin.json");
 
@@ -39,7 +40,7 @@ fn target_redirect_preserves_pose_and_rotation() -> Result<()> {
 #[test]
 fn settled_redirect_and_reversal() -> Result<()> {
     let mut a = scene()?;
-    a.set_forms(serde_json::from_str(include_str!("../examples/one.json"))?)?;
+    a.set_forms(serde_json::from_str(ONE)?)?;
     assert_eq!(a.form_names().count(), 1);
     assert!(!a.is_animating());
     assert!(a.select_form("rise").is_err());
@@ -140,7 +141,7 @@ fn release_interrupts_only_after_charge() -> Result<()> {
 fn rejected_cue_keeps_rotation_running() -> Result<()> {
     use std::time::Duration;
     let mut a = scene()?;
-    a.set_forms(serde_json::from_str(include_str!("../examples/one.json"))?)?;
+    a.set_forms(serde_json::from_str(ONE)?)?;
     a.set_rotation(Some(serde_json::from_str(SPIN)?))?;
     let mut expected = scene()?;
     expected.set_rotation(Some(serde_json::from_str(SPIN)?))?;
@@ -506,5 +507,43 @@ fn a_good_still_cannot_win_with_an_invalid_flight() -> Result<()> {
     )?;
     assert_eq!(pack.formation, Formation::parse(&cast.winner.config)?);
     assert_eq!(selected.form_target(), Some("rest"));
+    Ok(())
+}
+
+#[test]
+fn rotation_can_disqualify_a_candidate_after_form_validation() -> Result<()> {
+    let one: draw::Forms = serde_json::from_str(ONE)?;
+    let spin = Some(draw::Rotation {
+        period: 8.,
+        primary: 1,
+        others: -2,
+    });
+    let still = one.compare(6, None)?;
+    assert_eq!(still.trials[1].as_ref().unwrap().change, None);
+
+    let turning = one.compare(6, spin)?;
+    let reason = turning.trials[1].as_ref().unwrap_err();
+    assert!(reason.contains("bridge through center"), "{reason}");
+    assert_eq!(turning.winner.index, 8);
+    let mut scene = Scene::from_formation(&Formation::parse(&turning.winner.config)?);
+    scene.set_forms(one)?;
+    scene.set_rotation(spin)?;
+    Ok(())
+}
+
+#[test]
+fn form_changes_and_rotation_can_reorder_the_same_candidates() -> Result<()> {
+    let five: draw::Forms = serde_json::from_str(FIVE)?;
+    let unspun = five.compare(30, None)?;
+    assert_eq!(unspun.winner.index, 7);
+    // Without rotation, only a different reachable form can change the image.
+    let initial_winner = unspun.trials[7].as_ref().unwrap();
+    assert!(initial_winner.change.unwrap() > 0.);
+
+    let turning = five.compare(30, Some(serde_json::from_str(SPIN)?))?;
+    assert_eq!(turning.winner.index, 4);
+    let [winner, previous] = [4, 7].map(|i| turning.trials[i].as_ref().unwrap());
+    assert!(winner.change.unwrap() > previous.change.unwrap());
+    assert!(winner.points > previous.points);
     Ok(())
 }
