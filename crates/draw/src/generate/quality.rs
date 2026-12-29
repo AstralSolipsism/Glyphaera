@@ -91,8 +91,10 @@ pub(super) fn inspect(score: &Formation) -> Result<Skeleton, &'static str> {
             },
             0.,
         );
-        for step in 0..=4 {
-            let t = rig::CLOSE * step as f64 / 4.;
+        // Perspective can peak between half and three-quarter closure,
+        // where a reversal can also linger (seed 98).
+        for step in 0..=8 {
+            let t = rig::CLOSE * step as f64 / 8.;
             let mut pose = rig.pose(t);
             for yaw in [-rig::YAW, rig::YAW] {
                 pose.yaw = yaw;
@@ -247,9 +249,9 @@ fn static_screening_observes_the_actual_frame() -> anyhow::Result<()> {
 
 #[test]
 fn inspect_original_candidates_even_when_an_earlier_pick_now_passes() {
-    use serde::Deserialize;
     for (seed, index, expected) in [
         (16_u64, 61, Some("clipped seat")),
+        (98, 1, Some("clipped seat")),
         (49, 9, Some("clipped seat")),
         (1, 6, Some("bridge through center")),
         (75, 7, Some("occluded center")),
@@ -261,8 +263,8 @@ fn inspect_original_candidates_even_when_an_earlier_pick_now_passes() {
         let mut key = [0; 32];
         stream.set_position(index * 32);
         stream.fill(&mut key);
-        let (_, layout) = super::compose(&key, Playback::Lunar).unwrap();
-        let score = Formation::deserialize(layout).unwrap();
+        let (_, mut layout) = super::compose(&key, Playback::Lunar).unwrap();
+        let score = super::outline::apply(&mut layout, key[6]).unwrap();
         assert_eq!(inspect(&score).err(), expected, "{seed}");
         if matches!(expected, Some("clipped seat" | "bridge through center")) {
             for id in Phase::ALL {
