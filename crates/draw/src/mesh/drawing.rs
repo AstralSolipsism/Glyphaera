@@ -7,6 +7,7 @@ pub(super) const REGION: f32 = 19.;
 const REVERSE: f32 = 22.;
 const CARVED: f32 = 23.;
 const TRACK: f32 = 24.;
+const BORDER_SCALE: f32 = 0.8;
 const LOBE_STEPS: usize = 48;
 
 #[derive(Clone, Copy)]
@@ -456,19 +457,22 @@ fn clearance(
         })
         .collect();
     // The companion ring can cross the open frame on another plane.
-    for (ring, motif) in pose.rings.iter().zip(pose.formation.motifs()) {
-        if avoid_corners && let rig::Motif::Drawing(frame) = motif {
+    if avoid_corners {
+        for (ring, motif) in pose.rings.iter().zip(pose.formation.motifs()) {
+            let rig::Motif::Drawing(frame) = motif else {
+                continue;
+            };
+            let radius = ring.radius * if frame.border { BORDER_SCALE } else { 1. };
             for path in &frame.paths {
-                if let Shape::Polygon { opening, .. } = path.shape
-                    && opening > 0.
-                {
-                    for &[tip, _] in Stroke::sample(path, pose).edges.iter().skip(1) {
-                        let p = Vec2::from_angle(ring.spin).rotate(tip) * ring.radius;
-                        keep_out.push(Disk {
-                            center: project(ring.point(p)),
-                            radius: pixels * 0.06,
-                        });
-                    }
+                if !matches!(path.shape, Shape::Polygon { opening, .. } if opening > 0.) {
+                    continue;
+                }
+                for &[tip, _] in Stroke::sample(path, pose).edges.iter().skip(1) {
+                    let p = Vec2::from_angle(ring.spin).rotate(tip) * radius;
+                    keep_out.push(Disk {
+                        center: project(ring.point(p)),
+                        radius: pixels * 0.06,
+                    });
                 }
             }
         }
@@ -614,8 +618,8 @@ impl Pen<'_> {
                     None => (),
                 }
             }
-            d.radius *= 0.8;
-            pixels *= 0.8;
+            d.radius *= BORDER_SCALE;
+            pixels *= BORDER_SCALE;
         }
         d.rotation *= bevy::math::Quat::from_rotation_z(d.spin);
         let areas: Vec<_> = drawing
@@ -790,17 +794,175 @@ impl Pen<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::fixture_pack as load;
+    use super::super::{Batch, fixture_batch, fixture_pack as load, sprite_params};
     use super::*;
+    use crate::{Camera, POSTER_SIZE};
+    use bevy::math::Vec4;
     use rig::{Formation, Motif, Phase, Rig};
+    use serde_json::{Value, json};
+
+    fn window() -> Value {
+        serde_json::from_slice(include_bytes!("../../../rig/drawings/window.json")).unwrap()
+    }
+
+    fn assembled_batch() -> Batch {
+        let mut batch = fixture_batch();
+        batch.assembled = true;
+        batch
+    }
+
+    // Parallel planes keep both triangles intact. Recover each stamp's centre
+    // and bounding radius from opposite corners in the base ring's coordinates.
+    fn stamps<'a>(
+        batch: &'a Batch,
+        pose: &Pose,
+        key: &str,
+    ) -> impl Iterator<Item = (Vec2, f32, f32)> + 'a {
+        let uv = &batch.sprites[key].uv[..2];
+        let inverse = Camera::new(pose, POSTER_SIZE)
+            .plate(pose.rings[0])
+            .inverse();
+        batch
+            .vertices
+            .as_chunks::<6>()
+            .0
+            .iter()
+            .filter(move |q| q[0].uv == uv && matches!(q[0].params[0], 5. | 8.))
+            .map(move |q| {
+                let point = |i: usize| {
+                    let p = inverse * Vec4::from(q[i].clip).xyw();
+                    p.truncate() / p.z
+                };
+                let (a, b) = (point(0), point(2));
+                (a.midpoint(b), a.distance(b) * 0.5, q[0].ink[3])
+            })
+    }
+
+    #[test]
+    fn double_rail_scales_ticks_and_hides_unreadable_glyphs() {
+        let mut config = window();
+        config["style"] = "amber".into();
+        config["rings"][0]["motif"]["drawing"] = json!({"regions":[
+            {"outer":{"radius":[0.9,0.9,0.9,0.9]}},
+            {"outer":{"radius":[0.86,0.84,0.86,0.84]}}
+        ]});
+        let formation: Formation = serde_json::from_value(config).unwrap();
+        let mut batch = assembled_batch();
+        for (phase, ticks, slot, divisions) in [
+            (Phase::New, 0.04, 0.085, 32.),
+            (Phase::Quarter, 0.06, 0.12, 16.),
+        ] {
+            let pose = Rig::with_formation(phase, formation.clone()).pose(0.);
+            for size in [POSTER_SIZE, [336, 240]] {
+                let track = batch
+                    .build(&pose, size)
+                    .iter()
+                    .find(|v| v.params[0] == TRACK)
+                    .unwrap();
+                let [_, depth, width, count] = track.params;
+                assert!((depth * 0.9 - ticks).abs() < 1e-6 && (width * 0.9 - slot).abs() < 1e-6);
+                assert_eq!(count, divisions);
+                assert_eq!(
+                    sprite_params(&batch, "quill", 5.).is_some(),
+                    size == POSTER_SIZE
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn open_frame_keeps_letters_clear_of_corners_seats_and_bridges() {
+        let mut config = window();
+        config["style"] = "frost".into();
+        config["rings"][0]["motif"]["drawing"] = json!({"border":true,"paths":[{
+            "shape":{"polygon":{"sides":4,"opening":0.5}},
+            "scale":[1.1,1.1,1.1,1.1],"angle_deg":[45,45,45,45],"width":2
+        }]});
+        config["children"] = json!([
+            {"id":"seat","parent":"base","offset":[0.84,-0.22,0],"scale":0.1},
+            {"id":"west","parent":"base","offset":[-1.2,0.15,0],"scale":0.08},
+            {"id":"hub","parent":"base","offset":[-0.22,0.15,0],"scale":0.08},
+            {"id":"south","parent":"base","offset":[-0.22,-1.2,0],"scale":0.08}
+        ]);
+        config["links"] = json!([
+            {"from":"west","to":"hub","power":"always"},
+            {"from":"hub","to":"south","power":"always","route":{"beam":{"gauge":0.02}}}
+        ]);
+        let pose =
+            Rig::with_formation(Phase::New, serde_json::from_value(config).unwrap()).pose(0.);
+        let mut batch = assembled_batch();
+        batch.build(&pose, POSTER_SIZE);
+        let corners = stamps(&batch, &pose, "corner").collect::<Vec<_>>();
+        assert_eq!(corners.len(), 4);
+        for tip in super::super::unit_square() {
+            assert!(
+                corners
+                    .iter()
+                    .any(|(p, _, a)| p.distance(tip * 0.56) < 0.02 && *a > 0.9)
+            );
+        }
+        let ink_at = |x, y| {
+            stamps(&batch, &pose, "quill")
+                .find(|(p, _, _)| p.distance(Vec2::new(x, y)) < 0.08)
+                .unwrap()
+                .2
+        };
+        assert!(ink_at(0.22, 0.84) > 0.9); // open arc
+        assert!(ink_at(0.84, -0.22) < 0.1); // seat
+        assert!(ink_at(-0.84, 0.23) < 0.1); // common tangent
+        assert!(ink_at(-0.22, -0.84) < 0.1); // beam
+        assert!(ink_at(0.62, 0.62) < 0.1); // corner after the border inset
+    }
+
+    #[test]
+    fn wisps_fit_between_the_rims_and_seal_seats() {
+        let mut config = window();
+        config["style"] = "frost".into();
+        let region = &mut config["rings"][0]["motif"]["drawing"]["regions"][0];
+        region["outer"]["radius"] = [1.; 4].into();
+        region["cut"] = json!({"x":[0.2,0.2,0.2,0.2],"radius":[0.48,1.1,0.48,1.1]});
+        let formation: Formation = serde_json::from_value(config).unwrap();
+        let mut batch = assembled_batch();
+        // The seats limit the broad crescent, the outer rim limits the thin one.
+        for (phase, hole) in [(Phase::New, 0.48), (Phase::Quarter, 1.1)] {
+            let pose = Rig::with_formation(phase, formation.clone()).pose(0.);
+            batch.build(&pose, POSTER_SIZE);
+            let cut = Vec2::new(0.2, 0.);
+            let seats = Area {
+                outer: Disk {
+                    center: Vec2::ZERO,
+                    radius: 1.,
+                },
+                cut: Some(Disk {
+                    center: cut,
+                    radius: hole,
+                }),
+            }
+            .seats(5);
+            let wisps = stamps(&batch, &pose, "wisp").collect::<Vec<_>>();
+            assert_eq!(wisps.len(), seats.len() - 1);
+            for (p, r, alpha) in wisps {
+                assert!(r > 0. && alpha > 0.);
+                assert!(p.length() + r <= 1. && p.distance(cut) >= hole + r);
+                assert!(seats.iter().all(|s| p.distance(s.center) >= s.radius + r));
+            }
+        }
+        // The atlas also admits a single-channel vine in this slot.
+        let sdf = fixture_batch().sprites.remove("cloud").unwrap();
+        batch.sprites.insert("wisp".into(), sdf);
+        batch.build(
+            &Rig::with_formation(Phase::New, formation).pose(0.),
+            POSTER_SIZE,
+        );
+        assert!(sprite_params(&batch, "wisp", 8.).is_some());
+    }
 
     #[test]
     fn assembly_keeps_the_aperture_and_wire_geometry() {
-        let mut config: serde_json::Value =
-            serde_json::from_slice(include_bytes!("../../../rig/drawings/window.json")).unwrap();
+        let mut config = window();
         config["style"] = "frost".into();
         config["rings"][0]["motif"]["drawing"]["border"] = true.into();
-        let mut batch = super::super::fixture_batch();
+        let mut batch = fixture_batch();
         for wire in [false, true] {
             config["rings"][0]["motif"]["drawing"]["wireframe"] = wire.into();
             let formation = Formation::parse(&serde_json::to_vec(&config).unwrap()).unwrap();
@@ -902,9 +1064,8 @@ mod tests {
     #[test]
     fn window_switches_cut_surface_and_seal_together() {
         use super::super::INTAGLIO;
-        let mut config: serde_json::Value =
-            serde_json::from_slice(include_bytes!("../../../rig/drawings/window.json")).unwrap();
-        let mut batch = super::super::fixture_batch();
+        let mut config = window();
+        let mut batch = fixture_batch();
         for (reverse, wire, surface, seal) in [
             (true, false, REVERSE, Some(INTAGLIO)),
             (false, false, REGION, Some(5.)),
@@ -930,7 +1091,6 @@ mod tests {
 
     #[test]
     fn pack_rejects_invalid_drawing_geometry_references_and_art() {
-        use serde_json::{Value, json};
         let fold = include_bytes!("../../../rig/drawings/fold.json").as_slice();
         let weave = include_bytes!("../../../rig/drawings/weave.json").as_slice();
         for (source, field, value) in [

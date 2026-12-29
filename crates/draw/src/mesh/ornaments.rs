@@ -6,6 +6,10 @@ use bevy::math::{Vec2, Vec3};
 use rig::{Chain, Disc, Link, Pose};
 use std::f32::consts::TAU;
 
+fn distance_kind(kind: Kind) -> f32 {
+    if kind == Kind::Sdf { 8. } else { 5. }
+}
+
 // Local +Y points to the tip of the engraving.
 fn stamp_points(d: Disc, center: Vec2, angle: f32, size: Vec2) -> [Vec3; 4] {
     let up = Vec2::from_angle(angle);
@@ -42,7 +46,12 @@ impl Pen<'_> {
     ) {
         let s = &self.sprites[key];
         let points = stamp_points(d, center, angle, size);
-        self.quad(points, s.uv, d.opacity * alpha, [5., s.px_range, 0., 0.]);
+        self.quad(
+            points,
+            s.uv,
+            d.opacity * alpha,
+            [distance_kind(s.kind), s.px_range, 0., 0.],
+        );
     }
 
     pub(super) fn cap(&mut self, disc: Disc, [l, r]: [Vec3; 2], weight: f32) {
@@ -321,7 +330,7 @@ impl Pen<'_> {
     pub(super) fn vine(&mut self, pose: &Pose, layer: usize) {
         self.bias = self.planes[self.base].bias;
         let s = &self.sprites[VINES[layer]];
-        let kind = if s.kind == Kind::Sdf { 8. } else { 5. };
+        let kind = distance_kind(s.kind);
         let [u, v, x, y] = s.uv;
         let d = pose.rings[0];
         let wing = pose.crests[1];

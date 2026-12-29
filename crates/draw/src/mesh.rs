@@ -698,6 +698,26 @@ fn flare_stays_on_its_tilted_satellite() {
 }
 
 #[test]
+fn ink_only_suppresses_marks_and_travelling_light() {
+    let mut rig = rig::Rig::new(rig::Phase::New);
+    rig.select(rig::Phase::Gibbous, 0.);
+    let pose = rig.pose(1.6);
+    let mut batch = fixture_batch();
+    for ink_only in [false, true] {
+        batch.ink_only = ink_only;
+        let vertices = batch.build(&pose, crate::POSTER_SIZE);
+        for kind in [FLARE, CORONA] {
+            assert_eq!(
+                vertices.iter().any(|v| v.params[0] == kind),
+                !ink_only,
+                "kind {kind}"
+            );
+        }
+        assert!(vertices.iter().any(|v| v.params[0] == 0.));
+    }
+}
+
+#[test]
 fn travelling_light_follows_the_gate_and_recedes_at_rest() {
     let mut rig = rig::Rig::new(rig::Phase::New);
     rig.select(rig::Phase::Gibbous, 0.);
@@ -762,7 +782,7 @@ impl Pen<'_> {
         // Light only the surviving strokes and MSDF coverage. The same
         // depth partition therefore masks the ink and its bloom source.
         if let Some(style) = self.style
-            && matches!(params[0], 0. | 5. | INTAGLIO)
+            && matches!(params[0], 0. | 5. | 8. | INTAGLIO)
         {
             params[2] = match params[0] {
                 0. => 0.12 * params[1].min(3.),
@@ -842,13 +862,13 @@ impl Pen<'_> {
     }
 
     fn flare(&mut self, p: Vec3, r: f32, alpha: f32) {
-        if self.ink_only {
-            return;
-        }
         self.point_light(p, r, alpha, [FLARE, 0., 0., 0.]);
     }
 
     fn point_light(&mut self, p: Vec3, r: f32, alpha: f32, params: [f32; 4]) {
+        if self.ink_only {
+            return;
+        }
         // The glow spreads in world XY, but only its center sits on the disc.
         self.emit(
             [self.camera.clip(p); 4],
@@ -860,7 +880,7 @@ impl Pen<'_> {
     }
 
     fn corona(&mut self, d: Disc, power: f32) {
-        if power > 0. {
+        if !self.ink_only && power > 0. {
             let angle = d.spin + self.turns * TAU;
             let head = Vec2::from_angle(angle);
             let width = 0.055 / d.radius;
