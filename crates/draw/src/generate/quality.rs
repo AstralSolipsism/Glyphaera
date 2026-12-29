@@ -1,4 +1,4 @@
-use crate::{Bridge, Camera, Formation, POSTER_SIZE, Phase};
+use crate::{Bridge, Camera, Formation, POSTER_SIZE, Phase, Playback};
 use bevy::math::{Mat3, Vec2, Vec3};
 use rig::{Rig, Route};
 
@@ -72,6 +72,12 @@ pub(super) fn inspect(score: &Formation) -> Result<Skeleton, &'static str> {
         return Err("repeated dial");
     }
 
+    let skeleton = Skeleton { radii, spans };
+    if score.playback() == Playback::Static {
+        check(&score.initial_pose())?;
+        return Ok(skeleton);
+    }
+
     for id in Phase::ALL {
         let mut rig = Rig::with_formation(id, score.clone());
         check(&rig.pose(crate::still_time(id)))?;
@@ -94,7 +100,7 @@ pub(super) fn inspect(score: &Formation) -> Result<Skeleton, &'static str> {
             }
         }
     }
-    Ok(Skeleton { radii, spans })
+    Ok(skeleton)
 }
 
 pub(super) const INK: f32 = 0.68;
@@ -104,35 +110,48 @@ fn check(pose: &crate::Pose) -> Result<(), &'static str> {
     let half = Vec2::from(POSTER_SIZE.map(|v| v as f32)) * 0.5;
     let mut marks = Vec::new();
     for (i, &disc) in pose.satellites.iter().enumerate() {
-        let plate = cam.plate(disc);
-        // A screen half-plane pulled back onto a unit disc reaches its
-        // maximum at the length of the two radial coefficients.
-        for axis in 0..2 {
-            for sign in [-1., 1.] {
-                let edge = plate.row(axis) * sign - plate.row(2) * (1. - 2. / half[axis]);
-                if edge.truncate().length() + edge.z >= 0. {
-                    return Err("clipped seat");
+        let prior = marks.len();
+        let mut mark = |plate: Mat3, reach: f32| {
+            // A screen half-plane pulled back onto a unit disc reaches its
+            // maximum at the length of the two radial coefficients.
+            for axis in 0..2 {
+                for sign in [-1., 1.] {
+                    let edge = plate.row(axis) * sign - plate.row(2) * (1. - 2. / half[axis]);
+                    if edge.truncate().length() + edge.z >= 0. {
+                        return Err("clipped seat");
+                    }
                 }
             }
-        }
-        let center = plate.z_axis.truncate() * half / plate.z_axis.z;
-        // A local group rotates through every bearing. Reserve the outer
-        // reach of its protected marks, not the whole parent plate.
-        let reach = pose
+            let center = plate.z_axis.truncate() * half / plate.z_axis.z;
+            let swept = plate * Mat3::from_scale(Vec2::splat(reach / INK));
+            for &(other, p, _) in &marks[..prior] {
+                let axis: Vec2 = center - other;
+                if axis == Vec2::ZERO || extent(p, axis * half) + extent(swept, -axis * half) > 0. {
+                    return Err("occluded center");
+                }
+            }
+            marks.push((center, swept, plate.inverse()));
+            Ok(())
+        };
+        let inserts = pose
             .instances
             .iter()
             .filter(|(index, _)| *index == i)
-            .flat_map(|(_, local)| &local.satellites)
-            .map(|d| d.center.truncate().length() + INK * d.radius)
-            .fold(INK, f32::max);
-        let swept = plate * Mat3::from_scale(Vec2::splat(reach / INK));
-        for &(other, p, _) in &marks {
-            let axis: Vec2 = center - other;
-            if axis == Vec2::ZERO || extent(p, axis * half) + extent(swept, -axis * half) > 0. {
-                return Err("occluded center");
+            .flat_map(|(_, local)| &local.satellites);
+        if pose.formation.playback() == Playback::Static {
+            // Compare against other groups only. A stationary insert protects
+            // its actual position, including against bridges across its rim.
+            mark(cam.plate(disc), INK)?;
+            for &insert in inserts {
+                mark(cam.mounted(disc).plate(insert), INK)?;
             }
+        } else {
+            // The preset rotates through every bearing of the mounted group.
+            let reach = inserts
+                .map(|d| d.center.truncate().length() + INK * d.radius)
+                .fold(INK, f32::max);
+            mark(cam.plate(disc), reach)?;
         }
-        marks.push((center, swept, plate.inverse()));
     }
 
     visit_bridges(pose, cam, |point| {
@@ -196,6 +215,37 @@ fn extent(plate: Mat3, axis: Vec2) -> f32 {
 }
 
 #[test]
+fn static_screening_observes_the_actual_frame() -> anyhow::Result<()> {
+    // 91 clips only at another yaw. In 76 only the rotating envelope overlaps.
+    for (seed, reason, at_rest) in [
+        (91, "clipped seat", Ok(())),
+        (76, "occluded center", Err("occluded center")),
+    ] {
+        let still = crate::sample_for(seed, Playback::Static)?;
+        let lunar = crate::sample(seed)?;
+        assert!(still.rejected.is_empty());
+        assert_eq!(lunar.rejected[0], reason);
+        let rejected = lunar.first_rejected.unwrap().initial_pose();
+        assert_eq!(rejected.satellites, still.wire.initial_pose().satellites);
+        assert_eq!(check(&rejected), at_rest);
+    }
+
+    for (seed, reason) in [
+        (2, "clipped seat"),
+        (8, "occluded center"),
+        (30, "bridge through center"),
+    ] {
+        let sample = crate::sample_for(seed, Playback::Static)?;
+        assert_eq!(sample.rejected[0], reason);
+        assert_eq!(
+            check(&sample.first_rejected.unwrap().initial_pose()),
+            Err(reason)
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn inspect_original_candidates_even_when_an_earlier_pick_now_passes() {
     use serde::Deserialize;
     for (seed, index, expected) in [
@@ -211,7 +261,7 @@ fn inspect_original_candidates_even_when_an_earlier_pick_now_passes() {
         let mut key = [0; 32];
         stream.set_position(index * 32);
         stream.fill(&mut key);
-        let (_, layout) = super::compose(&key).unwrap();
+        let (_, layout) = super::compose(&key, Playback::Lunar).unwrap();
         let score = Formation::deserialize(layout).unwrap();
         assert_eq!(inspect(&score).err(), expected, "{seed}");
         if matches!(expected, Some("clipped seat" | "bridge through center")) {

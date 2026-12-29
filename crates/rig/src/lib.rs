@@ -3,7 +3,7 @@ mod formation;
 use bevy::prelude::*;
 pub use formation::{
     Branch, Chain, Child, Circle, DEFAULT_FORMATION, DEFINITION, Drawing, Face, Finial, Formation,
-    Instance, Motif, Path, Phase, Region, Route, Shape, Style, Weave,
+    Instance, Motif, Path, Phase, Playback, Region, Route, Shape, Style, Weave,
 };
 use formation::{Mount, Power};
 use std::f32::consts::TAU;
@@ -25,6 +25,7 @@ pub enum Beat {
 }
 
 pub const YAW: f32 = 0.14;
+pub const STATIC_TIME: f64 = 2.75;
 pub const CLOSE: f64 = 0.95;
 const ARRANGE: f64 = 1.3;
 const OPEN: f64 = 1.35;
@@ -111,6 +112,10 @@ impl Rig {
     }
 
     pub fn with_formation(id: Phase, formation: Formation) -> Self {
+        let id = match formation.playback() {
+            Playback::Static => Phase::New,
+            Playback::Lunar => id,
+        };
         Self {
             formation,
             target: id,
@@ -121,7 +126,7 @@ impl Rig {
     }
 
     pub fn select(&mut self, id: Phase, now: f64) {
-        if id == self.target {
+        if id == self.target || self.formation.playback() == Playback::Static {
             return;
         }
         let mut sample = self.sample(now);
@@ -181,6 +186,10 @@ impl Rig {
     }
 
     pub fn pose(&self, now: f64) -> Pose {
+        let now = match self.formation.playback() {
+            Playback::Static => STATIC_TIME,
+            Playback::Lunar => now,
+        };
         // Bound fan-out by the additional sorting planes, including repeated
         // references. A collapsed seat still participates in the parent's links.
         let mut remaining = INSTANCE_PLANES;
@@ -190,6 +199,11 @@ impl Rig {
 }
 
 impl Formation {
+    /// The common reference frame for fitting, screening and dressing a layout.
+    pub fn initial_pose(&self) -> Pose {
+        Rig::with_formation(Phase::New, self.clone()).pose(STATIC_TIME)
+    }
+
     fn evaluate(&self, now: f64, target: Phase, sample: Sample, remaining: &mut usize) -> Pose {
         let crests = sample.crests.position.clamp(Vec4::ZERO, Vec4::ONE);
         let extrude = crests.element_sum();

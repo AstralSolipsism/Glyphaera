@@ -4,11 +4,12 @@ mod geometry;
 mod mesh;
 mod renderer;
 
-pub use generate::{Sample, dress, generate, motions, sample, studies, wireframes};
+pub use generate::{Sample, dress, generate, motions, sample, sample_for, studies, wireframes};
 pub use geometry::{Bridge, Camera, GAUGE};
 pub use renderer::Renderer;
 pub use rig::Style;
 pub type Formation = rig::Formation;
+pub type Playback = rig::Playback;
 pub type Phase = rig::Phase;
 pub type Beat = rig::Beat;
 pub type Pose = rig::Pose;
@@ -25,7 +26,7 @@ pub const POSTER_SIZE: [u32; 2] = [1344, 960];
 /// Shared poster clock for export and generated layout screening.
 pub fn still_time(id: Phase) -> f64 {
     match id {
-        Phase::New => 2.75,
+        Phase::New => rig::STATIC_TIME,
         Phase::Quarter => 5.25,
         Phase::Gibbous => 7.75,
         Phase::Full => 10.25,
@@ -92,6 +93,11 @@ impl Scene {
         Self::with_formation(id, seconds, &Formation::default())
     }
 
+    /// Open a saved composition at the frame used by the sampler.
+    pub fn from_formation(formation: &Formation) -> Self {
+        Self::with_formation(Phase::New, rig::STATIC_TIME, formation)
+    }
+
     pub fn with_formation(id: Phase, seconds: f64, formation: &Formation) -> Self {
         let mut app = App::new();
         let rig = Rig::with_formation(id, formation.clone());
@@ -111,6 +117,9 @@ impl Scene {
     }
 
     pub fn advance(&mut self, delta: f64) {
+        if self.pose().formation.playback() == Playback::Static {
+            return;
+        }
         self.0.world_mut().resource_mut::<Frame>().seconds += delta;
         self.0.update();
     }

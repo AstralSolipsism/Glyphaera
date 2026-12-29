@@ -1,5 +1,5 @@
 use anyhow::Result;
-use draw::{Phase, Renderer, Scene};
+use draw::{Phase, Playback, Renderer, Scene};
 use std::{path::PathBuf, sync::Arc, time::Instant};
 use winit::{
     application::ApplicationHandler,
@@ -21,9 +21,15 @@ impl ApplicationHandler for Viewer {
         if self.screen.is_some() {
             return;
         }
-        let attrs = Window::default_attributes()
-            .with_title("Glyphaera   ·   1 / 2 / 3 / 4")
-            .with_inner_size(winit::dpi::LogicalSize::new(1120, 800));
+        let attrs = Window::default_attributes();
+        let attrs = match self.scene.pose().formation.playback() {
+            Playback::Static => attrs
+                .with_title("Glyphaera")
+                .with_inner_size(winit::dpi::PhysicalSize::<u32>::from(draw::POSTER_SIZE)),
+            Playback::Lunar => attrs
+                .with_title("Glyphaera   ·   1 / 2 / 3 / 4")
+                .with_inner_size(winit::dpi::LogicalSize::new(1120, 800)),
+        };
         let window = Arc::new(event_loop.create_window(attrs).expect("window"));
         let pack = self.pack.take().expect("first resume");
         let renderer = pollster::block_on(Renderer::new(
@@ -56,11 +62,15 @@ impl ApplicationHandler for Viewer {
                         let current = self.scene.pose().target as usize;
                         self.scene.select(Phase::ALL[(current + step) % n]);
                     }
-                    PhysicalKey::Code(KeyCode::KeyD) if !event.repeat => renderer.toggle_assembly(),
+                    PhysicalKey::Code(KeyCode::KeyD) if !event.repeat => {
+                        renderer.toggle_assembly();
+                        window.request_redraw();
+                    }
                     PhysicalKey::Code(KeyCode::Escape) => event_loop.exit(),
                     _ => (),
                 }
             }
+            WindowEvent::Resized(_) => window.request_redraw(),
             WindowEvent::RedrawRequested => {
                 let now = Instant::now();
                 self.scene.advance((now - self.last).as_secs_f64());
@@ -71,7 +81,9 @@ impl ApplicationHandler for Viewer {
                         .present(self.scene.pose(), size.into())
                         .expect("present");
                 }
-                window.request_redraw();
+                if self.scene.pose().formation.playback() == Playback::Lunar {
+                    window.request_redraw();
+                }
             }
             _ => (),
         }
@@ -95,22 +107,27 @@ fn main() -> Result<()> {
             };
             let first = number()?;
             let count = number()?;
+            let playback = match args.next().as_deref() {
+                None => Playback::Lunar,
+                Some(flag) if flag == "--static" => Playback::Static,
+                _ => anyhow::bail!("expected --samples FIRST COUNT [--static]"),
+            };
             anyhow::ensure!(
                 count > 0 && args.next().is_none(),
-                "expected --samples FIRST COUNT"
+                "expected --samples FIRST COUNT [--static]"
             );
             let last = first
                 .checked_add(count - 1)
                 .ok_or_else(|| anyhow::anyhow!("seed overflow"))?;
-            pollster::block_on(native::samples(&root, first..=last))
+            pollster::block_on(native::samples_for(&root, first..=last, playback))
         }
         Some(_) => anyhow::bail!(
-            "native [pack-directory] [--export | --frames | --replay | --wireframes | --samples FIRST COUNT]"
+            "native [pack-directory] [--export | --frames | --replay | --wireframes | --samples FIRST COUNT [--static]]"
         ),
         None => {
             let pack = native::load(&root)?;
             EventLoop::new()?.run_app(&mut Viewer {
-                scene: native::still_with(Phase::New, &pack.formation),
+                scene: Scene::from_formation(&pack.formation),
                 pack: Some(pack),
                 screen: None,
                 last: Instant::now(),
