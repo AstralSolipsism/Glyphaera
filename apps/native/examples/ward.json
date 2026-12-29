@@ -1,0 +1,7 @@
+{
+  "repeat": true,
+  "cues": [
+    {"when": {"after_ms": 2000}, "target": "rise"},
+    {"when": {"after_ms": 2000}, "target": "rest"}
+  ]
+}

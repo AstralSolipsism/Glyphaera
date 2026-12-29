@@ -1,0 +1,7 @@
+{
+  "cues": [
+    {"when": {"event": "charge"}, "target": "rise"},
+    {"when": {"event": "release"}, "target": "fan"},
+    {"when": {"after_ms": 2000}, "target": "lean"}
+  ]
+}

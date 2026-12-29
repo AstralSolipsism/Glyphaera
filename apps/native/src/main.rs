@@ -15,6 +15,35 @@ struct Viewer {
     screen: Option<(Arc<Window>, Renderer)>,
     last: Instant,
     cursor: usize,
+    show: Option<draw::Show>,
+}
+
+fn show_title(window: &Window, scene: &Scene, show: &draw::Show) {
+    let current = scene.form_target().unwrap();
+    let next = show.pending().unwrap_or("end");
+    window.set_title(&format!(
+        "Glyphaera · {current} → {next} · C charge / R release"
+    ));
+}
+
+fn drive(
+    show: &mut draw::Show,
+    scene: &mut Scene,
+    last: &mut Instant,
+    window: &Window,
+    event: Option<&str>,
+) {
+    let now = Instant::now();
+    let delta = now - *last;
+    *last = now;
+    match show.tick(scene, delta, event) {
+        Ok(true) => show_title(window, scene, show),
+        Ok(false) => (),
+        Err(error) => {
+            eprintln!("{error:#}");
+            window.set_title(&format!("Glyphaera · {error:#}"));
+        }
+    }
 }
 
 impl ApplicationHandler for Viewer {
@@ -32,7 +61,9 @@ impl ApplicationHandler for Viewer {
                 .with_inner_size(winit::dpi::LogicalSize::new(1120, 800)),
         };
         let window = Arc::new(event_loop.create_window(attrs).expect("window"));
-        if let Some(target) = self.scene.form_target() {
+        if let Some(show) = &self.show {
+            show_title(&window, &self.scene, show);
+        } else if let Some(target) = self.scene.form_target() {
             window.set_title(&format!("Glyphaera · {target} · ← → choose · Enter"));
         }
         let pack = self.pack.take().expect("first resume");
@@ -53,6 +84,17 @@ impl ApplicationHandler for Viewer {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                if let Some(show) = &mut self.show {
+                    let input = match event.physical_key {
+                        PhysicalKey::Code(KeyCode::KeyC) if !event.repeat => "charge",
+                        PhysicalKey::Code(KeyCode::KeyR) if !event.repeat => "release",
+                        PhysicalKey::Code(KeyCode::Escape) => return event_loop.exit(),
+                        _ => return,
+                    };
+                    drive(show, &mut self.scene, &mut self.last, window, Some(input));
+                    window.request_redraw();
+                    return;
+                }
                 if let PhysicalKey::Code(
                     key @ (KeyCode::ArrowLeft | KeyCode::ArrowRight | KeyCode::Enter),
                 ) = event.physical_key
@@ -107,16 +149,20 @@ impl ApplicationHandler for Viewer {
             }
             WindowEvent::Resized(_) => window.request_redraw(),
             WindowEvent::RedrawRequested => {
-                let now = Instant::now();
-                self.scene.advance((now - self.last).as_secs_f64());
-                self.last = now;
+                if let Some(show) = &mut self.show {
+                    drive(show, &mut self.scene, &mut self.last, window, None);
+                } else {
+                    let now = Instant::now();
+                    self.scene.advance((now - self.last).as_secs_f64());
+                    self.last = now;
+                }
                 let size = window.inner_size();
                 if size.width > 0 && size.height > 0 {
                     renderer
                         .present(self.scene.pose(), size.into())
                         .expect("present");
                 }
-                if self.scene.is_animating() {
+                if self.scene.is_animating() || self.show.as_ref().is_some_and(draw::Show::timed) {
                     window.request_redraw();
                 }
             }
@@ -156,29 +202,35 @@ fn main() -> Result<()> {
                 .ok_or_else(|| anyhow::anyhow!("seed overflow"))?;
             pollster::block_on(native::samples_for(&root, first..=last, playback))
         }
-        Some("--forms") => {
+        Some(mode @ ("--forms" | "--show")) => {
             let seed = args
                 .next()
                 .context("expected seed")?
                 .to_string_lossy()
                 .parse()?;
             let path = args.next().context("expected forms file")?;
+            let show = if mode == "--show" {
+                let file = args.next().context("expected show file")?;
+                Some(serde_json::from_slice(&std::fs::read(file)?)?)
+            } else {
+                None
+            };
             let spin = args.next().map(PathBuf::from);
             let (pack, scene) = native::forms(&root, seed, path.as_ref(), spin.as_deref())?;
-            view(pack, scene)
+            view(pack, scene, show)
         }
         None => {
             let pack = native::load(&root)?;
             let scene = Scene::from_formation(&pack.formation);
-            view(pack, scene)
+            view(pack, scene, None)
         }
         Some(_) => anyhow::bail!(
-            "native [pack-directory] [--forms SEED FILE [SPIN] | --export | --frames | --replay | --wireframes | --samples FIRST COUNT [--static]]"
+            "native [pack-directory] [--show SEED FORMS SHOW [SPIN] | --forms SEED FILE [SPIN] | --export | --frames | --replay | --wireframes | --samples FIRST COUNT [--static]]"
         ),
     }
 }
 
-fn view(pack: draw::Pack, scene: Scene) -> Result<()> {
+fn view(pack: draw::Pack, scene: Scene, show: Option<draw::Show>) -> Result<()> {
     let cursor = scene
         .form_names()
         .position(|name| Some(name) == scene.form_target())
@@ -186,6 +238,7 @@ fn view(pack: draw::Pack, scene: Scene) -> Result<()> {
     EventLoop::new()?.run_app(&mut Viewer {
         scene,
         cursor,
+        show,
         pack: Some(pack),
         screen: None,
         last: Instant::now(),

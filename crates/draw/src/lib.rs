@@ -5,8 +5,10 @@ mod geometry;
 mod mesh;
 mod renderer;
 mod rotation;
+mod show;
 pub use forms::Forms;
 pub use rotation::Rotation;
+pub use show::Show;
 
 pub use generate::{Sample, dress, generate, motions, sample, sample_for, studies, wireframes};
 pub use geometry::{Bridge, Camera, GAUGE};
