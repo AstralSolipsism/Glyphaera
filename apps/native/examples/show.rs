@@ -10,16 +10,23 @@ use std::{
 fn main() -> Result<()> {
     let examples = Path::new("apps/native/examples");
     let mut args = std::env::args().skip(1);
-    let seed = args.next().context("expected seed")?.parse()?;
+    let source = args.next().context("expected seed or formation file")?;
     let file = args.next().context("expected show file")?;
     let mut show: Show = serde_json::from_slice(&std::fs::read(file)?)?;
     let (pack, mut scene) = native::forms(
         Path::new("target/glyphaera"),
-        seed,
-        &examples.join("five.json"),
+        &source,
+        &args
+            .next()
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| examples.join("five.json")),
         Some(&examples.join("spin.json")),
     )?;
     let mut renderer = pollster::block_on(Renderer::new(pack, None, POSTER_SIZE))?;
+    let yaw = args.next().map(|s| s.parse::<f32>()).transpose()?;
+    if args.next().as_deref() == Some("--ink") {
+        renderer.ink_only();
+    }
     let mut out = io::BufWriter::new(io::stdout().lock());
     let mut last = Duration::ZERO;
     for frame in 0..144 {
@@ -31,7 +38,11 @@ fn main() -> Result<()> {
         };
         show.tick(&mut scene, now - last, event)?;
         last = now;
-        out.write_all(&native::capture(&mut renderer, scene.pose(), POSTER_SIZE)?)?;
+        let mut pose = scene.pose().clone();
+        if let Some(degrees) = yaw {
+            pose.yaw = degrees.to_radians();
+        }
+        out.write_all(&native::capture(&mut renderer, &pose, POSTER_SIZE)?)?;
     }
     Ok(out.flush()?)
 }

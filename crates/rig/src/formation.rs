@@ -474,6 +474,20 @@ pub(super) enum Power {
     Crest(Phase),
 }
 
+/// Legacy camera trim, or two physical sockets in local radius units.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum Rim {
+    Trim(bool),
+    Sockets([f32; 2]),
+}
+
+impl Default for Rim {
+    fn default() -> Self {
+        Self::Trim(false)
+    }
+}
+
 #[derive(Debug, Default, PartialEq, Deserialize)]
 #[serde(
     deny_unknown_fields,
@@ -487,7 +501,7 @@ pub enum Route<T> {
         #[serde(default)]
         gauge: f32,
         #[serde(default)]
-        rim: bool,
+        rim: Rim,
         #[serde(default)]
         branches: Vec<Branch<T>>,
     },
@@ -624,7 +638,12 @@ impl TryFrom<Layout> for Formation {
                     rim,
                 } => {
                     *gauge >= 0.
-                        && (!rim || branches.is_empty())
+                        && match rim {
+                            Rim::Trim(trim) => !trim || branches.is_empty(),
+                            Rim::Sockets(r) => {
+                                branches.is_empty() && r.iter().all(|&x| x > 0. && x <= 1.)
+                            }
+                        }
                         && branches
                             .iter()
                             .all(|b| b.at > 0. && b.at < 1. && mounts.contains_key(&b.to))

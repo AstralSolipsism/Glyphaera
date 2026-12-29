@@ -159,7 +159,15 @@ fn rejected_cue_keeps_rotation_running() -> Result<()> {
 fn cast_keeps_the_focal_plate_above_the_flower() -> Result<()> {
     let config = sample_for(31, Playback::Static)?.config;
     let mut scene = Scene::from_formation(&Formation::parse(&config)?);
-    scene.set_forms(serde_json::from_str(FIVE)?)?;
+    let mut five: Value = serde_json::from_str(FIVE)?;
+    five["front_of"] = json!([["node0", "node1"]]);
+    let mut before = five.clone();
+    before["forms"]["rest"] = json!({});
+    let err = scene
+        .set_forms(serde_json::from_value(before)?)
+        .unwrap_err();
+    assert_eq!(err.root_cause().to_string(), "intersecting plates");
+    scene.set_forms(serde_json::from_value(five)?)?;
     scene.set_rotation(Some(serde_json::from_str(SPIN)?))?;
     // Cover the interrupted cast, all settled edges and two late redirects.
     for (target, frames) in [
@@ -201,6 +209,79 @@ fn cast_keeps_the_focal_plate_above_the_flower() -> Result<()> {
                 (d.center.z - reach, d.center.z + reach)
             });
             assert!(a.0 > b.1, "{target} frame {frame}: {a:?} vs {b:?}");
+        }
+    }
+    Ok(())
+}
+
+const VESPER: &[u8] = include_bytes!("../examples/vesper.json");
+const LIFT: &str = include_str!("../examples/lift.json");
+
+#[test]
+fn sockets_and_declared_layers_reject_broken_poses() -> Result<()> {
+    let mut scene = Scene::from_formation(&Formation::parse(VESPER)?);
+    scene.set_forms(serde_json::from_str(LIFT)?)?;
+    let mut asset: Value = serde_json::from_str(LIFT)?;
+    asset["forms"]["rest"]["to"] = json!([]);
+    for (seat, offset, reason) in [
+        ("key", json!([-0.35, 0.2, 0.32, 0]), "missing socket beam"),
+        ("key", json!([-0.12, 0.08, 0., 0]), "occluded socket beam"),
+        ("sun", json!([0, 0, 1e-6, 0]), "intersecting plates"),
+        ("sun", json!([0, 0, 1e-6, 0.00001]), "intersecting plates"),
+        ("sun", json!([0, 0, 0, 0]), "intersecting plates"),
+        ("sun", json!([0, 0, -0.12, -20]), "intersecting plates"),
+        ("sun", json!([0, 0, -0.25, 0]), "reversed plate order"),
+    ] {
+        let mut broken = asset.clone();
+        broken["forms"]["rest"]["offsets"][seat] = offset;
+        let err = scene
+            .set_forms(serde_json::from_value(broken)?)
+            .unwrap_err();
+        assert_eq!(err.root_cause().to_string(), reason);
+    }
+    let mut config: Value = serde_json::from_slice(VESPER)?;
+    config["links"][1]["power"] = json!({"lace":[false,true,false,false]});
+    let mut inactive = Scene::from_formation(&Formation::parse(&serde_json::to_vec(&config)?)?);
+    let err = inactive
+        .set_forms(serde_json::from_value(asset.clone())?)
+        .unwrap_err();
+    assert_eq!(err.root_cause().to_string(), "missing socket beam");
+
+    // No solid plate at the start can hide the reversed beam.
+    config["links"][1]["power"] = json!("always");
+    config["children"][0]["face"] = json!("glass");
+    asset["front_of"] = json!([]);
+    asset["forms"]["rest"]["offsets"]["key"] = json!([-0.26, 0.16, 0., 0]);
+    let mut reversed = Scene::from_formation(&Formation::parse(&serde_json::to_vec(&config)?)?);
+    let err = reversed
+        .set_forms(serde_json::from_value(asset)?)
+        .unwrap_err();
+    assert_eq!(err.root_cause().to_string(), "reversed socket beam");
+    Ok(())
+}
+
+#[test]
+fn vesper_releases_with_inherited_velocity() -> Result<()> {
+    let mut scene = Scene::from_formation(&Formation::parse(VESPER)?);
+    scene.set_rotation(Some(serde_json::from_str(SPIN)?))?;
+    for frame in [18, 28, 36] {
+        scene.set_forms(serde_json::from_str(LIFT)?)?;
+        scene.select_form("rise")?;
+        scene.advance(frame as f64 / 24.);
+        scene.select_form("fan")?;
+        for step in 0..84 {
+            if step == 48 {
+                scene.select_form("lean")?;
+            }
+            scene.advance(1. / 24.);
+            let pose = scene.pose();
+            let [sun, moon] = [0, 1].map(|i| pose.satellites[i]);
+            let reach = |i: usize| {
+                let d = pose.satellites[i];
+                (d.point([0., d.radius].into()).z - d.center.z).abs()
+            };
+            assert!(sun.center.z - reach(0) > moon.center.z + reach(1));
+            assert!(moon.center.z - reach(1) > pose.rings[0].center.z);
         }
     }
     Ok(())

@@ -24,6 +24,13 @@ fn reject_invalid_route_anchors_before_sampling() {
         ),
         (FORK, "/beam/branches/0/to", json!("missing")),
         (FORK, "/beam/branches/0/at", json!(1.1)),
+        (VAULT, "/beam", json!({"rim":[0,1]})),
+        (VAULT, "/beam", json!({"rim":[0.5,1.1]})),
+        (
+            FORK,
+            "/beam",
+            json!({"rim":[0.5,1],"branches":[{"at":0.38,"to":"c"}]}),
+        ),
         (VAULT, "/beam/gauge", json!(-0.1)),
     ] {
         let mut data: Value = serde_json::from_slice(src).unwrap();
@@ -327,13 +334,40 @@ fn spatial_scores_keep_their_mounts_across_reversals_and_redirects() {
 }
 
 #[test]
+fn socket_occlusion_compares_both_depths_after_projection() {
+    let mut pose = score(VAULT).pose(0.);
+    pose.yaw = 0.;
+    pose.tilt = 0.;
+    let camera = Camera::new(&pose, POSTER_SIZE);
+    let mut plate = pose.satellites[0];
+    plate.rotation = bevy::math::Quat::IDENTITY;
+    for z in [-0.3, 0.3] {
+        plate.center = Vec3::Z * z;
+        assert!(camera.covers(plate, plate.center - Vec3::Z * 0.01));
+        assert!(!camera.covers(plate, plate.center + Vec3::Z * 0.01));
+    }
+}
+
+#[test]
 fn rim_beam_stops_at_the_projected_edges_of_tilted_plates() {
     let mut pose = score(VAULT).pose(0.);
     pose.yaw = 0.14;
     let (mut link, _) = pose.routes().next().unwrap();
     link.start.rotation = bevy::math::Quat::from_rotation_y(0.65);
     let camera = Camera::new(&pose, POSTER_SIZE);
-    let layers = layers_at(&pose, None, 0, |pen| pen.beam(link, 0.035, true));
+    let sockets = camera
+        .beam_span(link.start, link.end, rig::Rim::Sockets([0.78, 1.]))
+        .unwrap();
+    for ((seat, r), p) in [(link.start, 0.78), (link.end, 1.)]
+        .into_iter()
+        .zip(sockets)
+    {
+        let local = seat.rotation.inverse() * (p - seat.center);
+        assert!(local.z.abs() < 1e-5 && (local.length() - r * seat.radius).abs() < 1e-5);
+    }
+    let layers = layers_at(&pose, None, 0, |pen| {
+        pen.beam(link, 0.035, rig::Rim::Trim(true))
+    });
     let vertices: Vec<_> = layers
         .into_iter()
         .flatten()

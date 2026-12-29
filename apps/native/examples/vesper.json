@@ -1,0 +1,59 @@
+{
+  "playback":"static", "style":"amber", "assembled":true,
+  "tilt_deg":0, "arc_turns":0, "shell_xyz_deg":[0,0,0],
+  "rings":[
+    {"radius":1,"depth":-0.36,"offset":0,"height":0,"fold_deg":0,"axis_deg":0,"speed":0,"twist":0,
+     "motif":{"drawing":{"regions":[
+       {"outer":{"radius":1.02,"x":-0.04,"y":0.05},"cut":{"radius":1.01,"x":0.14,"y":0.29},"fill":0.22,"seals":["latch","lyre","hourglass","eclipse","hourglass","lyre","latch"]},
+       {"outer":{"radius":0.96,"x":-0.04,"y":0.05},"cut":{"radius":1.06,"x":0.14,"y":0.29}}
+     ]}}}
+  ],
+  "children":[
+    {"id":"sun","parent":"base","offset":[0,0.08,0.32],"scale":0.54,"face":"plate","instance":{"formation":"compass"}},
+    {"id":"moon","parent":"base","offset":[-0.566,-0.35,0.32],"scale":0.29,"face":"plate","instance":{"formation":"tide"}},
+    {"id":"key","parent":"base","offset":[0.84,-0.42,0.32],"scale":0.204,"face":"plate","instance":{"formation":"lock"}},
+    {"id":"west","parent":"base","offset":[-0.91,0.54,0.32],"scale":0.125,"face":"plate","seal":"lyre"},
+    {"id":"east","parent":"base","offset":[0.94,0.54,0.32],"scale":0.125,"face":"plate","seal":"lyre","speed":1.1423973},
+    {"id":"north","parent":"base","offset":[0,0.91,0.32],"scale":0.083,"face":"plate","seal":"spireSeal"},
+    {"id":"drop","parent":"key","offset":[0,-1.82,0],"scale":0.29,"face":"plate","seal":"hourglass"}
+  ],
+  "links":[
+    {"from":"west","to":"east","power":"always","route":{"beam":{"rim":true,"gauge":0.038}}},
+    {"from":"sun","to":"key","power":"always","route":{"beam":{"rim":[0.78,1],"gauge":0.055}}},
+    {"from":"key","to":"drop","power":"always","route":{"beam":{"rim":true,"gauge":0.018}}},
+    {"from":"north","to":"sun","power":"always","route":{"beam":{"rim":true,"gauge":0.025}}}
+  ],
+  "formations":{
+    "compass":{
+      "children":[{"id":"heart","parent":"base","offset":[0, 0, 0],"scale":0.19,"face":"plate","seal":"oracle"}],
+      "style":"amber","tilt_deg":0,"arc_turns":0,"shell_xyz_deg":[0,0,0],
+      "rings":[{"radius":1,"depth":0,"offset":0,"height":0,"fold_deg":0,"axis_deg":0,"speed":0,"twist":0,
+        "motif":{"drawing":{"border":true,"regions":[
+          {"outer":{"radius":0.975}},{"outer":{"radius":0.89}},
+          {"outer":{"radius":0.31},"fill":0.65},{"outer":{"radius":0.245}}
+        ],"paths":[
+          {"shape":{"ticks":{"count":96,"major":4,"inner":0.92}},"scale":0.967,"width":1.4},
+          {"shape":{"star":{"tips":8,"inner":0.43}},"scale":0.89,"width":2.5},
+          {"shape":{"arches":{"lobes":8,"inner":0.43,"shoulder":0.85}},"scale":0.82,"angle_deg":22.5,"width":1.8,"weave":{"with":1,"gap":0.032}},
+          {"shape":{"polygon":{"sides":4,"anchor":0.044}},"scale":0.605,"width":1.25}
+        ]}}}]
+    },
+    "tide":{
+      "children":[{"id":"heart","parent":"base","offset":[0.07, 0.04, 0],"scale":0.31,"face":"plate","seal":"eclipse"}],
+      "style":"amber","tilt_deg":0,"arc_turns":0,"shell_xyz_deg":[0,0,0],
+      "rings":[{"radius":1,"depth":0,"offset":0,"height":0,"fold_deg":0,"axis_deg":0,"speed":0,"twist":0,
+        "motif":{"drawing":{"regions":[
+          {"outer":{"radius":0.94},"cut":{"radius":0.72,"x":0.27,"y":0.23},"reverse":true,"seals":["gate","chalice","iris"]},
+          {"outer":{"radius":0.43,"x":0.07,"y":0.04}}
+        ],"paths":[{"shape":{"ticks":{"count":48,"major":4,"inner":0.93}},"scale":0.92,"width":1.4}]}}}]
+    },
+    "lock":{
+      "children":[{"id":"heart","parent":"base","offset":[0, 0, 0],"scale":0.32,"face":"plate","seal":"gate"}],
+      "style":"amber","tilt_deg":0,"arc_turns":0,"shell_xyz_deg":[0,0,0],
+      "rings":[{"radius":1,"depth":0,"offset":0,"height":0,"fold_deg":0,"axis_deg":0,"speed":0,"twist":0,
+        "motif":{"drawing":{"border":true,"regions":[{"outer":{"radius":0.98}},{"outer":{"radius":0.44}}],
+          "paths":[{"shape":{"polygon":{"sides":4,"anchor":0.055}},"scale":0.9,"angle_deg":45,"width":2},
+                   {"shape":{"polygon":{"sides":4}},"scale":0.9,"width":1.5}]}}}]
+    }
+  }
+}

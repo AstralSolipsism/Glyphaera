@@ -1,5 +1,5 @@
 use crate::{Bridge, Camera, Formation, POSTER_SIZE, Phase, Playback};
-use bevy::math::{Mat3, Vec2, Vec3};
+use bevy::math::{Mat3, Vec2, Vec3, Vec4Swizzles};
 use rig::{Rig, Route};
 
 /// Compare only the large-scale structure. Sorting removes node labels,
@@ -177,7 +177,17 @@ pub(super) fn visit_bridges(
     mut clear: impl FnMut(Vec3) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
     for (link, route) in pose.routes() {
+        let required = matches!(
+            route,
+            Route::Beam {
+                rim: rig::Rim::Sockets(_),
+                ..
+            }
+        );
         if link.weight == 0. {
+            if required {
+                return Err("missing socket beam");
+            }
             continue;
         }
         let steps = (0..=40).map(|k| k as f32 / 40.);
@@ -190,6 +200,22 @@ pub(super) fn visit_bridges(
             }
             Route::Beam { rim, gauge, .. } => {
                 if let Some([a, b]) = cam.beam_span(link.start, link.end, rim) {
+                    if required {
+                        let screen = |p| {
+                            let v = cam.clip(p);
+                            v.xy() / v.w
+                        };
+                        let axis = screen(link.end.center) - screen(link.start.center);
+                        if (screen(b) - screen(a)).dot(axis) <= 0. {
+                            return Err("reversed socket beam");
+                        }
+                        let seats = &pose.satellites[pose.formation.chains().count()..];
+                        for (child, &plate) in pose.formation.children().iter().zip(seats) {
+                            if child.face == rig::Face::Plate && cam.covers(plate, a.midpoint(b)) {
+                                return Err("occluded socket beam");
+                            }
+                        }
+                    }
                     let side = crate::geometry::beam_side(link.start, link.end, gauge);
                     for t in steps {
                         let p = a.lerp(b, t);
@@ -197,6 +223,8 @@ pub(super) fn visit_bridges(
                         clear(p + side)?;
                         clear(p - side)?;
                     }
+                } else if required {
+                    return Err("missing socket beam");
                 }
             }
             Route::Arc { .. } => return Err("unscreened route"),

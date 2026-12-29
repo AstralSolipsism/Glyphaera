@@ -1,0 +1,10 @@
+{
+  "initial":"rest", "redirect":"target", "seconds":1.5,
+  "front_of":[["sun","moon"]],
+  "forms":{
+    "rest":{"offsets":{"sun":[0,0,0.32,0],"key":[0,0,0.56,0]},"to":["rise"]},
+    "rise":{"offsets":{"sun":[0,0,0.49,-16],"moon":[0.05,0,0.04,15],"key":[-0.1,0.09,0.75,12]},"to":["fan"]},
+    "fan":{"offsets":{"sun":[0,0,0.40,15],"moon":[-0.08,0,-0.09,-22],"key":[0.1,-0.045,0.74,-18]},"to":["lean"]},
+    "lean":{"offsets":{"sun":[0,0,0.32,0],"key":[0,0,0.56,0]}}
+  }
+}

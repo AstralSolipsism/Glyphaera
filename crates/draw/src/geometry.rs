@@ -72,6 +72,34 @@ impl Bridge {
     }
 }
 
+pub(crate) const COPLANAR: f32 = 1e-5;
+
+// For solid zero-thickness plates, intersect the two plane chords on
+// their common line. A shared depth interval alone says nothing about contact.
+fn intersect(a: Disc, b: Disc) -> bool {
+    let na = a.rotation * Vec3::Z;
+    let nb = b.rotation * Vec3::Z;
+    let axis = na.cross(nb);
+    let delta = b.center - a.center;
+    let sin_sq = axis.length_squared();
+    if sin_sq <= 1e-12 {
+        return na.dot(delta).abs() <= COPLANAR
+            && na.cross(delta).length_squared() < (a.radius + b.radius).powi(2);
+    }
+    let dir = axis / sin_sq.sqrt();
+    let chord = |r: f32, distance: f32| {
+        let half_sq = r * r - distance * distance / sin_sq;
+        (half_sq > 0.).then(|| half_sq.sqrt())
+    };
+    match (
+        chord(a.radius, nb.dot(delta)),
+        chord(b.radius, na.dot(delta)),
+    ) {
+        (Some(x), Some(y)) => delta.dot(dir).abs() < x + y,
+        _ => false,
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct Camera {
     projection: Mat4,
@@ -123,22 +151,72 @@ impl Camera {
         Mat3::from_cols(m.x_axis.xyw(), m.y_axis.xyw(), m.w_axis.xyw())
     }
 
-    /// Intersect the projected chord with both rims. Pulling the far end
-    /// back into the near plate gives (t*x,t*y,1-t+t*w) along the chord.
-    pub(crate) fn beam_span(self, a: Disc, b: Disc, rim: bool) -> Option<[Vec3; 2]> {
-        if !rim {
+    pub(crate) fn beam_span(self, a: Disc, b: Disc, rim: rig::Rim) -> Option<[Vec3; 2]> {
+        if let rig::Rim::Sockets([ra, rb]) = rim {
+            // Keep sockets on the physical plates even when the camera turns.
+            let socket = |seat: Disc, other: Disc, radius| {
+                let dir = (seat.rotation.inverse() * (other.center - seat.center)).truncate();
+                Some(seat.point(dir.try_normalize()? * (seat.radius * radius)))
+            };
+            let start = socket(a, b, ra)?;
+            let end = socket(b, a, rb)?;
+            return ((end - start).dot(b.center - a.center) > 0.).then_some([start, end]);
+        }
+        if rim == rig::Rim::Trim(false) {
             return Some([a.center, b.center]);
         }
-        let trim = |seat, other| {
-            let plate = self.plate(seat);
-            if plate.determinant() == 0. {
-                return 0.; // Edge-on plate has no projected interior.
-            }
-            let p = plate.inverse() * self.clip(other).xyw();
-            1. / (1. + (p.truncate().length() - p.z).max(0.))
-        };
-        let (start, end) = (trim(a, b.center), trim(b, a.center));
+        let (start, end) = (self.trim(a, b.center), self.trim(b, a.center));
         (start + end < 1.).then(|| [a.center.lerp(b.center, start), b.center.lerp(a.center, end)])
+    }
+
+    // Pulling the far end back into the near plate gives (t*x,t*y,1-t+t*w)
+    // along the chord. Solve for the unit rim.
+    fn trim(self, seat: Disc, other: Vec3) -> f32 {
+        let plate = self.plate(seat);
+        if plate.determinant() == 0. {
+            return 0.; // Edge-on plate has no projected interior.
+        }
+        let p = plate.inverse() * self.clip(other).xyw();
+        1. / (1. + (p.truncate().length() - p.z).max(0.))
+    }
+
+    // The plate homography maps the unit disc to (x,y,w). Pull a screen
+    // ray back to that plane before comparing depths, including on folds.
+    fn plate_depth(self, seat: Disc, ray: Vec3) -> Option<f32> {
+        let plate = self.plate(seat);
+        if plate.determinant() == 0. {
+            return None;
+        }
+        let p = plate.inverse() * ray;
+        if p.truncate().length_squared() > p.z * p.z {
+            return None;
+        }
+        let clip = self.mounted(seat).clip((p.truncate() / p.z).extend(0.));
+        Some(clip.z / clip.w)
+    }
+
+    pub(crate) fn covers(self, seat: Disc, point: Vec3) -> bool {
+        let clip = self.clip(point);
+        self.plate_depth(seat, clip.xyw())
+            .is_some_and(|z| z < clip.z / clip.w)
+    }
+
+    pub(crate) fn check_layer(self, front: Disc, back: Disc) -> anyhow::Result<()> {
+        anyhow::ensure!(!intersect(front, back), "intersecting plates");
+        // In a convex overlap the order cannot change without an intersection.
+        // Probe the common part of the projected center chord in clip space.
+        let lo = 1. - self.trim(back, front.center);
+        let hi = self.trim(front, back.center);
+        if lo < hi {
+            let ray = self
+                .clip(front.center.lerp(back.center, (lo + hi) * 0.5))
+                .xyw();
+            if let (Some(a), Some(b)) = (self.plate_depth(front, ray), self.plate_depth(back, ray))
+            {
+                anyhow::ensure!(a < b, "reversed plate order");
+            }
+        }
+        Ok(())
     }
 
     /// Radius of an equal-area circle, from the projected unit axes at the seat.
