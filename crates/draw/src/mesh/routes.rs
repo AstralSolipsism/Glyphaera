@@ -345,9 +345,10 @@ fn socket_occlusion_compares_both_depths_after_projection() {
         plate.center = Vec3::Z * z;
         assert!(camera.covers(plate, 0., plate.center - Vec3::Z * 0.01));
         assert!(!camera.covers(plate, 0., plate.center + Vec3::Z * 0.01));
-        let behind = plate.center - Vec3::Z * 0.01;
-        assert!(!camera.covers(plate, 0.5, behind));
-        assert!(camera.covers(plate, 0.5, behind + Vec3::X * plate.radius * 0.75));
+        let behind = plate.center - Vec3::Z;
+        let span = Vec3::X * plate.radius * camera.clip(behind).w / camera.clip(plate.center).w;
+        assert!(!camera.covers(plate, 0.5, behind + span * 0.48));
+        assert!(camera.covers(plate, 0.5, behind + span * 0.52));
     }
 }
 
