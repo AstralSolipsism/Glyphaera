@@ -183,3 +183,31 @@ fn dress_rotates_seals_and_lights_ink_during_bridge_sweep() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn dimming_ink_leaves_the_plate_and_its_folding_light_independent() {
+    let mut batch = fixture_batch();
+    let mut config = study("star");
+    config["style"] = "amber".into();
+    config["children"] = serde_json::json!([{
+        "id":"gem","parent":"base","scale":0.1,"offset":[0.7,0.,0.1],
+        "face":"plate","focus":0.5
+    }]);
+    let mut draw = |intensity: f32, fold: f32| {
+        let drawing = &mut config["rings"][0]["motif"]["drawing"];
+        drawing["wireframe"] = false.into();
+        drawing["intensity"] = intensity.into();
+        config["children"][0]["fold_deg"] = fold.into();
+        let vertices = batch.build(&rig(&config).pose(2.75), POSTER_SIZE);
+        let find = |kind| *vertices.iter().find(|v| v.params[0] == kind).unwrap();
+        (find(0.), find(PLATE), find(FLARE))
+    };
+    let (line, plate, light) = draw(1., 0.);
+    let (dim, mask, lit) = draw(0.5, 0.);
+    assert_eq!(dim.ink[0], 0.5 * line.ink[0]);
+    assert_eq!(dim.params[2], 0.5 * line.params[2]);
+    assert_eq!(plate.ink, mask.ink);
+    assert_eq!(lit.ink, light.ink);
+    let (_, _, folded) = draw(1., 80.);
+    assert!(folded.ink[3] < light.ink[3]);
+}

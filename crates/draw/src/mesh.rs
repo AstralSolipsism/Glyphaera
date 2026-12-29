@@ -369,6 +369,7 @@ impl Batch {
             seconds: pose.seconds,
             style: None,
             silver: pose.silver,
+            intensity: 1.,
             accent: pose.accent,
             sweep: pose.sweep,
             turns: pose.light_turn,
@@ -420,7 +421,13 @@ impl Batch {
                 pen.corona(d, 0.45 * pen.sweep + 2.6 * opening);
             }
             match motif {
-                Motif::Drawing(drawing) => pen.drawing(d, drawing, pose),
+                Motif::Drawing(drawing) => {
+                    if !drawing.wireframe {
+                        pen.intensity = drawing.intensity.unwrap_or(1.);
+                    }
+                    pen.drawing(d, drawing, pose);
+                    pen.intensity = 1.;
+                }
                 Motif::Spokes => pen.spokes(d),
                 Motif::Letters => pen.inscription(d, LETTERS, 12),
                 Motif::Slice(key) => pen.lace(d, &pen.sprites[key], 1., pose.crests[0]),
@@ -496,6 +503,7 @@ struct Pen<'a> {
     sprites: &'a Sprites,
     style: Option<rig::Style>,
     silver: Vec3,
+    intensity: f32,
     accent: Vec3,
     sweep: f32,
     turns: f32,
@@ -806,14 +814,14 @@ impl Pen<'_> {
                 0. => 0.12 * params[1].min(3.),
                 INTAGLIO => 0.46,
                 _ => 0.28,
-            };
+            } * self.intensity;
             params[3] = (style == rig::Style::Amber) as u8 as f32;
         }
         let uv = [[u, v], [s, v], [s, t], [u, t]];
         let ink = if matches!(params[0], FLARE | CORONA) {
             self.accent
         } else {
-            self.silver
+            self.silver * self.intensity
         };
         let face = [0, 1, 2, 3].map(|i| Corner {
             anchor: anchors[i] - Vec4::Z * (anchors[i].w * self.bias),
@@ -944,6 +952,7 @@ impl Pen<'_> {
         let (a, b, w) = (link.start.center, link.end.center, link.weight);
         match route {
             Route::Tangent => self.bridge(link, wire),
+            Route::Rib(spec) => self.rib(link, spec, wire),
             Route::Beam {
                 gauge,
                 branches,
@@ -963,6 +972,50 @@ impl Pen<'_> {
             Route::Arc { via, width } => {
                 self.arc(a, via.center, b, w.min(via.opacity), width);
             }
+        }
+    }
+
+    fn rib(&mut self, link: Link, spec: rig::Rib, wire: bool) {
+        let at = crate::geometry::rib(link, spec);
+        let mut pair = at(0.);
+        let arch = |s: f32| 0.1 + 0.4 * (2. * s - 1.).powi(6);
+        let mut prev = 0.;
+        for t in crate::geometry::rail_steps().skip(1) {
+            let next = at(t);
+            self.line(pair[0], next[0], link.weight, 2.7);
+            self.line(pair[1], next[1], link.weight, 1.8);
+            if self.assembled && !wire {
+                // Keep the window open. Two inner arches meet at each
+                // shoulder and recede as the projected rails close.
+                let [a, b] = next.map(|p| self.camera.clip(p));
+                let width = ((a.xy() / a.w - b.xy() / b.w) * self.size).length() * 0.5;
+                let alpha = link.weight * ((width - 5.) / 18.).clamp(0., 1.);
+                // Bend the atlas engraving across the head of the arch.
+                if prev >= 0.7 && t <= 0.95 && alpha > 0. {
+                    let sprite = &self.sprites["wing"];
+                    let [u, v, x, y] = sprite.uv;
+                    let tex = |s| v + (y - v) * ((s - 0.7) / 0.25);
+                    let inset = |[a, b]: [Vec3; 2]| [a.lerp(b, 0.18), a.lerp(b, 0.82)];
+                    let [a, b] = inset(pair);
+                    let [c, d] = inset(next);
+                    self.quad(
+                        [a, b, d, c],
+                        [u, tex(prev), x, tex(t)],
+                        alpha * 0.74,
+                        [5., sprite.px_range, 0., 0.],
+                    );
+                }
+                for i in [0, 1] {
+                    self.line(
+                        pair[i].lerp(pair[1 - i], arch(prev)),
+                        next[i].lerp(next[1 - i], arch(t)),
+                        alpha,
+                        1.5,
+                    );
+                }
+            }
+            pair = next;
+            prev = t;
         }
     }
 
@@ -1059,10 +1112,10 @@ impl Pen<'_> {
         if !wire {
             self.cap(link.start, pair, weight);
         }
-        for n in 1..=40 {
-            let next = bridge.rails(n as f32 / 40.);
+        for t in crate::geometry::rail_steps().skip(1) {
+            let next = bridge.rails(t);
             self.line(pair[0], next[0], weight * 0.85, 0.85);
-            let trail = (1. - (n as f32 / 40. - progress).abs() * 4.).max(0.);
+            let trail = (1. - (t - progress).abs() * 4.).max(0.);
             self.line(pair[1], next[1], weight, width + 3. * power * trail);
             pair = next;
         }
