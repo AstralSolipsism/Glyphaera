@@ -333,7 +333,19 @@ fn rim_beam_stops_at_the_projected_edges_of_tilted_plates() {
     let (mut link, _) = pose.routes().next().unwrap();
     link.start.rotation = bevy::math::Quat::from_rotation_y(0.65);
     let camera = Camera::new(&pose, POSTER_SIZE);
-    let layers = layers_at(&pose, None, 0, |pen| pen.beam(link, 0.035, true));
+    let sockets = camera
+        .beam_span(link.start, link.end, rig::Rim::Sockets([0.78, 1.]))
+        .unwrap();
+    for ((seat, r), p) in [(link.start, 0.78), (link.end, 1.)]
+        .into_iter()
+        .zip(sockets)
+    {
+        let local = seat.rotation.inverse() * (p - seat.center);
+        assert!(local.z.abs() < 1e-5 && (local.length() - r * seat.radius).abs() < 1e-5);
+    }
+    let layers = layers_at(&pose, None, 0, |pen| {
+        pen.beam(link, 0.035, rig::Rim::Trim(true))
+    });
     let vertices: Vec<_> = layers
         .into_iter()
         .flatten()

@@ -280,16 +280,29 @@ fn tour(renderer: &mut Renderer, dir: &Path, scenes: Vec<Scene>) -> Result<()> {
 
 pub fn static_pack(root: &Path, seed: u64) -> Result<Pack> {
     let config = draw::sample_for(seed, Playback::Static)?.config;
+    configured_pack(root, &config)
+}
+
+fn configured_pack(root: &Path, config: &[u8]) -> Result<Pack> {
     Pack::with_formation(
         &fs::read(root.join("atlas.json"))?,
         &fs::read(root.join("atlas.png"))?,
-        &config,
+        config,
     )
 }
 
-/// Mount an editable graph on a generated composition, optionally with spin.
-pub fn forms(root: &Path, seed: u64, path: &Path, spin: Option<&Path>) -> Result<(Pack, Scene)> {
-    let pack = static_pack(root, seed)?;
+/// Mount an editable graph on a seed or a saved composition, optionally with spin.
+pub fn forms(
+    root: &Path,
+    source: impl ToString,
+    path: &Path,
+    spin: Option<&Path>,
+) -> Result<(Pack, Scene)> {
+    let source = source.to_string();
+    let pack = match source.parse() {
+        Ok(seed) => static_pack(root, seed)?,
+        Err(_) => configured_pack(root, &fs::read(source)?)?,
+    };
     let mut scene = Scene::from_formation(&pack.formation);
     scene.set_forms(serde_json::from_slice(&fs::read(path)?)?)?;
     if let Some(file) = spin {

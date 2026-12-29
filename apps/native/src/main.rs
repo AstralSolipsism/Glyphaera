@@ -203,11 +203,7 @@ fn main() -> Result<()> {
             pollster::block_on(native::samples_for(&root, first..=last, playback))
         }
         Some(mode @ ("--forms" | "--show")) => {
-            let seed = args
-                .next()
-                .context("expected seed")?
-                .to_string_lossy()
-                .parse()?;
+            let source = args.next().context("expected seed or formation file")?;
             let path = args.next().context("expected forms file")?;
             let show = if mode == "--show" {
                 let file = args.next().context("expected show file")?;
@@ -216,7 +212,12 @@ fn main() -> Result<()> {
                 None
             };
             let spin = args.next().map(PathBuf::from);
-            let (pack, scene) = native::forms(&root, seed, path.as_ref(), spin.as_deref())?;
+            let (pack, scene) = native::forms(
+                &root,
+                source.to_string_lossy(),
+                path.as_ref(),
+                spin.as_deref(),
+            )?;
             view(pack, scene, show)
         }
         None => {
@@ -225,7 +226,7 @@ fn main() -> Result<()> {
             view(pack, scene, None)
         }
         Some(_) => anyhow::bail!(
-            "native [pack-directory] [--show SEED FORMS SHOW [SPIN] | --forms SEED FILE [SPIN] | --export | --frames | --replay | --wireframes | --samples FIRST COUNT [--static]]"
+            "native [pack-directory] [--show SEED|JSON FORMS SHOW [SPIN] | --forms SEED|JSON FILE [SPIN] | --export | --frames | --replay | --wireframes | --samples FIRST COUNT [--static]]"
         ),
     }
 }

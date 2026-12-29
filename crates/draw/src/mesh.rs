@@ -966,7 +966,7 @@ impl Pen<'_> {
         }
     }
 
-    fn beam(&mut self, link: Link, gauge: f32, rim: bool) {
+    fn beam(&mut self, link: Link, gauge: f32, rim: rig::Rim) {
         let Some([a, b]) = self.camera.beam_span(link.start, link.end, rim) else {
             return;
         };
@@ -982,7 +982,13 @@ impl Pen<'_> {
             weight,
             [BEAM, 0., 0., 0.],
         );
-        let inset = |seat: Disc| if rim { 0. } else { seat.radius };
+        let inset = |seat: Disc| {
+            if rim == rig::Rim::Trim(false) {
+                seat.radius
+            } else {
+                0.
+            }
+        };
         if self.style.is_some()
             && gauge >= 0.025
             && a.distance(b) > inset(link.start) + inset(link.end) + gauge * 4.
@@ -992,6 +998,9 @@ impl Pen<'_> {
             for (seat, tip, dir) in [(link.start, a, axis), (link.end, b, -axis)] {
                 let p = tip + dir * (inset(seat) + gauge);
                 self.cap(seat, [p - side * 0.35, p + side * 0.35], weight);
+                if matches!(rim, rig::Rim::Sockets(_)) {
+                    self.flare(p, gauge * 1.6, weight * 0.55);
+                }
             }
         }
         for offset in [side, -side] {

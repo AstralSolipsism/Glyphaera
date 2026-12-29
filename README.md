@@ -371,6 +371,20 @@ show.tick(&mut scene, Duration::from_secs(2), None)?;
 cargo run --locked -p native --example show -- 30 apps/native/examples/cast.json | ffmpeg -f rawvideo -pix_fmt rgba -s 1344x960 -r 24 -i - -pix_fmt yuv420p -preset veryfast -crf 17 target/cast.mp4
 ```
 
+### 暮衡 · 错层盘桥
+
+烘焙图集后，`--forms` 和 `--show` 的种子位也可填静态构型路径。运行[暮衡](apps/native/examples/vesper.json)，按 C 蓄力，约 0.75 秒后按 R。右下双轨从主盘内圈接往锁盘，上方横梁从主盘背后经过。下列第二条命令按上述施法时钟录制正面，将最后的 0 换成 78 可录侧视，角度后加 `--ink` 可关闭光点与泛光。
+
+```sh
+ex=apps/native/examples
+cargo run --locked -p native -- target/glyphaera --show "$ex/vesper.json" "$ex/lift.json" "$ex/cast.json" "$ex/spin.json"
+cargo run --locked -p native --example show -- "$ex/vesper.json" "$ex/cast.json" "$ex/lift.json" 0 | ffmpeg -f rawvideo -pix_fmt rgba -s 1344x960 -r 24 -i - -pix_fmt yuv420p target/vesper.mp4
+```
+
+- `beam.rim` 仍接受布尔值。数组 `[0.78, 1]` 则声明必现直梁，两个数分别给出起止盘的接圈半径比，范围为 (0, 1]，不带分支。取指向对盘的向量在本盘面上的投影，沿该方向落点。形态检查拒绝失活、端点倒置和中点被直属实盘遮住的接梁，仍须检查字带、桥宽及接点附近。普通后梁用 `true`，允许中段被遮挡。
+- [形态文件](apps/native/examples/lift.json) 的可选 `front_of` 只检查列出的直属实心圆盘对，前者在前。共面查圆内域，斜盘查两盘在公共交线上的弦段。分离后在投影连心线的重叠处比较射线深度。偏离连心线的狭窄重叠可能漏检。检查沿用形态播放器的离散采样及默认相机，录制角度只影响出图。
+- 本例可另证帧间安全。按上文释放控制点上界 1.22，主盘与月盘的中心高度差在所有控制点都至少为 0.32，两盘折角绝对值分别不超过 19.52°、22°。因此沿 Z 的间隙至少为 `0.32 − 0.54 sin(19.52°) − 0.29 sin(22°) > 0.0309`。月盘与底弧至少相隔 `0.32 − 0.09 − 0.29 sin(22°) > 0.121`。适用于静止起步、任意一次蓄力释放和 fan 停稳后的回落。改构型、改铰轴或连续改向需重新计算。
+
 ### 构图与官网预设
 
 在朔态平面上，生成器把直属盘和连桥在半径 0.70 以外占用的角度合并，用最长空段安排外缘。种子可选原骨架、变宽开弧或交角分舱。空段太窄时沿用原骨架。新轮廓共用首环的翻折平面，直属盘随折角抬升，让盘心保护区保持在框线前面。完成这些调整后再筛选。

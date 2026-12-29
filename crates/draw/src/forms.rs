@@ -29,6 +29,8 @@ pub struct Forms {
     redirect: Redirect,
     seconds: f64,
     forms: BTreeMap<String, Form>,
+    #[serde(default)]
+    front_of: Vec<[String; 2]>,
 }
 
 struct Node {
@@ -48,6 +50,7 @@ pub(super) struct Player {
     redirect: Redirect,
     duration: f64,
     flight: Flight,
+    layers: Vec<[usize; 2]>,
 }
 
 impl Player {
@@ -62,6 +65,18 @@ impl Player {
             "invalid transition duration"
         );
         let children = base.formation.children();
+        let seat_index = |id: &str| {
+            children
+                .iter()
+                .position(|c| c.id == id)
+                .with_context(|| format!("unknown seat {id}"))
+        };
+        let mut layers = Vec::new();
+        let first = base.formation.chains().count();
+        for [front, back] in asset.front_of {
+            ensure!(front != back, "same plate in layer pair");
+            layers.push([first + seat_index(&front)?, first + seat_index(&back)?]);
+        }
         let mut nodes = BTreeMap::new();
         let mut pending = BTreeSet::from([asset.initial.clone()]);
         while let Some(name) = pending.pop_first() {
@@ -74,10 +89,7 @@ impl Player {
                 .with_context(|| format!("unknown form {name}"))?;
             let mut offsets = vec![Vec4::ZERO; children.len()];
             for (seat, delta) in &form.offsets {
-                let i = children
-                    .iter()
-                    .position(|c| c.id == *seat)
-                    .with_context(|| format!("{name}: unknown seat {seat}"))?;
+                let i = seat_index(seat).with_context(|| format!("form {name}"))?;
                 offsets[i] = Vec4::from_array(*delta);
             }
             pending.extend(form.to.iter().cloned());
@@ -91,6 +103,7 @@ impl Player {
         }
         Ok(Self {
             nodes,
+            layers,
             redirect: asset.redirect,
             duration,
             flight: Flight {
@@ -142,6 +155,15 @@ impl Player {
         }
     }
 
+    fn check(&self, pose: &Pose) -> Result<()> {
+        for &[a, b] in &self.layers {
+            crate::Camera::new(pose, crate::POSTER_SIZE)
+                .check_layer(pose.satellites[a], pose.satellites[b])
+                .with_context(|| format!("plate {a} over {b}"))?;
+        }
+        check(pose)
+    }
+
     fn check_path(&self, rig: &Rig, f: &Flight, rotation: Option<(Rotation, f64)>) -> Result<()> {
         // A redirect inherits velocity. Screen that exact curve before committing.
         let remaining = self.duration - f.elapsed;
@@ -157,7 +179,7 @@ impl Player {
             if let Some((r, elapsed)) = rotation {
                 r.apply(&mut pose, (elapsed + dt) % r.period / r.period);
             }
-            check(&pose)
+            self.check(&pose)
                 .with_context(|| format!("{} -> {} at {step}/{steps}", f.settled, f.target))?;
         }
         Ok(())
@@ -166,7 +188,7 @@ impl Player {
     pub(super) fn validate(&self, rig: &Rig, rotation: Option<(Rotation, f64)>) -> Result<()> {
         for (name, node) in &self.nodes {
             let pose = rig.pose_with_offsets(rig::STATIC_TIME, &node.offsets);
-            check(&pose).with_context(|| format!("form {name}"))?;
+            self.check(&pose).with_context(|| format!("form {name}"))?;
             if let Some((r, _)) = rotation {
                 r.validate(&pose)
                     .with_context(|| format!("rotation in {name}"))?;
