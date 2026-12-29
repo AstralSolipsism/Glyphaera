@@ -92,6 +92,8 @@ pub(super) struct Layout {
     pub bands: Vec<Band>,
     #[serde(default)]
     pub links: Vec<Connection>,
+    #[serde(default)]
+    pub relations: Vec<Relation>,
     #[serde(skip)]
     pub mounts: BTreeMap<String, Mount>,
 }
@@ -407,6 +409,30 @@ pub(super) enum Mount {
     Satellite(usize),
     Bowl,
     Iris,
+}
+
+/// Spatial requirements on the evaluated layout. IDs are local to this formation.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub enum Relation {
+    /// Allow this front plate to obscure the other one's engraving.
+    Cover([String; 2]),
+    /// Two concentric, empty circular traces on perpendicular planes.
+    OrthogonalRims([String; 2]),
+    /// Three [path, segment] references on the first drawing.
+    Cell {
+        seat: String,
+        walls: [[usize; 2]; 3],
+    },
+    /// The drawing samples this arc uniformly. Centers follow the arc itself.
+    OnArc {
+        seats: Vec<String>,
+        path: usize,
+        hub: [f32; 2],
+        radius: f32,
+        start: f32,
+        sweep: f32,
+    },
 }
 
 /// A local disc uses the parent radius as its unit of length.
@@ -751,6 +777,32 @@ impl Formation {
 
     pub fn motifs(&self) -> impl Iterator<Item = &Motif> {
         self.0.rings.iter().map(|r| &r.motif)
+    }
+
+    pub fn relations(&self) -> &[Relation] {
+        &self.0.relations
+    }
+
+    pub fn ring_index(&self, id: &str) -> Option<usize> {
+        match self.0.mounts.get(id)? {
+            Mount::Ring(i) => Some(*i),
+            _ => None,
+        }
+    }
+
+    pub fn seat_index(&self, id: &str) -> Option<usize> {
+        match self.0.mounts.get(id)? {
+            Mount::Satellite(i) => Some(*i),
+            _ => None,
+        }
+    }
+
+    /// Direct-seat endpoints, in the order returned by Pose::routes.
+    pub fn link_seats(&self) -> impl Iterator<Item = [Option<usize>; 2]> {
+        self.0
+            .links
+            .iter()
+            .map(|link| [self.seat_index(&link.from), self.seat_index(&link.to)])
     }
 
     pub fn children(&self) -> &[Child] {

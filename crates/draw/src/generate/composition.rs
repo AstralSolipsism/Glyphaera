@@ -112,6 +112,113 @@ pub(super) fn dial(count: u8) -> Value {
     score([0.96, 0.85, 0.36, 0.23].map(circle).into(), paths)
 }
 
+// One quarter of static seeds start with a boundary, rail, strand or spatial
+// frame. All four still produce ordinary drawings, mounts and local definitions.
+pub(super) fn structure(kind: u8, k: &[u8; 32]) -> Option<(&'static str, Value)> {
+    let strand = || {
+        score(
+            vec![],
+            vec![path(
+                json!({"knot":{"lobes":3 + 2 * (k[1] % 3),"inner":0.34,"gap":0.045}}),
+                0.92,
+                f32::from(k[2] % 60),
+                7.,
+            )],
+        )
+    };
+    let insert = || {
+        if k[4] & 1 == 0 {
+            dial(6 + k[3] % 5)
+        } else {
+            strand()
+        }
+    };
+    match kind {
+        0 => {
+            let a = Vec2::new(-1.07, -0.07);
+            let b = Vec2::new(1.07, 0.09);
+            let top = Vec2::new(f32::from(k[1]) / 255. - 0.5, 0.96);
+            let paired = k[3] & 1 != 0;
+            let bottom = if paired {
+                a + b - top
+            } else {
+                Vec2::new(-0.35, -0.87)
+            };
+            let mut layout = score(
+                vec![],
+                vec![line(&[a, top, b, bottom, a], 4.), line(&[a, b], 3.)],
+            );
+            for (id, point, local) in [
+                ("north", top, insert()),
+                ("south", bottom, if paired { insert() } else { strand() }),
+            ] {
+                let (x, y, z) = (b.distance(point), a.distance(point), a.distance(b));
+                let perimeter = x + y + z;
+                let center = (a * x + b * y + point * z) / perimeter;
+                let radius = (b - a).perp_dot(point - a).abs() / perimeter;
+                mount(&mut layout, id, center, radius, 0., Some(local));
+            }
+            layout["relations"] = json!([
+                {"cell":{"seat":"north","walls":[[0,0],[0,1],[1,0]]}},
+                {"cell":{"seat":"south","walls":[[0,2],[0,3],[1,0]]}}
+            ]);
+            Some(("split", layout))
+        }
+        1 => {
+            let hub = Vec2::new(-0.1, 0.01);
+            let radius = 0.79 + f32::from(k[1] % 9) * 0.01;
+            let start = f32::from(k[2] % 25) - 28.;
+            let sweep = 240.;
+            let at = spiral(hub, start, sweep, [radius; 2]);
+            let points: Vec<_> = (0..=120).map(|i| at(i as f32 / 120.)).collect();
+            let mut layout = score(vec![], vec![line(&points, 3.)]);
+            let seats = ["start", "traveller", "relay", "end"];
+            for (i, id) in seats.into_iter().enumerate() {
+                let r = [0.24, 0.031, 0.19, 0.16][i];
+                let child = mount(
+                    &mut layout,
+                    id,
+                    points[i * 40],
+                    r,
+                    0.,
+                    (i == 0).then(insert),
+                );
+                if id == "traveller" {
+                    child["face"] = json!("dot");
+                }
+            }
+            layout["relations"] = json!([{"on_arc":{"seats":seats,"path":0,
+                "hub":hub.to_array(),"radius":radius,"start":start,"sweep":sweep}}]);
+            Some(("rail", layout))
+        }
+        2 => Some(("strand", strand())),
+        3 => {
+            let mut layout = dial(8);
+            let shell = 0.44 + f32::from(k[1] % 8) * 0.01;
+            let height = shell + 0.16;
+            layout["tilt_deg"] = json!(-42.);
+            layout["rings"][0]["depth"] = json!(0.2 - height);
+            for (radius, fold) in [(shell, 0.), (shell - 0.1, 90.)] {
+                let mut layer = plane(json!({"regions":[circle(1.)]}), fold, 0.);
+                layer["radius"] = json!(radius);
+                layer["depth"] = json!(0.2);
+                layout["rings"].as_array_mut().unwrap().push(layer);
+            }
+            mount(
+                &mut layout,
+                "watch",
+                Vec2::X * (shell + 0.38),
+                0.26,
+                height,
+                Some(insert()),
+            )["fold_deg"] = json!(22 + k[3] % 24);
+            layout["relations"] = json!([{"orthogonal_rims":["meridian","crown"]}]);
+            Some(("shell", layout))
+        }
+        _ => None,
+    }
+}
+
 // A closed fold with an explicit seam, also for off-centre eyes. Equal
 // radii give a regular polygon. Reuse vertex zero exactly for gap wrapping.
 fn radial(center: Vec2, start: f32, pairs: usize, radii: [f32; 2], width: f32) -> Value {

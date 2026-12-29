@@ -384,11 +384,18 @@ fn seeded_scores_replay_and_keep_inscriptions_clear() -> anyhow::Result<()> {
 
 #[test]
 fn screening_and_near_matches_do_not_rewrite_seeds() -> anyhow::Result<()> {
+    // Keep comparing the original radius and span controls when earlier candidates pass.
+    let candidate = |seed, index| {
+        draw::candidates(seed, draw::Playback::Lunar)
+            .map(Result::unwrap)
+            .find(|s| s.index == index)
+            .unwrap()
+    };
     let [a, b, c, d] = [
-        draw::sample(2)?,
-        draw::sample(3)?,
+        candidate(2, 5),
+        candidate(3, 14),
         draw::sample(1)?,
-        draw::sample(28)?,
+        draw::sample(38)?,
     ];
     assert_eq!(a.rejected.first(), Some(&"clipped seat"));
     assert_ne!(a.first_rejected.as_ref().unwrap(), &a.wire);
@@ -402,7 +409,7 @@ fn screening_and_near_matches_do_not_rewrite_seeds() -> anyhow::Result<()> {
     let group = &first.instances[0].1;
     assert_eq!(group.satellites.len(), 3);
     assert_eq!(group.instances.len(), 1);
-    assert_eq!(pose(&draw::sample(22)?).instances[0].1.instances.len(), 1);
+    assert_eq!(pose(&candidate(22, 13)).instances[0].1.instances.len(), 1);
     assert!(
         pose(&draw::sample(10)?)
             .instances
@@ -410,7 +417,7 @@ fn screening_and_near_matches_do_not_rewrite_seeds() -> anyhow::Result<()> {
             .any(|(_, p)| p.instances.len() >= 2)
     );
     assert!(c.skeleton.near(&d.skeleton) && d.skeleton.near(&c.skeleton));
-    let seven = draw::sample(7)?;
+    let seven = candidate(7, 21);
     for (left, right) in [
         (&a, &b),     // Only the radius difference exceeds the limit.
         (&b, &seven), // Only the mean span difference exceeds the limit.
@@ -420,8 +427,51 @@ fn screening_and_near_matches_do_not_rewrite_seeds() -> anyhow::Result<()> {
         assert!(!left.skeleton.near(&right.skeleton));
         assert!(!right.skeleton.near(&left.skeleton));
     }
-    for (seed, sample) in [(28, d), (1, c), (3, b), (2, a)] {
-        assert_eq!(draw::generate(seed)?, sample.config);
+    for (seed, sample) in [(38, d), (1, c), (3, b), (2, a)] {
+        assert_eq!(candidate(seed, sample.index).config, sample.config);
+    }
+    Ok(())
+}
+
+#[test]
+fn accepted_candidates_replay_independently_of_request_order() -> anyhow::Result<()> {
+    for playback in [draw::Playback::Static, draw::Playback::Lunar] {
+        let first = draw::sample_for(42, playback)?;
+        let mut stream = draw::candidates(42, playback);
+        let a = stream.next().unwrap()?;
+        assert_eq!(first.config, a.config);
+        assert_eq!(first.rejected, a.rejected);
+        let _ = draw::sample_for(7, playback)?;
+        let b = stream.next().unwrap()?;
+        assert!(b.index > a.index);
+        assert_ne!(a.config, b.config);
+        assert_eq!(
+            b.config,
+            draw::candidates(42, playback).nth(1).unwrap()?.config
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn static_seeds_build_from_boundaries_paths_and_rims() -> anyhow::Result<()> {
+    for (seed, name, count) in [
+        (15, "split", 2),
+        (1, "rail", 4),
+        (16, "strand", 0),
+        (11, "shell", 1),
+    ] {
+        let sample = draw::sample_for(seed, draw::Playback::Static)?;
+        assert_eq!(sample.distribution, name);
+        let f = draw::Formation::parse(&sample.config)?;
+        draw::inspect(&f).unwrap();
+        assert_eq!(f.children().len(), count);
+        assert_eq!(sample.wire.relations(), f.relations());
+        if count == 2 {
+            assert_eq!(f.children()[0].scale, f.children()[1].scale);
+            let mut defs = f.definitions();
+            assert_eq!(defs.next().unwrap(), defs.next().unwrap());
+        }
     }
     Ok(())
 }

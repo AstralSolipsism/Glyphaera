@@ -164,6 +164,7 @@ impl Player {
         for &[a, b] in &self.layers {
             crate::Camera::new(pose, crate::POSTER_SIZE)
                 .check_layer(pose.satellites[a], pose.satellites[b])
+                .map_err(anyhow::Error::msg)
                 .with_context(|| format!("plate {a} over {b}"))?;
         }
         check(pose)

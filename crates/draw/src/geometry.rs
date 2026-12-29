@@ -94,7 +94,7 @@ impl Bridge {
 pub(crate) const COPLANAR: f32 = 1e-5;
 
 // Zero-thickness faces. Tangencies don't occupy any length on the common line.
-pub(crate) fn intersect(a: Disc, b: Disc, bores: [f32; 2]) -> bool {
+pub(crate) fn intersect(a: Disc, b: Disc, bores: [f32; 2], coplanar: bool) -> bool {
     let [ia, ib] = [a.radius * bores[0], b.radius * bores[1]];
     let na = a.rotation * Vec3::Z;
     let nb = b.rotation * Vec3::Z;
@@ -103,7 +103,8 @@ pub(crate) fn intersect(a: Disc, b: Disc, bores: [f32; 2]) -> bool {
     let sin_sq = axis.length_squared();
     if sin_sq <= 1e-12 {
         let d = na.cross(delta).length();
-        return na.dot(delta).abs() <= COPLANAR
+        return coplanar
+            && na.dot(delta).abs() <= COPLANAR
             && d < a.radius + b.radius
             && d + a.radius > ib
             && d + b.radius > ia;
@@ -119,6 +120,21 @@ pub(crate) fn intersect(a: Disc, b: Disc, bores: [f32; 2]) -> bool {
     let right = spans(delta.dot(dir), na.dot(delta), b.radius, ib);
     left.iter()
         .any(|&(lo, hi)| right.iter().any(|&(x, y)| lo.max(x) < hi.min(y)))
+}
+
+pub(crate) fn in_frame(plate: Mat3, size: [u32; 2]) -> bool {
+    let half = Vec2::from(size.map(|v| v as f32)) * 0.5;
+    // A screen half-plane pulled back onto a unit disc reaches its
+    // maximum at the length of the two radial coefficients.
+    for axis in 0..2 {
+        for sign in [-1., 1.] {
+            let edge = plate.row(axis) * sign - plate.row(2) * (1. - 2. / half[axis]);
+            if edge.truncate().length() + edge.z >= 0. {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 #[derive(Clone, Copy)]
@@ -222,24 +238,26 @@ impl Camera {
             .is_some_and(|z| z < clip.z / clip.w)
     }
 
-    pub(crate) fn check_layer(self, front: Disc, back: Disc) -> anyhow::Result<()> {
-        anyhow::ensure!(!intersect(front, back, [0.; 2]), "intersecting plates");
+    pub(crate) fn check_layer(self, front: Disc, back: Disc) -> Result<bool, &'static str> {
+        if intersect(front, back, [0.; 2], true) {
+            return Err("intersecting plates");
+        }
         // In a convex overlap the order cannot change without an intersection.
         // Probe the common part of the projected center chord in clip space.
         let lo = 1. - self.trim(back, front.center);
         let hi = self.trim(front, back.center);
-        if lo < hi {
-            let ray = self
-                .clip(front.center.lerp(back.center, (lo + hi) * 0.5))
-                .xyw();
-            if let (Some(a), Some(b)) = (
-                self.plate_depth(front, ray, 0.),
-                self.plate_depth(back, ray, 0.),
-            ) {
-                anyhow::ensure!(a < b, "reversed plate order");
-            }
+        if lo >= hi {
+            return Ok(false);
         }
-        Ok(())
+        let ray = self
+            .clip(front.center.lerp(back.center, (lo + hi) * 0.5))
+            .xyw();
+        let a = self.plate_depth(front, ray, 0.).ok_or("unscreened layer")?;
+        let b = self.plate_depth(back, ray, 0.).ok_or("unscreened layer")?;
+        if a >= b {
+            return Err("reversed plate order");
+        }
+        Ok(true)
     }
 
     /// Radius of an equal-area circle, from the projected unit axes at the seat.

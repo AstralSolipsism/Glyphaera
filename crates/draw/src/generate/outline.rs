@@ -81,7 +81,7 @@ fn fit(score: &Formation, key: u8) -> Option<Value> {
         .iter()
         .map(|disc| (disc.center.truncate(), disc.radius + 0.025))
         .collect();
-    quality::visit_bridges(&pose, Camera::new(&pose, POSTER_SIZE), |point| {
+    quality::visit_bridges(&pose, Camera::new(&pose, POSTER_SIZE), |point, _| {
         obstacles.push((point.truncate(), 0.035));
         Ok(())
     })
@@ -227,8 +227,8 @@ mod tests {
     #[test]
     fn folded_plates_keep_their_engraving_above_the_contour() -> anyhow::Result<()> {
         use bevy::math::Vec3;
-        for seed in [1, 26, 8, 30] {
-            let wire = crate::sample(seed)?.wire;
+        for (seed, index) in [(1, 11), (26, 7), (8, 1), (30, 2)] {
+            let (_, wire) = quality::cluster(seed, index, crate::Playback::Lunar);
             let pose = Rig::with_formation(Phase::Gibbous, wire).pose(0.);
             let normal = pose.rings[0].rotation * Vec3::Z;
             for disc in pose.satellites {
