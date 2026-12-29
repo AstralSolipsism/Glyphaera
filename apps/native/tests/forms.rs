@@ -105,6 +105,10 @@ fn timed_loop_splits_long_frames() -> Result<()> {
     expected.advance(0.75);
     assert_eq!(a.pose(), expected.pose());
     assert_eq!(show.pending(), Some("rest"));
+    assert!(!show.tick(&mut a, Duration::from_millis(1249), None)?);
+    assert_eq!(a.form_target(), Some("rise"));
+    assert!(show.tick(&mut a, Duration::from_millis(1), None)?);
+    assert_eq!(a.form_target(), Some("rest"));
     Ok(())
 }
 
@@ -117,18 +121,36 @@ fn release_interrupts_only_after_charge() -> Result<()> {
     show.tick(&mut a, Duration::ZERO, Some("release"))?;
     assert_eq!(a.form_target(), Some("rest"));
     show.tick(&mut a, Duration::ZERO, Some("charge"))?;
-    show.tick(&mut a, Duration::from_millis(750), None)?;
-    let midway = a.pose().clone();
-    show.tick(&mut a, Duration::ZERO, Some("release"))?;
-    assert_eq!(a.pose(), &midway);
+    assert!(!show.timed());
+    let mut expected = scene()?;
+    expected.set_forms(serde_json::from_str(FIVE)?)?;
+    expected.select_form("rise")?;
+    expected.advance(0.75);
+    show.tick(&mut a, Duration::from_millis(750), Some("release"))?;
+    assert_eq!(a.pose(), expected.pose());
+    assert!(show.timed());
     assert_eq!(a.form_target(), Some("fan"));
     show.tick(&mut a, Duration::from_secs(2), None)?;
     assert_eq!(a.form_target(), Some("lean"));
     assert_eq!(show.pending(), None);
+    Ok(())
+}
+
+#[test]
+fn rejected_cue_keeps_rotation_running() -> Result<()> {
+    use std::time::Duration;
+    let mut a = scene()?;
     a.set_forms(serde_json::from_str(include_str!("../examples/one.json"))?)?;
+    a.set_rotation(Some(serde_json::from_str(SPIN)?))?;
+    let mut expected = scene()?;
+    expected.set_rotation(Some(serde_json::from_str(SPIN)?))?;
     let mut show: draw::Show = serde_json::from_str(include_str!("../examples/ward.json"))?;
-    assert!(show.tick(&mut a, Duration::from_secs(2), None).is_err());
+    assert!(show.tick(&mut a, Duration::from_secs(3), None).is_err());
     assert_eq!(show.pending(), None);
-    assert!(!a.is_animating());
+    expected.advance(3.);
+    assert_eq!(a.pose(), expected.pose());
+    assert!(!show.tick(&mut a, Duration::from_secs(1), None)?);
+    expected.advance(1.);
+    assert_eq!(a.pose(), expected.pose());
     Ok(())
 }
