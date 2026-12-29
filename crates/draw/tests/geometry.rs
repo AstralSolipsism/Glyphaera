@@ -283,6 +283,29 @@ fn trine_loads_with_compatible_art_and_restores_its_own_ring_count() {
 }
 
 #[test]
+fn standalone_score_roundtrips_without_a_clock_or_selection() -> anyhow::Result<()> {
+    let sample = draw::sample_for(30, draw::Playback::Static)?;
+    assert_eq!(
+        sample.config,
+        draw::sample_for(30, draw::Playback::Static)?.config
+    );
+    let pack = draw::Pack::with_formation(
+        include_bytes!("fixture/atlas.json"),
+        include_bytes!("fixture/atlas.png"),
+        &sample.config,
+    )?;
+    let mut scene = draw::Scene::from_formation(&pack.formation);
+    let frame = scene.pose().clone();
+    assert_eq!(frame.satellites, sample.wire.initial_pose().satellites);
+    assert_eq!(frame.instances[0].1.instances.len(), 2);
+    scene.advance(23.);
+    scene.select(Phase::Full);
+    scene.advance(1.);
+    assert_eq!(scene.pose(), &frame);
+    Ok(())
+}
+
+#[test]
 fn seeded_scores_replay_and_keep_inscriptions_clear() -> anyhow::Result<()> {
     use std::collections::BTreeSet;
     let mut shapes = BTreeSet::new();
@@ -374,13 +397,14 @@ fn screening_and_near_matches_do_not_rewrite_seeds() -> anyhow::Result<()> {
         |sample: &draw::Sample| Rig::with_formation(Phase::New, sample.wire.clone()).pose(2.75);
     let first = pose(&a);
     assert_ne!(first.links().len(), pose(&b).links().len());
-    // The smaller insert of seed 2 now falls below the fold threshold.
-    // Seed 22 retains two complete nested instances.
+    // A full spin at the gibbous tilt also takes seed 22 below the detail
+    // threshold (47.70 px at 299 s). Seed 10 keeps both nested instances.
     let group = &first.instances[0].1;
     assert_eq!(group.satellites.len(), 3);
     assert_eq!(group.instances.len(), 1);
+    assert_eq!(pose(&draw::sample(22)?).instances[0].1.instances.len(), 1);
     assert!(
-        pose(&draw::sample(22)?)
+        pose(&draw::sample(10)?)
             .instances
             .iter()
             .any(|(_, p)| p.instances.len() >= 2)

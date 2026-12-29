@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use draw::{Formation, POSTER_SIZE, Pack, Phase, Pose, Poster, Renderer, Scene};
+use draw::{Formation, POSTER_SIZE, Pack, Phase, Playback, Pose, Poster, Renderer, Scene};
 use image::RgbaImage;
 use std::{fs, path::Path, sync::mpsc};
 
@@ -98,6 +98,14 @@ pub fn capture(renderer: &mut Renderer, pose: &Pose, size: [u32; 2]) -> Result<R
 
 /// Reuse the atlas and renderer for every score. Never overwrite edited samples.
 pub async fn samples(root: &Path, seeds: std::ops::RangeInclusive<u64>) -> Result<()> {
+    samples_for(root, seeds, Playback::Lunar).await
+}
+
+pub async fn samples_for(
+    root: &Path,
+    seeds: std::ops::RangeInclusive<u64>,
+    playback: Playback,
+) -> Result<()> {
     let mut renderer = Renderer::new(load(root)?, None, POSTER_SIZE).await?;
     let out = root.join("samples");
     fs::create_dir_all(&out)?;
@@ -106,7 +114,7 @@ pub async fn samples(root: &Path, seeds: std::ops::RangeInclusive<u64>) -> Resul
     for seed in seeds {
         let dir = out.join(seed.to_string());
         fs::create_dir(&dir).with_context(|| format!("creating sample {}", dir.display()))?;
-        let sample = match draw::sample(seed) {
+        let sample = match draw::sample_for(seed, playback) {
             Ok(sample) => sample,
             Err(error) => {
                 fs::write(dir.join("failure.txt"), format!("{error:#}"))?;
@@ -120,18 +128,21 @@ pub async fn samples(root: &Path, seeds: std::ops::RangeInclusive<u64>) -> Resul
             .collect();
         selected.push((seed, sample.skeleton));
         let report = serde_json::json!({
-            "seed":seed, "distribution":sample.distribution,
+            "seed":seed, "distribution":sample.distribution, "playback":playback,
             "rejected":sample.rejected, "nearEarlier":near
         });
         fs::write(
             dir.join("quality.json"),
             serde_json::to_vec_pretty(&report)?,
         )?;
-        let scene = still_with(Phase::New, &Formation::parse(&sample.config)?);
+        let scene = Scene::from_formation(&Formation::parse(&sample.config)?);
         fs::write(dir.join("formation.json"), sample.config)?;
-        capture(&mut renderer, scene.pose(), POSTER_SIZE)?.save(dir.join("new.png"))?;
+        capture(&mut renderer, scene.pose(), POSTER_SIZE)?.save(dir.join(match playback {
+            Playback::Static => "static.png",
+            Playback::Lunar => "new.png",
+        }))?;
         let mut wire = |score: &Formation, name: &str| -> Result<()> {
-            let scene = still_with(Phase::New, score);
+            let scene = Scene::from_formation(score);
             let frame = capture(&mut renderer, scene.pose(), POSTER_SIZE)?;
             image::imageops::grayscale(&frame).save(dir.join(name))?;
             Ok(())
@@ -171,6 +182,11 @@ pub async fn export(root: &Path, frames: bool) -> Result<()> {
     let release = pack.release_id.clone();
     let formation = pack.formation.clone();
     let mut renderer = Renderer::new(pack, None, POSTER_SIZE).await?;
+    if formation.playback() == Playback::Static {
+        let scene = Scene::from_formation(&formation);
+        capture(&mut renderer, scene.pose(), POSTER_SIZE)?.save(root.join("static.png"))?;
+        return Ok(());
+    }
     let mut posters = Vec::new();
     let dir = root.join("frames");
     if frames {

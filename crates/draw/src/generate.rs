@@ -6,7 +6,7 @@ use composition::{
 };
 pub use composition::{dress, motions, studies, wireframes};
 
-use crate::{Camera, Formation, POSTER_SIZE, Phase, Style, geometry::spiral, mesh};
+use crate::{Camera, Formation, POSTER_SIZE, Phase, Playback, Style, geometry::spiral, mesh};
 use anyhow::Result;
 use bevy::math::Vec2;
 use serde::Deserialize;
@@ -27,6 +27,11 @@ pub struct Sample {
 }
 
 pub fn sample(seed: u64) -> Result<Sample> {
+    sample_for(seed, Playback::Lunar)
+}
+
+/// Both uses consume the same candidate stream, including rejected layouts.
+pub fn sample_for(seed: u64, playback: Playback) -> Result<Sample> {
     let mut stream = blake3::Hasher::new()
         .update(&seed.to_le_bytes())
         .finalize_xof();
@@ -35,7 +40,7 @@ pub fn sample(seed: u64) -> Result<Sample> {
     for _ in 0..128 {
         let mut key = [0; 32];
         stream.fill(&mut key);
-        let (distribution, mut layout) = compose(&key)?;
+        let (distribution, mut layout) = compose(&key, playback)?;
         let wire = outline::apply(&mut layout, key[6])?;
         match quality::inspect(&wire) {
             Err(reason) => {
@@ -51,7 +56,7 @@ pub fn sample(seed: u64) -> Result<Sample> {
                 let wire = simplify(&mut layout, wire)?;
                 let mut seals = dress_from(&mut layout, style, key[1]);
                 layout["assembled"] = true.into();
-                let pose = rig::Rig::with_formation(Phase::New, wire.clone()).pose(0.);
+                let pose = wire.initial_pose();
                 assemble(
                     &mut layout,
                     &pose,
@@ -60,6 +65,9 @@ pub fn sample(seed: u64) -> Result<Sample> {
                     style,
                     &mut seals,
                 );
+                if playback == Playback::Static {
+                    single_pose(&mut layout);
+                }
                 return Ok(Sample {
                     config: serde_json::to_vec_pretty(&layout)?,
                     wire,
@@ -74,32 +82,105 @@ pub fn sample(seed: u64) -> Result<Sample> {
     anyhow::bail!("seed {seed} exhausted candidates: {rejected:?}")
 }
 
+// The shared drawing builders emit channels in preset order. Write only
+// the selected values in a standalone file, keeping point lists intact.
+fn single_pose(layout: &mut Value) {
+    fn fix(item: &mut Value, fields: &[&str]) {
+        for field in fields {
+            if let Some(value) = item.get_mut(*field)
+                && value.is_array()
+            {
+                *value = value[0].take();
+            }
+        }
+    }
+    fix(layout, &["tilt_deg", "arc_turns"]);
+    for ring in layout["rings"].as_array_mut().unwrap() {
+        fix(ring, &["radius", "depth", "fold_deg"]);
+        let drawing = &mut ring["motif"]["drawing"];
+        if let Some(regions) = drawing.get_mut("regions").and_then(Value::as_array_mut) {
+            for region in regions {
+                fix(&mut region["outer"], &["x", "y", "radius"]);
+                if let Some(cut) = region.get_mut("cut") {
+                    fix(cut, &["x", "y", "radius"]);
+                }
+            }
+        }
+        if let Some(paths) = drawing.get_mut("paths").and_then(Value::as_array_mut) {
+            for path in paths {
+                fix(path, &["scale", "angle_deg"]);
+                if let Some(knot) = path.pointer_mut("/shape/knot") {
+                    fix(knot, &["inner"]);
+                }
+            }
+        }
+    }
+    if let Some(locals) = layout.get_mut("formations").and_then(Value::as_object_mut) {
+        for local in locals.values_mut() {
+            single_pose(local);
+        }
+    }
+}
+
 // A small insert can cross the renderer's detail threshold during a fold.
 // Keep its plate and incident links for the whole motion, and let dress_from
 // put one seal on it. Each generated definition belongs to just one seat.
 fn simplify(layout: &mut Value, wire: Formation) -> serde_json::Result<Formation> {
-    fn prune(layout: &mut Value, pose: &crate::Pose, camera: Camera) {
+    fn prune(
+        layout: &mut Value,
+        pose: &crate::Pose,
+        camera: Camera,
+        playback: Playback,
+        spinning: bool,
+    ) {
+        let size = Vec2::from_array(POSTER_SIZE.map(|n| n as f32));
+        let margin = if playback == Playback::Lunar { 2. } else { 0. };
         for (i, local) in &pose.instances {
-            let key = &pose.formation.children()[*i].id;
+            let mount = &pose.formation.children()[*i];
+            let key = &mount.id;
             let locals = layout["formations"].as_object_mut().unwrap();
-            let mounted = camera.mounted(pose.satellites[*i]);
-            let size = Vec2::from_array(POSTER_SIZE.map(|n| n as f32));
-            if mounted.pixel_radius(size) < mesh::MIN_INSTANCE_RADIUS_PX + 2. {
+            let seat = pose.satellites[*i];
+            let mounted = if playback == Playback::Lunar && spinning {
+                camera.swept_mount(seat)
+            } else {
+                camera.mounted(seat)
+            };
+            if mounted.pixel_radius(size) < mesh::MIN_INSTANCE_RADIUS_PX + margin {
                 locals.remove(key);
                 layout["children"][*i]
                     .as_object_mut()
                     .unwrap()
                     .remove("instance");
             } else if let Some(child) = locals.get_mut(key) {
-                prune(child, local, mounted);
+                prune(
+                    child,
+                    local,
+                    mounted,
+                    playback,
+                    spinning || mount.speed != 0.,
+                );
             }
         }
     }
-    for phase in Phase::ALL {
-        let mut pose = rig::Rig::with_formation(phase, wire.clone()).pose(0.);
-        for yaw in [-rig::YAW, rig::YAW] {
-            pose.yaw = yaw;
-            prune(layout, &pose, Camera::new(&pose, POSTER_SIZE));
+    let mut project = |pose: &crate::Pose| {
+        prune(
+            layout,
+            pose,
+            Camera::new(pose, POSTER_SIZE),
+            wire.playback(),
+            false,
+        )
+    };
+    if wire.playback() == Playback::Static {
+        project(&wire.initial_pose());
+    } else {
+        for phase in Phase::ALL {
+            let mut pose =
+                rig::Rig::with_formation(phase, wire.clone()).pose(crate::still_time(phase));
+            for yaw in [-rig::YAW, rig::YAW] {
+                pose.yaw = yaw;
+                project(&pose);
+            }
         }
     }
     Formation::deserialize(&*layout)
@@ -242,7 +323,7 @@ fn subtree(primary: bool, radius: f32, [a, b, c]: [u8; 3]) -> serde_json::Result
     }
 }
 
-fn compose(k: &[u8; 32]) -> serde_json::Result<(&'static str, Value)> {
+fn compose(k: &[u8; 32], playback: Playback) -> serde_json::Result<(&'static str, Value)> {
     // Two material bytes, nine layout choices, then three bytes per seat.
     // Give sparse arrangements half weight since they pass screening more often.
     let count = 3 + usize::from((k[2] % 9).div_ceil(2));
@@ -277,10 +358,16 @@ fn compose(k: &[u8; 32]) -> serde_json::Result<(&'static str, Value)> {
             0.,
             f32::from(k[4]),
         );
-        halo["fold_deg"] = json!([26, 58, -63, 38]);
+        halo["fold_deg"] = match playback {
+            Playback::Static => 26.into(),
+            Playback::Lunar => json!([26, 58, -63, 38]),
+        };
         base["rings"].as_array_mut().unwrap().push(halo);
     }
-    base["rings"][0]["fold_deg"] = json!([0, 12, -18, 8]);
+    match playback {
+        Playback::Static => base["playback"] = json!(playback),
+        Playback::Lunar => base["rings"][0]["fold_deg"] = json!([0, 12, -18, 8]),
+    }
     let curl = spiral(
         hub,
         f32::from(k[8]),
@@ -324,19 +411,21 @@ fn compose(k: &[u8; 32]) -> serde_json::Result<(&'static str, Value)> {
         let seat = mount(&mut base, &format!("node{i}"), at, radius, 0.06, child);
         let sign = if a & 2 == 0 { 1. } else { -1. };
         seat["speed"] = (sign * (0.08 + f32::from(c) * 0.001)).into();
-        seat["axis_deg"] = a.into();
-        seat["fold_delta_deg"] = json!([0, sign * 25., -sign * 38., sign * 15.]);
-        seat["unfold"] = json!([
-            [0, 0, 0],
-            [0, 0, sign * 0.12],
-            [0, 0, -sign * 0.18],
-            [0, 0, 0]
-        ]);
+        if playback == Playback::Lunar {
+            seat["axis_deg"] = a.into();
+            seat["fold_delta_deg"] = json!([0, sign * 25., -sign * 38., sign * 15.]);
+            seat["unfold"] = json!([
+                [0, 0, 0],
+                [0, 0, sign * 0.12],
+                [0, 0, -sign * 0.18],
+                [0, 0, 0]
+            ]);
+        }
         if i > 0 && a % 4 != 0 {
             let from = if a & 4 == 0 { 0 } else { i - 1 };
             let mut link =
                 json!({"from":format!("node{from}"),"to":format!("node{i}"),"power":"always"});
-            if a & 8 != 0 {
+            if playback == Playback::Lunar && a & 8 != 0 {
                 link["power"] = json!({"lace":[true,false,true,false]});
             }
             if a & 16 != 0 {
@@ -366,6 +455,36 @@ mod tests {
     }
 
     #[test]
+    fn same_candidate_keeps_detail_only_where_it_fits() -> Result<()> {
+        // 49.20 px clears the renderer's threshold but not the motion margin.
+        let first = sample_for(0, Playback::Static)?.wire.initial_pose();
+        assert!(
+            first.instances[0].1.formation.children()[1]
+                .instance
+                .is_some()
+        );
+        for (seed, index) in [(30, 2), (6, 1)] {
+            let still = sample_for(seed, Playback::Static)?;
+            let lunar = sample(seed)?;
+            assert_eq!(still.rejected.len(), index);
+            assert_eq!(lunar.rejected.len(), index);
+            let a = still.wire.initial_pose();
+            let b = lunar.wire.initial_pose();
+            assert_eq!(a.satellites, b.satellites);
+            let group = &a.instances[0].1;
+            assert_eq!(group.satellites, b.instances[0].1.satellites);
+            assert_eq!(group.instances.len(), 2);
+            assert_eq!(b.instances[0].1.instances.len(), 1);
+            let config: Value = serde_json::from_slice(&still.config)?;
+            assert!(config["rings"][0]["radius"].is_number());
+            assert!(config["children"][0].get("unfold").is_none());
+            assert!(config["formations"]["node0"]["formations"]["node1"].is_object());
+            assert!(group.instances[0].1.instances.is_empty()); // undersized core
+        }
+        Ok(())
+    }
+
+    #[test]
     fn arc_and_chamber_can_exchange_layers_without_dressing_the_chord() -> Result<()> {
         for seed in [22, 28] {
             let sample = sample(seed)?;
@@ -390,14 +509,29 @@ mod tests {
 
     #[test]
     fn mounted_width_and_siblings_limit_the_reverse_engraving() -> Result<()> {
-        let pose = Rig::with_formation(Phase::New, Formation::parse(&generate(20)?)?).pose(0.);
+        let rig = Rig::with_formation(Phase::New, Formation::parse(&generate(20)?)?);
+        let initial = rig.pose(0.);
+        let start = Camera::new(&initial, POSTER_SIZE);
+        let pose = rig.pose(rig::STATIC_TIME);
         let main = &pose.instances[0].1;
         let small = &pose.instances[1].1;
         let band = &drawing(main).regions[0];
         let camera = Camera::new(&pose, POSTER_SIZE);
         assert!(band.reverse && drawing(small).regions[0].reverse);
         assert_ne!(main.formation.style(), pose.formation.style());
-        assert_eq!(band.seals.len(), 2);
+        // Two fit at t=0, but one would already be hidden in the exported frame.
+        assert_eq!(
+            mesh::seal_count(
+                &initial.instances[0].1,
+                start.mounted(initial.satellites[0]),
+                band,
+                Some((&initial, start, 0))
+            ),
+            2
+        );
+        assert_eq!(band.seals.len(), 1);
+        let still = Formation::parse(&sample_for(20, Playback::Static)?.config)?.initial_pose();
+        assert_eq!(drawing(&still.instances[0].1).regions[0].seals, band.seals);
         assert!(drawing(small).regions[0].seals.is_empty());
         // The same band in isolation has room for four. At the smaller
         // scale even the first impression must fit the projected ink.

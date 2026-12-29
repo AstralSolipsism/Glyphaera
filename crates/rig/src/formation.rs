@@ -25,7 +25,36 @@ impl Phase {
     pub const ALL: [Self; 4] = [Self::New, Self::Quarter, Self::Gibbous, Self::Full];
 }
 
-/// Stable slots, each with four destinations in Phase::ALL order.
+/// The root controls playback for the whole tree. Older packs use the lunar preset.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Playback {
+    Static,
+    #[default]
+    Lunar,
+}
+
+// A constant needs only one editable value. Expand it once at load time so
+// the evaluator and the drawing code keep sharing the same channels.
+fn channel<'de, D: serde::Deserializer<'de>>(input: D) -> Result<[f32; 4], D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Channel {
+        Fixed(f32),
+        Animated([f32; 4]),
+    }
+    let values = match Channel::deserialize(input)? {
+        Channel::Fixed(value) => [value; 4],
+        Channel::Animated(values) => values,
+    };
+    // Untagged input buffers JSON numbers as f64 before narrowing to f32.
+    if !values.into_iter().all(f32::is_finite) {
+        return Err(serde::de::Error::custom("channel outside f32 range"));
+    }
+    Ok(values)
+}
+
+/// Stable slots shared by the static composition and the four-phase preset.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(try_from = "Layout")]
 pub struct Formation(pub(super) Arc<Layout>);
@@ -33,7 +62,11 @@ pub struct Formation(pub(super) Arc<Layout>);
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Layout {
+    #[serde(default)]
+    pub playback: Playback,
+    #[serde(deserialize_with = "channel")]
     pub tilt_deg: [f32; 4],
+    #[serde(deserialize_with = "channel")]
     pub arc_turns: [f32; 4],
     pub shell_xyz_deg: [f32; 3],
     #[serde(default)]
@@ -101,10 +134,11 @@ pub struct Drawing {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Circle {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "channel")]
     pub x: [f32; 4],
-    #[serde(default)]
+    #[serde(default, deserialize_with = "channel")]
     pub y: [f32; 4],
+    #[serde(deserialize_with = "channel")]
     pub radius: [f32; 4],
 }
 
@@ -125,8 +159,9 @@ pub struct Region {
 #[serde(deny_unknown_fields)]
 pub struct Path {
     pub shape: Shape,
+    #[serde(deserialize_with = "channel")]
     pub scale: [f32; 4],
-    #[serde(default)]
+    #[serde(default, deserialize_with = "channel")]
     pub angle_deg: [f32; 4],
     pub width: f32,
     #[serde(default)]
@@ -149,6 +184,7 @@ pub enum Shape {
     Fold(Vec<[f32; 2]>),
     Knot {
         lobes: u8,
+        #[serde(deserialize_with = "channel")]
         inner: [f32; 4],
         gap: f32,
     },
@@ -301,10 +337,13 @@ impl Drawing {
 pub(super) struct Ring {
     pub id: Option<String>,
     pub motif: Motif,
+    #[serde(deserialize_with = "channel")]
     pub radius: [f32; 4],
+    #[serde(deserialize_with = "channel")]
     pub depth: [f32; 4],
     pub offset: f32,
     pub height: f32,
+    #[serde(deserialize_with = "channel")]
     pub fold_deg: [f32; 4],
     pub axis_deg: f32,
     pub speed: f32,
@@ -615,6 +654,10 @@ impl Formation {
 
     pub fn style(&self) -> Option<Style> {
         self.0.style
+    }
+
+    pub fn playback(&self) -> Playback {
+        self.0.playback
     }
 
     /// The root score selects the initial assembly for the entire scene.

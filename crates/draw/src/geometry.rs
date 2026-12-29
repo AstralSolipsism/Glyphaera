@@ -106,6 +106,17 @@ impl Camera {
         }
     }
 
+    // A generated insert is parallel to its spinning parent. Projected area
+    // varies as 1/w³, so its smallest apparent size occurs at maximum w.
+    pub(crate) fn swept_mount(self, mut seat: Disc) -> Self {
+        let gradient = self.projection.row(3).xy();
+        if let Some(direction) = gradient.try_normalize() {
+            let xy = direction * seat.center.xy().length();
+            seat.center = xy.extend(seat.center.z);
+        }
+        self.mounted(seat)
+    }
+
     // Homography from the unit plate to homogeneous screen coordinates.
     pub(crate) fn plate(self, seat: Disc) -> Mat3 {
         let m = self.mounted(seat).projection;

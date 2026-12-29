@@ -1,11 +1,10 @@
-//! Fit the outer silhouette in the flat new-moon plane, with all root links active.
+//! Fit the outer silhouette in the composition plane, with all root links active.
 use super::{
     composition::{circle, line, offset_circle, polygon},
     quality,
 };
-use crate::{Camera, Formation, POSTER_SIZE, Phase};
+use crate::{Camera, Formation, POSTER_SIZE};
 use bevy::math::Vec2;
-use rig::Rig;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::f32::consts::{PI, TAU};
@@ -57,6 +56,9 @@ pub(super) fn apply(layout: &mut Value, key: u8) -> serde_json::Result<Formation
     // Keep the engraved core in front of that plane throughout the fold.
     // Lift and angle share a phase weight, and |sin t| <= |t|.
     for (i, seat) in score.children().iter().enumerate() {
+        if seat.fold_delta_deg == [0.; 4] {
+            continue;
+        }
         let mut unfold = seat.unfold;
         for (delta, angle) in unfold.iter_mut().zip(seat.fold_delta_deg) {
             delta[2] = delta[2].max(seat.scale * quality::INK * angle.to_radians().abs());
@@ -73,7 +75,7 @@ fn fit(score: &Formation, key: u8) -> Option<Value> {
     if kind == 0 {
         return None;
     }
-    let pose = Rig::with_formation(Phase::New, score.clone()).pose(0.);
+    let pose = score.initial_pose();
     let mut obstacles: Vec<_> = pose
         .satellites
         .iter()
@@ -155,7 +157,7 @@ fn chamber(angle: f32, half: f32, sides: u8, companion: Option<u8>) -> Option<Va
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rig::{Motif, Shape};
+    use rig::{Motif, Phase, Rig, Shape};
 
     #[test]
     fn shadow_ends_at_rim_intersections_or_outer_tangents() {
