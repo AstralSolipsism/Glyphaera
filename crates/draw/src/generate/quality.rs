@@ -211,7 +211,7 @@ fn inspect_original_candidates_even_when_an_earlier_pick_now_passes() {
         let mut key = [0; 32];
         stream.set_position(index * 32);
         stream.fill(&mut key);
-        let (_, layout) = super::compose(&key);
+        let (_, layout) = super::compose(&key).unwrap();
         let score = Formation::deserialize(layout).unwrap();
         assert_eq!(inspect(&score).err(), expected, "{seed}");
         if matches!(expected, Some("clipped seat" | "bridge through center")) {

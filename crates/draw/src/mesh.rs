@@ -15,6 +15,11 @@ mod routes;
 #[cfg(test)]
 mod styles;
 
+pub(crate) use drawing::seal_count;
+
+// The enclosing plate and the index of the mount occupied by this view.
+pub(crate) type Parent<'a> = (&'a Pose, Camera, usize);
+
 type Sprites = BTreeMap<String, Sprite>;
 const LETTERS: [&str; 9] = ["L", "U", "N", "A", "A", "S", "T", "R", "A"];
 const RUNES: [&str; 5] = ["quill", "blackletter", "venus", "L", "S"];
@@ -36,7 +41,7 @@ pub(super) const SEALS: [&str; 10] = [
 ];
 const CRESTS: [&str; 4] = ["hound", "owl", "nest", "sphere"];
 // Below a 96 px diameter, retain the seat and its incident links.
-const MIN_INSTANCE_RADIUS_PX: f32 = 48.;
+pub(crate) const MIN_INSTANCE_RADIUS_PX: f32 = 48.;
 const FLARE: f32 = 6.;
 const WATCH: f32 = 9.;
 const LUNATION: f32 = 10.;
@@ -247,6 +252,7 @@ fn partition(
 }
 
 pub struct Batch {
+    // The manual comparison toggles the loaded score, even in a mixed batch.
     pub assembled: bool,
     pub ink_only: bool,
     vertices: Vec<Vertex>,
@@ -260,6 +266,8 @@ struct View<'a> {
     pose: &'a Pose,
     camera: Camera,
     base: usize,
+    assembled: bool,
+    parent: Option<Parent<'a>>,
 }
 
 impl Batch {
@@ -281,6 +289,8 @@ impl Batch {
             pose,
             camera: Camera::new(pose, size),
             base: 0,
+            assembled: pose.formation.assembled(),
+            parent: None,
         };
         let mut views = Vec::new();
         let count = self.collect(
@@ -302,7 +312,9 @@ impl Batch {
         first_layer: isize,
     ) -> usize {
         views.push(view);
-        let View { pose, camera, base } = view;
+        let View {
+            pose, camera, base, ..
+        } = view;
         let mut count =
             base + pose.rings.len() + pose.satellites.len() + usize::from(pose.bowl.is_some());
         if count > self.planes.len() {
@@ -332,6 +344,8 @@ impl Batch {
                     pose: local,
                     camera: mounted,
                     base: count,
+                    parent: view.assembled.then_some((pose, camera, *seat)),
+                    ..view
                 };
                 count = self.collect(child, views, size, seat_layer);
             }
@@ -339,10 +353,13 @@ impl Batch {
         count
     }
 
-    fn pen(&mut self, view: View, size: [u32; 2]) -> Pen<'_> {
-        let View { pose, camera, base } = view;
+    fn pen<'a>(&'a mut self, view: View<'a>, size: [u32; 2]) -> Pen<'a> {
+        let View {
+            pose, camera, base, ..
+        } = view;
         Pen {
-            assembled: self.assembled,
+            assembled: view.assembled ^ self.assembled,
+            parent: view.parent,
             ink_only: self.ink_only,
             base,
             camera,
@@ -467,6 +484,7 @@ impl Batch {
 }
 
 struct Pen<'a> {
+    parent: Option<Parent<'a>>,
     assembled: bool,
     ink_only: bool,
     base: usize,

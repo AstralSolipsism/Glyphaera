@@ -374,7 +374,17 @@ fn screening_and_near_matches_do_not_rewrite_seeds() -> anyhow::Result<()> {
         |sample: &draw::Sample| Rig::with_formation(Phase::New, sample.wire.clone()).pose(2.75);
     let first = pose(&a);
     assert_ne!(first.links().len(), pose(&b).links().len());
-    assert!(first.instances.iter().any(|(_, p)| p.instances.len() >= 2));
+    // The smaller insert of seed 2 now falls below the fold threshold.
+    // Seed 22 retains two complete nested instances.
+    let group = &first.instances[0].1;
+    assert_eq!(group.satellites.len(), 3);
+    assert_eq!(group.instances.len(), 1);
+    assert!(
+        pose(&draw::sample(22)?)
+            .instances
+            .iter()
+            .any(|(_, p)| p.instances.len() >= 2)
+    );
     assert!(c.skeleton.near(&d.skeleton) && d.skeleton.near(&c.skeleton));
     let seven = draw::sample(7)?;
     for (left, right) in [
