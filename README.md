@@ -279,6 +279,22 @@ target/debug/native target/study/samples/11
 - 对照上版时在独立目录用 `46145c0` 重跑相同编号。新版 2、3 号同属折线，桥网不同。保留同一构型请保存 JSON，同号跨版本可能改选其他候选。沿用上文 `motion` 的 `--record`，将输入目录换成已复制图集的样本目录。
 - 编辑选中样本的 `children`、`links` 或纹样后用原生命令重新打开。原有 `new.png` 保留作对照。给包目录追加 `--export` 可重生成四态 WebP 和定帧索引。发布到 Web 时按上文用 `GLYPHAERA_FORMATION` 指定这一份配置，整包构建。
 
+### 固定构型装配对照
+
+以 OL-2014 附件解压出的 `out/18` 为例，同包还有 14、15、19。各目录含原始 `formation.json` 和种子 37 的图集。原生窗口按 **D** 原位开关装配，**1–4** 可随时改选。默认关闭，生成器、构型和官网入口不变。
+
+```sh
+dir=out/18
+cargo run --locked -p native -- "$dir"
+cargo run --locked -p native --example motion -- "$dir" --ink
+target/debug/examples/motion "$dir" --compare | ffmpeg -f rawvideo -pix_fmt rgba \
+  -s 2688x960 -framerate 24 -i - -c:v libx264 -pix_fmt yuv420p -preset veryfast -crf 15 compare.mp4
+```
+
+`--ink` 固定朔态 2.75 秒，关闭光点和桥上游光，直接输出墨色层，跳过 Bloom。覆盖目录里的 `original.png` 和 `assembled.png`。`--compare` 恢复完整演出，同一姿态左原右新，342 帧。第 0 帧朔，12 盈，108 弦，119 收束中回选盈，150 望，246 弦。录制时钟每步 1/24 秒。
+
+这组实验只处理带风格的图形盘。外饰带与同心双轨按槽宽分配刻度和字带，字带按投影避让同层盘位、开框转角、切线桥和直梁。弧桥、跨层遮挡仍按原深度排序。月牙沿差集内缘刻线，在相邻印座之间放卷须。原开孔、交织缺口和线框不变。
+
 ## 游戏端独立复用
 
 ```sh

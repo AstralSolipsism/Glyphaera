@@ -56,6 +56,7 @@ impl ApplicationHandler for Viewer {
                         let current = self.scene.pose().target as usize;
                         self.scene.select(Phase::ALL[(current + step) % n]);
                     }
+                    PhysicalKey::Code(KeyCode::KeyD) if !event.repeat => renderer.toggle_assembly(),
                     PhysicalKey::Code(KeyCode::Escape) => event_loop.exit(),
                     _ => (),
                 }

@@ -29,6 +29,8 @@ const REGION = 19.;
 const PLATE = 20.;
 const BEAM = 21.;
 const REVERSE = 22.;
+const CARVED = 23.;
+const TRACK = 24.;
 const ICE = vec3f(0.17,0.56,1.);
 const GOLD = vec3f(1.,0.54,0.13);
 
@@ -130,7 +132,7 @@ fn shade(in:Fragment) -> vec4f {
     let q = in.params;
     // All fragments must reach the derivatives before any material returns.
     var region_edge = r-1.;
-    let region = q.x == REGION || q.x == REVERSE;
+    let region = q.x == REGION || q.x == REVERSE || q.x == CARVED;
     if region && q.w > 0. {
         region_edge = max(region_edge,q.w-length(p-q.yz));
     }
@@ -155,11 +157,37 @@ fn shade(in:Fragment) -> vec4f {
         }
         return engraved(silver*fade,max(rim,q.z*inside),inside,in.ink.a);
     }
+    if q.x == TRACK {
+        // q.y is the depth of the graduated rim, q.z the script channel.
+        let depth = 1.-r;
+        let a = atan2(p.y,p.x)/TAU;
+        let wall = max(stroke(depth,3.6,unit),stroke(depth-q.y,1.25,unit));
+        let guard = stroke(depth-q.y-q.z,1.,unit);
+        let major = ticks(a,r,q.w,1.65,tangent);
+        let minor = ticks(a,r,5.*q.w,0.9,tangent);
+        let bars = max(major,minor*0.75*step(depth,q.y*0.5));
+        let scale = smoothstep(2.,7.,q.y/unit);
+        let bead = vec2f((fract(a*q.w+0.5)-0.5)*TAU*r/q.w,depth-q.y*0.78);
+        let pearl = 1.-smoothstep(0.11*q.y,0.11*q.y+unit,length(bead));
+        let marks = max(pearl,bars*step(0.,depth)*step(depth,q.y*0.78));
+        return vec4f(silver,weight*max(wall,max(guard*0.75,marks*scale)));
+    }
     if region {
         // Difference of two discs in outer-radius units. The missing area
         // contributes neither pigment nor an opaque background.
         let rim = stroke(region_edge,1.85,region_pixel);
         let inside = 1.-smoothstep(-region_pixel,0.,region_edge);
+        if q.x == CARVED {
+            // Both contours stay inside the difference. Keep the tips solid.
+            let depth = -region_edge;
+            let bevel = stroke(depth-0.047,1.6,region_pixel);
+            let field = smoothstep(0.073,0.073+region_pixel,depth);
+            let rail = stroke(depth-0.102,1.2,region_pixel);
+            let rays = ticks(atan2(p.y,p.x)/TAU,r,96.,1.,tangent);
+            let hatch = rays*smoothstep(0.3,0.7,r)*(1.-smoothstep(0.14,0.21,depth));
+            let cut = field*(0.90-0.65*max(rail,hatch));
+            return vec4f(mix(silver*fade,DARK,max(rim,max(bevel,cut))),inside);
+        }
         if q.x == REVERSE {
             return vec4f(mix(silver*fade,DARK,rim),inside);
         }

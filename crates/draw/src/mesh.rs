@@ -247,6 +247,8 @@ fn partition(
 }
 
 pub struct Batch {
+    pub assembled: bool,
+    pub ink_only: bool,
     vertices: Vec<Vertex>,
     planes: Vec<Splitter>,
     layers: Vec<Vec<Vertex>>,
@@ -263,6 +265,8 @@ struct View<'a> {
 impl Batch {
     pub fn new(sprites: Sprites) -> Self {
         Self {
+            assembled: false,
+            ink_only: false,
             vertices: Vec::new(),
             planes: Vec::new(),
             layers: Vec::new(),
@@ -338,6 +342,8 @@ impl Batch {
     fn pen(&mut self, view: View, size: [u32; 2]) -> Pen<'_> {
         let View { pose, camera, base } = view;
         Pen {
+            assembled: self.assembled,
+            ink_only: self.ink_only,
             base,
             camera,
             bias: self.planes[base + pose.rings.len() - 1].bias,
@@ -461,6 +467,8 @@ impl Batch {
 }
 
 struct Pen<'a> {
+    assembled: bool,
+    ink_only: bool,
     base: usize,
     camera: Camera,
     bias: f32,
@@ -690,6 +698,26 @@ fn flare_stays_on_its_tilted_satellite() {
 }
 
 #[test]
+fn ink_only_suppresses_marks_and_travelling_light() {
+    let mut rig = rig::Rig::new(rig::Phase::New);
+    rig.select(rig::Phase::Gibbous, 0.);
+    let pose = rig.pose(1.6);
+    let mut batch = fixture_batch();
+    for ink_only in [false, true] {
+        batch.ink_only = ink_only;
+        let vertices = batch.build(&pose, crate::POSTER_SIZE);
+        for kind in [FLARE, CORONA] {
+            assert_eq!(
+                vertices.iter().any(|v| v.params[0] == kind),
+                !ink_only,
+                "kind {kind}"
+            );
+        }
+        assert!(vertices.iter().any(|v| v.params[0] == 0.));
+    }
+}
+
+#[test]
 fn travelling_light_follows_the_gate_and_recedes_at_rest() {
     let mut rig = rig::Rig::new(rig::Phase::New);
     rig.select(rig::Phase::Gibbous, 0.);
@@ -754,7 +782,7 @@ impl Pen<'_> {
         // Light only the surviving strokes and MSDF coverage. The same
         // depth partition therefore masks the ink and its bloom source.
         if let Some(style) = self.style
-            && matches!(params[0], 0. | 5. | INTAGLIO)
+            && matches!(params[0], 0. | 5. | 8. | INTAGLIO)
         {
             params[2] = match params[0] {
                 0. => 0.12 * params[1].min(3.),
@@ -838,6 +866,9 @@ impl Pen<'_> {
     }
 
     fn point_light(&mut self, p: Vec3, r: f32, alpha: f32, params: [f32; 4]) {
+        if self.ink_only {
+            return;
+        }
         // The glow spreads in world XY, but only its center sits on the disc.
         self.emit(
             [self.camera.clip(p); 4],
@@ -849,7 +880,7 @@ impl Pen<'_> {
     }
 
     fn corona(&mut self, d: Disc, power: f32) {
-        if power > 0. {
+        if !self.ink_only && power > 0. {
             let angle = d.spin + self.turns * TAU;
             let head = Vec2::from_angle(angle);
             let width = 0.055 / d.radius;
@@ -992,7 +1023,7 @@ impl Pen<'_> {
         let bridge = Bridge::arc(link.start, link.end, link.bend);
         let width = if link.bend > 0. { 2.4 } else { 1.35 };
         let progress = (self.turns + link.start.spin / TAU).rem_euclid(1.);
-        let power = if wire {
+        let power = if wire || self.ink_only {
             0.
         } else {
             self.sweep * weight * (4. * progress * (1. - progress)).powi(2)

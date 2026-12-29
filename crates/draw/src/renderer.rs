@@ -160,8 +160,19 @@ impl Renderer {
         Ok(())
     }
 
+    pub fn toggle_assembly(&mut self) {
+        self.batch.assembled = !self.batch.assembled;
+    }
+
+    /// Route the ink attachment directly to the RGBA8 capture target.
+    pub fn ink_only(&mut self) {
+        assert!(self.screen.is_none());
+        self.batch.ink_only = true;
+    }
+
     pub fn paint(&mut self, pose: &Pose, size: [u32; 2], view: &gpu::TextureView) {
         self.bloom.resize(&self.device, size);
+        let ink_only = self.batch.ink_only;
         let vertices = self.batch.build(pose, size);
         let bytes = bytemuck::cast_slice(vertices);
         if self.vertices.size() < bytes.len() as u64 {
@@ -173,7 +184,11 @@ impl Renderer {
             let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 color_attachments: &[
                     Some(bloom::attachment(
-                        &self.bloom.targets.ink,
+                        if ink_only {
+                            view
+                        } else {
+                            &self.bloom.targets.ink
+                        },
                         gpu::Color {
                             r: 4. / 255.,
                             g: 6. / 255.,
@@ -193,7 +208,9 @@ impl Renderer {
             pass.set_vertex_buffer(0, self.vertices.slice(..));
             pass.draw(0..vertices.len() as u32, 0..1);
         }
-        self.bloom.finish(&mut encoder, view);
+        if !ink_only {
+            self.bloom.finish(&mut encoder, view);
+        }
         self.queue.submit([encoder.finish()]);
     }
 }
