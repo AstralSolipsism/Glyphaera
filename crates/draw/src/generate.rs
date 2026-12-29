@@ -1,6 +1,6 @@
 mod composition;
 mod outline;
-mod quality;
+pub(crate) mod quality;
 use composition::{
     chain, circle, dial, dress_from, knot, mount, offset_circle, path, plane, polygon, score,
 };

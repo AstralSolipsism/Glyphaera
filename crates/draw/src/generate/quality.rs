@@ -107,7 +107,7 @@ pub(super) fn inspect(score: &Formation) -> Result<Skeleton, &'static str> {
 
 pub(super) const INK: f32 = 0.68;
 
-fn check(pose: &crate::Pose) -> Result<(), &'static str> {
+pub(crate) fn check(pose: &crate::Pose) -> Result<(), &'static str> {
     let cam = Camera::new(pose, POSTER_SIZE);
     let half = Vec2::from(POSTER_SIZE.map(|v| v as f32)) * 0.5;
     let mut marks = Vec::new();
