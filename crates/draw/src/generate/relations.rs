@@ -1,4 +1,8 @@
-use crate::{Pose, geometry::COPLANAR, mesh};
+use crate::{
+    POSTER_SIZE, Pose,
+    geometry::{COPLANAR, in_frame},
+    mesh,
+};
 use bevy::math::{Vec2, Vec3};
 use rig::{Motif, Relation};
 
@@ -91,9 +95,7 @@ pub(super) fn check(pose: &Pose, cam: crate::Camera) -> Result<Vec<[usize; 2]>, 
                 {
                     return Err("misaligned rims");
                 }
-                if !super::quality::in_frame(cam.plate(a))
-                    || !super::quality::in_frame(cam.plate(b))
-                {
+                if !in_frame(cam.plate(a), POSTER_SIZE) || !in_frame(cam.plate(b), POSTER_SIZE) {
                     return Err("clipped rim");
                 }
                 // On the common diameter each trace occupies just ±radius.

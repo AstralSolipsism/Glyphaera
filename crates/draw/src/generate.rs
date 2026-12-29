@@ -6,6 +6,7 @@ use composition::{
     chain, circle, dial, dress_from, knot, mount, offset_circle, path, plane, polygon, score,
 };
 pub use composition::{dress, motions, studies, wireframes};
+pub use quality::inspect;
 
 use crate::{Camera, Formation, POSTER_SIZE, Phase, Playback, Style, geometry::spiral, mesh};
 use anyhow::Result;
@@ -69,7 +70,7 @@ pub fn candidates(seed: u64, playback: Playback) -> impl Iterator<Item = Result<
                 let wire = outline::apply(&mut layout, key[6])?;
                 (name, layout, wire)
             };
-            let skeleton = match quality::inspect(&wire) {
+            let skeleton = match inspect(&wire) {
                 Err(reason) => {
                     first_rejected.get_or_insert(wire);
                     rejected.push(reason);

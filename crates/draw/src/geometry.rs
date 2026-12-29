@@ -120,6 +120,21 @@ pub(crate) fn intersect(a: Disc, b: Disc, coplanar: bool) -> bool {
     }
 }
 
+pub(crate) fn in_frame(plate: Mat3, size: [u32; 2]) -> bool {
+    let half = Vec2::from(size.map(|v| v as f32)) * 0.5;
+    // A screen half-plane pulled back onto a unit disc reaches its
+    // maximum at the length of the two radial coefficients.
+    for axis in 0..2 {
+        for sign in [-1., 1.] {
+            let edge = plate.row(axis) * sign - plate.row(2) * (1. - 2. / half[axis]);
+            if edge.truncate().length() + edge.z >= 0. {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 #[derive(Clone, Copy)]
 pub struct Camera {
     projection: Mat4,

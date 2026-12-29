@@ -129,21 +129,6 @@ fn check_group(pose: &crate::Pose, cam: Camera, root: bool) -> Result<(), &'stat
     Ok(())
 }
 
-pub(super) fn in_frame(plate: Mat3) -> bool {
-    let half = Vec2::from(POSTER_SIZE.map(|v| v as f32)) * 0.5;
-    // A screen half-plane pulled back onto a unit disc reaches its
-    // maximum at the length of the two radial coefficients.
-    for axis in 0..2 {
-        for sign in [-1., 1.] {
-            let edge = plate.row(axis) * sign - plate.row(2) * (1. - 2. / half[axis]);
-            if edge.truncate().length() + edge.z >= 0. {
-                return false;
-            }
-        }
-    }
-    true
-}
-
 fn bridge_point(cam: Camera, point: Vec3) -> Result<Vec3, &'static str> {
     let q = cam.clip(point);
     if q.x.abs().max(q.y.abs()) >= q.w {
@@ -176,7 +161,7 @@ fn screen(pose: &crate::Pose, cam: Camera, covers: &[[usize; 2]]) -> Result<(), 
     for (i, &disc) in pose.satellites.iter().enumerate() {
         let prior = marks.len();
         let mut mark = |plate: Mat3, reach: f32, seat: Option<usize>| {
-            if !in_frame(plate) {
+            if !crate::geometry::in_frame(plate, POSTER_SIZE) {
                 return Err("clipped seat");
             }
             let center = plate.z_axis.truncate() * half / plate.z_axis.z;
