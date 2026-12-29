@@ -289,7 +289,7 @@ impl Batch {
             pose,
             camera: Camera::new(pose, size),
             base: 0,
-            assembled: pose.formation.assembled(),
+            assembled: pose.formation.assembled() ^ self.assembled,
             parent: None,
         };
         let mut views = Vec::new();
@@ -358,7 +358,7 @@ impl Batch {
             pose, camera, base, ..
         } = view;
         Pen {
-            assembled: view.assembled ^ self.assembled,
+            assembled: view.assembled,
             parent: view.parent,
             ink_only: self.ink_only,
             base,

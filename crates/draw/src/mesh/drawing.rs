@@ -836,7 +836,7 @@ impl Pen<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Batch, fixture_batch, fixture_pack as load, sprite_params};
+    use super::super::{Batch, INTAGLIO, fixture_batch, fixture_pack as load, sprite_params};
     use super::*;
     use crate::{Camera, POSTER_SIZE};
     use bevy::math::Vec4;
@@ -869,7 +869,7 @@ mod tests {
             .as_chunks::<6>()
             .0
             .iter()
-            .filter(move |q| q[0].uv == uv && matches!(q[0].params[0], 5. | 8.))
+            .filter(move |q| q[0].uv == uv && matches!(q[0].params[0], 5. | 8. | INTAGLIO))
             .map(move |q| {
                 let point = |i: usize| {
                     let p = inverse * Vec4::from(q[i].clip).xyw();
@@ -888,22 +888,26 @@ mod tests {
         let mut legacy: Value = serde_json::from_slice(&sample.config)?;
         legacy.as_object_mut().unwrap().remove("assembled");
         let legacy = serde_json::from_value::<Formation>(legacy)?;
-        for (formation, toggle, expected) in [
-            (score.clone(), false, CARVED),
-            (legacy.clone(), false, REVERSE),
-            (legacy, true, CARVED),
-            (score, true, REVERSE),
-        ] {
+        let pose = |formation| Rig::with_formation(Phase::New, formation).pose(2.75);
+        let (seed, legacy) = (pose(score), pose(legacy));
+        for (toggle, expected) in [(false, CARVED), (true, REVERSE)] {
             batch.assembled = toggle;
-            let pose = Rig::with_formation(Phase::New, formation).pose(2.75);
-            let vertices = batch.build(&pose, POSTER_SIZE);
+            let vertices = batch.build(&seed, POSTER_SIZE);
             assert!(vertices.iter().any(|v| v.params[0] == expected));
             assert_eq!(
                 vertices.iter().any(|v| v.params[0] == TRACK),
                 expected == CARVED
             );
+            let reference = bytemuck::cast_slice::<_, u8>(vertices).to_vec();
+            batch.assembled = !toggle;
+            let manual = batch.build(&legacy, POSTER_SIZE);
+            assert!(
+                reference == bytemuck::cast_slice::<_, u8>(manual),
+                "toggle={toggle}"
+            );
         }
-        let wire = Rig::with_formation(Phase::New, sample.wire).pose(2.75);
+        batch.assembled = true;
+        let wire = pose(sample.wire);
         assert!(
             batch
                 .build(&wire, POSTER_SIZE)
@@ -911,6 +915,38 @@ mod tests {
                 .all(|v| !matches!(v.params[0], CARVED | TRACK | REVERSE))
         );
         Ok(())
+    }
+
+    #[test]
+    fn a_neighbor_fades_seals_and_wisp_but_keeps_both_seat_rims() {
+        let mut batch = fixture_batch();
+        let mut config = window();
+        config["style"] = "frost".into();
+        for reverse in [true, false] {
+            config["rings"][0]["motif"]["drawing"] = json!({"regions":[{
+                "outer":{"radius":([1; 4])}, "cut":{"x":([0.3; 4]),"radius":([0.78; 4])},
+                "reverse":reverse, "seals":["gate","oracle"]
+            }]});
+            // Both seals and the gap between them lie on the left of the cut.
+            for (x, assembled, alpha) in [(-0.7, true, 0.), (0.7, true, 1.), (-0.7, false, 1.)] {
+                config["children"] = json!([
+                    {"id":"cover","parent":"base","offset":[x,0,0],"scale":0.38}
+                ]);
+                let score = serde_json::from_value(config.clone()).unwrap();
+                let pose = Rig::with_formation(Phase::New, score).pose(0.);
+                batch.assembled = assembled;
+                batch.build(&pose, POSTER_SIZE);
+                let ink = |key| stamps(&batch, &pose, key).next().map(|(_, _, a)| a);
+                assert_eq!(ink("gate"), Some(alpha));
+                assert_eq!(ink("oracle"), Some(alpha));
+                assert_eq!(ink("wisp"), (reverse && assembled).then_some(alpha));
+                let rims = batch
+                    .vertices
+                    .iter()
+                    .filter(|v| v.params == [REGION, 0., 0., 0.]);
+                assert_eq!(rims.count(), 2 * 6);
+            }
+        }
     }
 
     #[test]
@@ -1168,7 +1204,6 @@ mod tests {
 
     #[test]
     fn window_switches_cut_surface_and_seal_together() {
-        use super::super::INTAGLIO;
         let mut config = window();
         let mut batch = fixture_batch();
         for (reverse, wire, surface, seal) in [
