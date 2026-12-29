@@ -86,10 +86,14 @@ fn lunar_views(
 pub(super) const INK: f32 = 0.68;
 
 pub(crate) fn check(pose: &crate::Pose) -> Result<(), &'static str> {
-    check_group(pose, Camera::new(pose, POSTER_SIZE), true)
+    check_group(
+        pose,
+        Camera::new(pose, POSTER_SIZE),
+        pose.formation.playback(),
+    )
 }
 
-fn check_group(pose: &crate::Pose, cam: Camera, root: bool) -> Result<(), &'static str> {
+fn check_group(pose: &crate::Pose, cam: Camera, playback: Playback) -> Result<(), &'static str> {
     // A declaration in an unexpanded instance has no evaluated geometry.
     if pose.instances.len()
         != pose
@@ -101,16 +105,11 @@ fn check_group(pose: &crate::Pose, cam: Camera, root: bool) -> Result<(), &'stat
     {
         return Err("unscreened instance");
     }
-    for (i, local) in &pose.instances {
-        check_group(local, cam.mounted(pose.satellites[*i]), false)?;
-    }
     let covers = super::relations::check(pose, cam)?;
-    if root {
-        screen(pose, cam, &covers)?;
-    } else {
-        // The root projects insert centers. Still check local route support,
-        // required sockets and clipping in the actual mounted frame.
-        visit_bridges(pose, cam, |point, _| bridge_point(cam, point).map(|_| ()))?;
+    screen(pose, cam, playback, &covers)?;
+    // Instances share the root clock, but each owns its links and cover pairs.
+    for (i, local) in &pose.instances {
+        check_group(local, cam.mounted(pose.satellites[*i]), playback)?;
     }
     // Coplanar engraving can share a rim unless an explicit layer order
     // forbids it. Nonparallel solid plates may not pierce each other.
@@ -129,15 +128,12 @@ fn check_group(pose: &crate::Pose, cam: Camera, root: bool) -> Result<(), &'stat
     Ok(())
 }
 
-fn bridge_point(cam: Camera, point: Vec3) -> Result<Vec3, &'static str> {
-    let q = cam.clip(point);
-    if q.x.abs().max(q.y.abs()) >= q.w {
-        return Err("clipped bridge");
-    }
-    Ok(q.xyw())
-}
-
-fn screen(pose: &crate::Pose, cam: Camera, covers: &[[usize; 2]]) -> Result<(), &'static str> {
+fn screen(
+    pose: &crate::Pose,
+    cam: Camera,
+    playback: Playback,
+    covers: &[[usize; 2]],
+) -> Result<(), &'static str> {
     let half = Vec2::from(POSTER_SIZE.map(|v| v as f32)) * 0.5;
     for (motif, &ring) in pose.formation.motifs().zip(&pose.rings) {
         if let rig::Motif::Drawing(drawing) = motif {
@@ -157,57 +153,68 @@ fn screen(pose: &crate::Pose, cam: Camera, covers: &[[usize; 2]]) -> Result<(), 
             }
         }
     }
-    let mut marks = Vec::new();
+    // Covers name direct seats. Bridges connect to physical centers.
+    let mut footprints = Vec::new();
+    let mut centers = Vec::new();
     for (i, &disc) in pose.satellites.iter().enumerate() {
-        let prior = marks.len();
-        let mut mark = |plate: Mat3, reach: f32, seat: Option<usize>| {
-            if !crate::geometry::in_frame(plate, POSTER_SIZE) {
-                return Err("clipped seat");
-            }
+        // Siblings within an instance are checked in their own frame.
+        let prior = footprints.len();
+        let mut mark = |plate: Mat3, seat: Option<usize>| {
             let center = plate.z_axis.truncate() * half / plate.z_axis.z;
-            let swept = plate * Mat3::from_scale(Vec2::splat(reach / INK));
-            for &(other, p, _, previous) in &marks[..prior] {
+            for &(other, p, previous) in &footprints[..prior] {
                 if let (Some(a), Some(b)) = (previous, seat)
                     && covers.contains(&[a, b])
                 {
                     continue;
                 }
                 let axis: Vec2 = center - other;
-                if axis == Vec2::ZERO || extent(p, axis * half) + extent(swept, -axis * half) > 0. {
+                if axis == Vec2::ZERO || extent(p, axis * half) + extent(plate, -axis * half) > 0. {
                     return Err("occluded center");
                 }
             }
-            marks.push((center, swept, plate.inverse(), seat));
+            footprints.push((center, plate, seat));
             Ok(())
         };
-        let inserts = pose
-            .instances
-            .iter()
-            .filter(|(index, _)| *index == i)
-            .flat_map(|(_, local)| &local.satellites);
-        if pose.formation.playback() == Playback::Static {
-            // Compare against other groups only. A stationary insert protects
-            // its actual position, including against bridges across its rim.
-            mark(cam.plate(disc), INK, Some(i))?;
-            for &insert in inserts {
-                mark(cam.mounted(disc).plate(insert), INK, None)?;
+        let plate = cam.plate(disc);
+        if !crate::geometry::in_frame(plate, POSTER_SIZE) {
+            return Err("clipped seat");
+        }
+        mark(plate, Some(i))?;
+        centers.push((plate.inverse(), Some(i)));
+        let Some((_, local)) = pose.instances.iter().find(|(index, _)| *index == i) else {
+            continue;
+        };
+        if playback == Playback::Static {
+            let mounted = cam.mounted(disc);
+            for &insert in &local.satellites {
+                let plate = mounted.plate(insert);
+                mark(plate, None)?;
+                // A raised concentric ornament shares the center socket.
+                let concentric = insert.center.truncate().length() <= crate::geometry::COPLANAR;
+                centers.push((plate.inverse(), concentric.then_some(i)));
             }
-        } else {
-            // The preset rotates through every bearing of the mounted group.
-            let reach = inserts
-                .map(|d| d.center.truncate().length() + INK * d.radius)
-                .fold(INK, f32::max);
-            mark(cam.plate(disc), reach, Some(i))?;
+        } else if let Some(reach) = local
+            .satellites
+            .iter()
+            .map(|d| d.center.truncate().length() + INK * d.radius)
+            .reduce(f32::max)
+        {
+            // The rotating inserts sweep concentric discs. Their union is
+            // protected independently even inside the parent's own ink.
+            mark(plate * Mat3::from_scale(Vec2::splat(reach / INK)), None)?;
         }
     }
 
     visit_bridges(pose, cam, |point, sockets| {
-        let q = bridge_point(cam, point)?;
-        for (_, _, m, seat) in &marks {
-            if seat.is_some() && sockets.contains(seat) {
+        let q = cam.clip(point);
+        if q.x.abs().max(q.y.abs()) >= q.w {
+            return Err("clipped bridge");
+        }
+        for &(inverse, endpoint) in &centers {
+            if endpoint.is_some() && sockets.contains(&endpoint) {
                 continue;
             }
-            let local = *m * q;
+            let local = inverse * q.xyw();
             if local.truncate().length_squared() < (local.z * INK).powi(2) {
                 return Err("bridge through center");
             }
@@ -363,7 +370,8 @@ fn inspect_original_candidates_even_when_an_earlier_pick_now_passes() {
         (15, 42, None),
     ] {
         let (_, score) = cluster(seed, index, Playback::Lunar);
-        let projected = |pose: &crate::Pose| screen(pose, Camera::new(pose, POSTER_SIZE), &[]);
+        let projected =
+            |pose: &crate::Pose| screen(pose, Camera::new(pose, POSTER_SIZE), Playback::Lunar, &[]);
         assert_eq!(lunar_views(&score, projected).err(), expected, "{seed}");
         // In 98 the plates cross before the clipping view is reached.
         assert_eq!(
@@ -397,6 +405,17 @@ mod admission {
 
     fn rejection(layout: &Value) -> Option<&'static str> {
         inspect(&parse(layout)).err()
+    }
+
+    fn check_standalone_and_mounted(layout: &Value, expected: Option<&str>) {
+        assert_eq!(rejection(layout), expected);
+        let mut nested = dial(6);
+        nested["playback"] = json!("static");
+        // The static parent freezes even a lunar instance.
+        let mut local = layout.clone();
+        local["playback"] = json!("lunar");
+        mount(&mut nested, "island", Vec2::ZERO, 0.65, 0., Some(local));
+        assert_eq!(rejection(&nested), expected);
     }
 
     #[test]
@@ -521,9 +540,9 @@ mod admission {
         layout["playback"] = json!("static");
         mount(&mut layout, "outer", Vec2::ZERO, 0.55, 0., None);
         mount(&mut layout, "inset", Vec2::ZERO, 0.18, 0.1, None);
-        assert_eq!(rejection(&layout), Some("occluded center"));
+        check_standalone_and_mounted(&layout, Some("occluded center"));
         layout["relations"] = json!([{"cover":["inset","outer"]}]);
-        assert_eq!(rejection(&layout), None);
+        check_standalone_and_mounted(&layout, None);
         layout["children"].as_array_mut().unwrap().reverse();
         assert_eq!(rejection(&layout), None);
         layout["children"][0]["offset"][2] = json!(-0.1);
@@ -544,8 +563,32 @@ mod admission {
         mount(&mut layout, "a", Vec2::NEG_X * 0.43, 0.4, 0., Some(local))["speed"] = json!(1.);
         mount(&mut layout, "b", Vec2::X * 0.43, 0.4, 0., None);
         layout["relations"] = json!([{"cover":["a","b"]}]);
+        let pose = parse(&layout).initial_pose();
+        let cam = Camera::new(&pose, POSTER_SIZE);
+        assert_eq!(
+            cam.check_layer(pose.satellites[0], pose.satellites[1]),
+            Ok(false)
+        );
         assert_eq!(rejection(&layout), Some("occluded center"));
         layout["playback"] = json!("static");
+        check_standalone_and_mounted(&layout, None);
+    }
+
+    #[test]
+    fn cover_does_not_exempt_an_insert_inside_the_parent_ink() {
+        let mut local = dial(6);
+        mount(&mut local, "tip", Vec2::X * 0.5, 0.2, 0., None);
+        let mut layout = dial(6);
+        let a = mount(&mut layout, "a", Vec2::NEG_X * 0.45, 0.4, 0., Some(local));
+        a["speed"] = json!(std::f64::consts::TAU / rig::STATIC_TIME);
+        a["unfold"] = [[0.35, 0., 0.]; 4].into();
+        let b = mount(&mut layout, "b", Vec2::X * 0.45, 0.4, 0.2, None);
+        b["unfold"] = [[-0.35, 0., 0.]; 4].into();
+        layout["relations"] = json!([{"cover":["b","a"]}]);
+        assert_eq!(rejection(&layout), Some("occluded center"));
+        layout["children"].as_array_mut().unwrap().reverse();
+        assert_eq!(rejection(&layout), Some("occluded center"));
+        layout["formations"]["a"]["children"] = json!([]);
         assert_eq!(rejection(&layout), None);
     }
 
@@ -569,20 +612,22 @@ mod admission {
     fn center_connections_only_exempt_their_own_two_anchors() {
         let mut layout = dial(6);
         layout["playback"] = json!("static");
-        mount(&mut layout, "a", Vec2::NEG_X * 0.7, 0.2, 0., None);
+        // As in static 42, candidate 2, the endpoint contains a raised central ornament.
+        let mut end = dial(6);
+        mount(&mut end, "core", Vec2::ZERO, 0.22, 0.06, None);
+        mount(&mut layout, "a", Vec2::NEG_X * 0.7, 0.2, 0., Some(end));
         mount(&mut layout, "b", Vec2::X * 0.7, 0.2, 0., None);
         layout["links"] = json!([{"from":"a","to":"b","power":"always","route":{"beam":{}}}]);
-        assert_eq!(rejection(&layout), None);
+        check_standalone_and_mounted(&layout, None);
+        layout["formations"]["a"]["children"][0]["offset"][0] = json!(0.65);
+        check_standalone_and_mounted(&layout, Some("bridge through center"));
+        layout["formations"]["a"]["children"][0]["offset"][0] = json!(0.);
         mount(&mut layout, "c", Vec2::ZERO, 0.2, 0., None);
-        assert_eq!(rejection(&layout), Some("bridge through center"));
+        check_standalone_and_mounted(&layout, Some("bridge through center"));
         layout["links"][0]["route"]["beam"]["branches"] = json!([{"at":0.4,"to":"c"}]);
         assert_eq!(rejection(&layout), Some("unscreened route"));
         layout["links"][0]["route"] = json!({"arc":{"via":"c","width":0.02}});
-        assert_eq!(rejection(&layout), Some("unscreened route"));
-        let mut nested = dial(6);
-        nested["playback"] = json!("static");
-        mount(&mut nested, "island", Vec2::ZERO, 0.55, 0., Some(layout));
-        assert_eq!(rejection(&nested), Some("unscreened route"));
+        check_standalone_and_mounted(&layout, Some("unscreened route"));
     }
 
     #[test]
