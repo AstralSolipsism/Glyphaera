@@ -497,8 +497,14 @@ fn a_good_still_cannot_win_with_an_invalid_flight() -> Result<()> {
             .unwrap()
             > 0.
     );
-    let mut selected = Scene::from_formation(&Formation::parse(&cast.winner.config)?);
-    selected.set_forms(forms)?;
-    selected.set_rotation(Some(spin))?;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let (pack, selected) = native::forms(
+        &root.join("../../crates/draw/tests/fixture"),
+        42,
+        &root.join("examples/five.json"),
+        Some(&root.join("examples/spin.json")),
+    )?;
+    assert_eq!(pack.formation, Formation::parse(&cast.winner.config)?);
+    assert_eq!(selected.form_target(), Some("rest"));
     Ok(())
 }

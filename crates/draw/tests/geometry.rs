@@ -525,6 +525,12 @@ fn assembly_reverses_the_order_of_the_same_admitted_layouts() -> anyhow::Result<
     assert_eq!(selected.winner.index, 7);
     let tie = draw::compare(16, Playback::Static)?;
     assert_eq!(tie.winner.index, 0);
-    assert!(tie.trials.iter().all(|t| t.as_ref().unwrap().points > 0));
+    let points = tie.trials[0].as_ref().unwrap().points;
+    assert!(points > 0);
+    assert!(
+        tie.trials
+            .iter()
+            .all(|t| t.as_ref().unwrap().points == points)
+    );
     Ok(())
 }
