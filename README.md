@@ -333,6 +333,38 @@ scene.set_rotation(None)?; // 形态过渡继续
 cargo run --locked -p native --example forms | ffmpeg -f rawvideo -pix_fmt rgba -s 1344x960 -r 24 -i - -pix_fmt yuv420p target/forms.mp4
 ```
 
+### 由游戏时钟和事件驱动演出
+
+在同一份五态构图上换演出，再保持施法演出不变，换到种子 31。先按上文烘焙，逐条运行，Esc 退出。
+
+```sh
+ex=apps/native/examples
+cargo run --locked -p native -- target/glyphaera --show 30 "$ex/five.json" "$ex/ward.json" "$ex/spin.json"
+cargo run --locked -p native -- target/glyphaera --show 30 "$ex/five.json" "$ex/cast.json" "$ex/spin.json"
+cargo run --locked -p native -- target/glyphaera --show 31 "$ex/five.json" "$ex/cast.json" "$ex/spin.json"
+```
+
+- [结界](apps/native/examples/ward.json) 每 2 秒交替选择 rise 和 rest，循环播放。即使省略末尾的自转文件，计时仍有效。
+- [施法](apps/native/examples/cast.json) 按 C 蓄力，等多久都只会停在 rise 自转。按 R 释放，选中 fan 后 2 秒转向 lean。蓄力不足 1.5 秒时释放可观察途中改向。提前按 R 或长按重复输入不会预订下一次释放。
+- 窗口标题显示当前目标和下一目标。只需持续运动时继续用 `--forms 30 "$ex/one.json" "$ex/spin.json"`。
+
+游戏拿到上节挂好形态的场景后，用一个播放器推进时钟。每次传入距上次调用的时间和区间末尾的可选事件，同一时刻的后续事件传零时长。事件名由宿主约定，示例窗口把 C、R 分别映射到 charge、release。
+
+```rust
+let mut show: draw::Show = serde_json::from_slice(&show_json)?;
+show.tick(&mut scene, Duration::from_millis(500), Some("charge"))?;
+show.tick(&mut scene, Duration::from_millis(750), Some("release"))?;
+show.tick(&mut scene, Duration::from_secs(2), None)?;
+```
+
+`tick` 已推进场景，每帧只调用一次时钟推进逻辑。返回值表示有无触发。按序执行 `cues`，每项等待正整数毫秒 `after_ms` 或一个匹配的 `event`。从启动或上次选中目标起算，跨帧补齐到期项，同刻先处理计时。每个输入最多消费一次。末项后由 `repeat` 决定是否重来，默认结束。等待、结束和拒绝后仍可调用 `tick` 继续已有运动。形态文件决定姿态和合法路径。触发时若选取失败，返回步骤和原因，停止后续指令，保留原轨迹。例如将结界挂到 one.json，2 秒时会拒绝 still 到 rise。
+
+[固定时钟回放](apps/native/examples/show.rs) 在 0.25 秒先释放、0.50 秒蓄力、1.25 秒再次释放。结界忽略这三个事件。替换种子或演出文件即可复录。
+
+```sh
+cargo run --locked -p native --example show -- 30 apps/native/examples/cast.json | ffmpeg -f rawvideo -pix_fmt rgba -s 1344x960 -r 24 -i - -pix_fmt yuv420p -preset veryfast -crf 17 target/cast.mp4
+```
+
 ### 构图与官网预设
 
 在朔态平面上，生成器把直属盘和连桥在半径 0.70 以外占用的角度合并，用最长空段安排外缘。种子可选原骨架、变宽开弧或交角分舱。空段太窄时沿用原骨架。新轮廓共用首环的翻折平面，直属盘随折角抬升，让盘心保护区保持在框线前面。完成这些调整后再筛选。
