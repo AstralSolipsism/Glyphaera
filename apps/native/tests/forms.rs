@@ -286,3 +286,39 @@ fn vesper_releases_with_inherited_velocity() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn zenith_keeps_both_clearances_during_a_release() -> Result<()> {
+    let score = Formation::parse(include_bytes!("../examples/zenith.json"))?;
+    let graph = include_str!("../examples/ascend.json");
+    let mut scene = Scene::from_formation(&score);
+    scene.set_rotation(Some(serde_json::from_str(SPIN)?))?;
+    // Halfway, near the farthest inherited control point, and settled.
+    for charge in [0.75, 1.15, 1.5] {
+        scene.set_forms(serde_json::from_str(graph)?)?;
+        scene.select_form("rise")?;
+        scene.advance(charge);
+        let folded = scene.pose().satellites[1];
+        scene.select_form("fan")?;
+        for step in 0..=84 {
+            if step == 48 {
+                scene.select_form("lean")?;
+            }
+            let pose = scene.pose();
+            let root = pose.rings[0];
+            let normal = root.rotation.mul_vec3([0., 0., 1.].into());
+            let [dais, rose] = [0, 1].map(|i| {
+                let d = pose.satellites[i];
+                let height = normal.dot(d.center - root.center);
+                let extent = normal.dot(d.point([0., d.radius].into()) - d.center).abs();
+                (height - extent, height + extent)
+            });
+            assert!(dais.0 > 0. && rose.0 > dais.1);
+            if step == 36 {
+                assert!(pose.satellites[1].center.y - folded.center.y > 0.35);
+            }
+            scene.advance(1. / 24.);
+        }
+    }
+    Ok(())
+}

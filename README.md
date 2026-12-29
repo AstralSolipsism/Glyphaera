@@ -280,7 +280,7 @@ for entry in draw::candidates(42, draw::Playback::Static).take(3) {
 | `{"orthogonal_rims":["meridian","crown"]}` | 两环各有单一居中无填充圆周。要求同心正交且有效半径不同，等径时在公共直径两端相交。只验中心线。 |
 | `{"cover":["inset","outer"]}` | 手编构型可指定前后实盘，验证无穿透及投影层序后才允许这对盘心遮挡。保持其他盘和插入座的保护。 |
 
-投影检查使用 1344 × 960。静态只查实际定帧，四态再从每态收束到归平等时取九点，各看偏航两端。检查根绘图路径中心线和盘缘，盘缘留 2 像素。保护区取盘半径的 68%，按投影连心线检查间隙，四态计入子盘自转扫掠。共面盘缘允许交叠，异面直属实盘沿公共交线验穿透。切向双轨、直梁中线与双轨各取 41 点，中心梁和接圈梁仅豁免自己的端盘。接圈梁仍查失活、倒向与中点遮挡。
+投影检查使用 1344 × 960。静态只查实际定帧，四态再从每态收束到归平等时取九点，各看偏航两端。检查根绘图路径中心线和盘缘，盘缘留 2 像素。保护区取盘半径的 68%，按投影连心线检查间隙，四态计入子盘自转扫掠。共面盘缘允许交叠，异面直属实盘沿公共交线验穿透。切向双轨、弧肋双轨、直梁中线与双轨各取 41 点，中心梁和接圈梁仅豁免自己的端盘。接圈梁仍查失活、倒向与中点遮挡。
 
 `unscreened` 表示缺少可判定的几何或检查能力，例如分支梁、Arc 桥、用实心区域声明空环。此类候选不入选。检查只覆盖指定关系和采样时刻，不保证连续区间、任意遮罩与孔槽、跨实例穿插、线宽光晕或自定义视角。
 
@@ -397,7 +397,23 @@ show.tick(&mut scene, Duration::from_secs(2), None)?;
 cargo run --locked -p native --example show -- 30 apps/native/examples/cast.json | ffmpeg -f rawvideo -pix_fmt rgba -s 1344x960 -r 24 -i - -pix_fmt yuv420p -preset veryfast -crf 17 target/cast.mp4
 ```
 
-### 暮衡 · 错层盘桥
+### 星阙 · 错层盘桥
+
+烘焙后打开[星阙](apps/native/examples/zenith.json)，按 C 蓄力，约 0.75 秒后按 R。正上方的竖桥接到金盘的 0.78 倍半径处，横梁从盘后穿过。金盘抬升转正时，两侧弧肋撑开，露出下方的冷色字盘。用 [ascend.json](apps/native/examples/ascend.json) 调整翻折、升降和过渡时间。
+
+```sh
+ex=apps/native/examples
+cargo run --locked -p native -- target/glyphaera --show "$ex/zenith.json" "$ex/ascend.json" "$ex/cast.json" "$ex/spin.json"
+cargo run --locked -p native --example show -- "$ex/zenith.json" "$ex/cast.json" "$ex/ascend.json" 78 | ffmpeg -f rawvideo -pix_fmt rgba -s 1344x960 -r 24 -i - -pix_fmt yuv420p target/zenith-side.mp4
+```
+
+录正面把 78 改为 0。去饰时给各层的 `drawing` 打开 `wireframe`，移除各层 `style`，录制角度后加 `--ink`。保留同一份形态图、盘位和接点。
+
+- `route.rib` 以两端盘缘的角度对 `from_deg`、`to_deg` 指定左右轨各自的接点。每对角度差的绝对值须在 0° 与 180° 之间，跨零可写成 `[-20, 15]`。两轨沿起端朝外的半径共同弯曲，`bow` 为中点弓高与两端弦心距离的比值。翻折带动接点，铭文自转不带动接点。装配时按轨间投影宽度淡入内拱与翼纹。
+- `drawing.intensity` 调整该环墨色与发光强度，默认 1，遮罩保持原有不透明度。`children[].focus` 指定盘心光点最大半径占比，默认 0，随盘面法线接近构型 Z 轴而增强。两项范围均为 0 到 1。这里的轴线、开弧、花瓣、配色和起落节奏由配置指定。
+- 帧间检查沿底弧法线，取底弧半径 0.96 为局部单位。沿用上文继承速度的 1.22 倍控制点上界，金盘和字盘的相对底弧折角绝对值分别至多 57°、6.1°，盘心高度差至少 0.57，字盘中心高度至少 0.18。两盘间隙至少为 `0.96 × (0.57 − 0.45 sin(57°) − 1.1 sin(6.1°)) > 0.0726`，字盘与底弧至少相隔 `0.96 × (0.18 − 1.1 sin(6.1°)) > 0.0605`。仅覆盖本构型静止起步、任意一次蓄力释放、展开停稳后的回落。此界只用于盘面，弧肋按 40 段采样，边饰、桥宽、极短冲突仍需复看。
+
+### 暮衡 · 盘桥回归
 
 烘焙图集后，`--forms` 和 `--show` 的种子位也可填静态构型路径。运行[暮衡](apps/native/examples/vesper.json)，按 C 蓄力，约 0.75 秒后按 R。右下双轨从主盘内圈接往锁盘，上方横梁从主盘背后经过。下列第二条命令按上述施法时钟录制正面，将最后的 0 换成 78 可录侧视，角度后加 `--ink` 可关闭光点与泛光。
 

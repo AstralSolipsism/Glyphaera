@@ -555,6 +555,19 @@ impl Pen<'_> {
             }
             self.intaglio(concentric(d, 0.68, 1.), seal);
         }
+        if child.focus > 0. {
+            // The engraving opens toward local +Z. Keep a grazing glint
+            // while folded, independent of the viewing camera and spin.
+            let normal = d.rotation * Vec3::Z;
+            let power = 0.2 + 0.8 * normal.z.abs().powi(3);
+            let warm = (self.style == Some(rig::Style::Amber)) as u8 as f32;
+            self.point_light(
+                d.center,
+                d.radius * child.focus * power.sqrt(),
+                d.opacity * power.sqrt(),
+                [super::FLARE, warm, warm * power, 0.],
+            );
+        }
         if let Some(tip) = &child.finial {
             let a = d.spin + tip.angle;
             let center = polar(a, 1.12 * d.radius);

@@ -522,13 +522,18 @@ fn clearance(
         }
         for (link, route) in pose.routes() {
             let mut add = |p| rails.push((project(camera, p), link.weight));
-            let steps = (0..=40).map(|i| i as f32 / 40.);
+            let steps = crate::geometry::rail_steps();
             match route {
                 rig::Route::Tangent => {
                     let bridge = crate::Bridge::arc(link.start, link.end, link.bend);
                     for t in steps {
                         let [a, b] = bridge.rails(t);
                         add(a.midpoint(b));
+                    }
+                }
+                rig::Route::Rib(spec) => {
+                    for p in steps.flat_map(crate::geometry::rib(link, spec)) {
+                        add(p);
                     }
                 }
                 rig::Route::Beam { rim, .. } => {

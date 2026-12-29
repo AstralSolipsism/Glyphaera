@@ -124,6 +124,8 @@ pub enum Style {
 pub struct Drawing {
     #[serde(default)]
     pub wireframe: bool,
+    /// Scale pigment and emission together without weakening an opaque mask.
+    pub intensity: Option<f32>,
     /// Reserve the outer fifth for a border, leaving the interior paths intact.
     #[serde(default)]
     pub border: bool,
@@ -258,6 +260,10 @@ impl Drawing {
         ensure!(
             !self.regions.is_empty() || !self.paths.is_empty(),
             "empty drawing"
+        );
+        ensure!(
+            self.intensity.is_none_or(|k| (0.0..=1.0).contains(&k)),
+            "invalid drawing intensity"
         );
         for region in &self.regions {
             ensure!(
@@ -455,6 +461,9 @@ pub struct Child {
     pub seal: Option<String>,
     pub tile: Option<String>,
     pub finial: Option<Finial>,
+    /// Center light radius in seat units when unfolded.
+    #[serde(default)]
+    pub focus: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
@@ -514,6 +523,17 @@ impl Default for Rim {
     }
 }
 
+/// A pair of rails joining two rim intervals. Each interval is in the
+/// unspun local frame, so spinning the engraving leaves its supports fixed.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rib {
+    pub from_deg: [f32; 2],
+    pub to_deg: [f32; 2],
+    /// Sag along the first rim's outward radius, in fractions of the span.
+    pub bow: f32,
+}
+
 #[derive(Debug, Default, PartialEq, Deserialize)]
 #[serde(
     deny_unknown_fields,
@@ -523,6 +543,7 @@ impl Default for Rim {
 pub enum Route<T> {
     #[default]
     Tangent,
+    Rib(Rib),
     Beam {
         #[serde(default)]
         gauge: f32,
@@ -609,6 +630,11 @@ impl TryFrom<Layout> for Formation {
                 child.parent
             );
             ensure!(child.scale > 0., "invalid scale for {}", child.id);
+            ensure!(
+                (0.0..=1.0).contains(&child.focus),
+                "invalid focus for {}",
+                child.id
+            );
             if let Face::Open { gap_deg } = child.face {
                 ensure!(
                     gap_deg > 0. && gap_deg < 360.,
@@ -674,6 +700,10 @@ impl TryFrom<Layout> for Formation {
                             .iter()
                             .all(|b| b.at > 0. && b.at < 1. && mounts.contains_key(&b.to))
                 }
+                Route::Rib(r) => [r.from_deg, r.to_deg].iter().all(|[a, b]| {
+                    let span = (b - a).abs();
+                    span > 0. && span < 180.
+                }),
                 Route::Arc { via, width } => {
                     *width > 0. && mounts.contains_key(via) && via != &link.from && via != &link.to
                 }
