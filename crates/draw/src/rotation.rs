@@ -31,28 +31,34 @@ impl Rotation {
         }
     }
 
-    fn validate(self, base: &Pose) -> Result<()> {
+    pub(super) fn steps(self) -> usize {
+        120 * usize::from(self.primary.unsigned_abs().max(self.others.unsigned_abs()))
+    }
+
+    pub(super) fn validate(self, base: &Pose) -> Result<()> {
         ensure!(
             base.formation.playback() == Playback::Static,
             "rotation requires static playback"
         );
-        let turns = self.primary.unsigned_abs().max(self.others.unsigned_abs());
         ensure!(
             self.period.is_finite() && self.period > 0.,
             "expected a positive finite period"
         );
         let mut pose = base.clone();
         // Sample the fastest seat at intervals of at most three degrees.
-        let steps = 120 * usize::from(turns);
+        let steps = self.steps();
         for step in 0..steps {
             pose.satellites.clone_from(&base.satellites);
             self.apply(&mut pose, step as f64 / steps as f64);
-            quality::check(&pose)
-                .map_err(|reason| anyhow::anyhow!("{reason} at {step}/{steps}"))?;
-            readable(&pose, Camera::new(&pose, POSTER_SIZE))?;
+            check(&pose).map_err(|reason| anyhow::anyhow!("{reason} at {step}/{steps}"))?;
         }
         Ok(())
     }
+}
+
+pub(super) fn check(pose: &Pose) -> Result<()> {
+    quality::check(pose).map_err(anyhow::Error::msg)?;
+    readable(pose, Camera::new(pose, POSTER_SIZE))
 }
 
 fn readable(pose: &Pose, camera: Camera) -> Result<()> {
@@ -71,7 +77,12 @@ fn readable(pose: &Pose, camera: Camera) -> Result<()> {
 impl Scene {
     /// Restart from the saved frame, leaving the running scene intact on error.
     pub fn set_rotation(&mut self, rotation: Option<Rotation>) -> Result<()> {
-        if let Some(r) = rotation {
+        if let Some(p) = &self.frame().forms {
+            p.validate(
+                self.0.world().resource::<rig::Rig>(),
+                rotation.map(|r| (r, 0.)),
+            )?;
+        } else if let Some(r) = rotation {
             r.validate(&self.pose().formation.initial_pose())?;
         }
         self.0.world_mut().resource_mut::<Frame>().rotation = rotation.map(|r| (r, 0.));

@@ -1,0 +1,7 @@
+{
+  "initial": "rest", "redirect": "settled", "seconds": 1.5,
+  "forms": {
+    "rest": {"to": ["rise"]},
+    "rise": {"offsets": {"node0": [0, 0, 0.18, -22]}, "to": ["rest"]}
+  }
+}

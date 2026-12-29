@@ -300,6 +300,39 @@ cargo run --locked -p native --example rotation -- target/glyphaera 30 apps/nati
 
 安装时按最快盘每 3° 采样一周期，在定帧尺寸复查画边、盘心遮挡、桥路和各层 48 px 细节门槛。采样不能排除两点之间的短暂冲突。6 号主盘正转一圈、其余反转两圈时，桥路穿入旋转子盘的中心保护区。调用返回错误，旧运动和时钟继续，游戏可自行换参数或停用，构图不会重抽。
 
+### 自定义形态与途中改向
+
+先烘焙图集。以下入口用静态种子 30，按 **← / →** 浏览可达名称，按 **Enter** 直接选定。窗口标题显示所选目标或拒绝原因。把 `five.json` 换成 `one.json` 或 `two.json` 可试单态和双向切换。省略末尾的 `spin.json` 即停用持续自转。
+
+```sh
+ex=apps/native/examples
+cargo run --locked -p native -- target/glyphaera --forms 30 "$ex/five.json" "$ex/spin.json"
+```
+
+[五态配置](apps/native/examples/five.json) 的 `initial` 指定起点，`seconds` 是每次过渡的秒数。`forms` 以形态名为键。每个形态只写相对静态构图的 `offsets`，按直属子阵 ID 覆盖 `[x, y, z, fold_deg]`。位移以父盘半径为单位，附加角绕原铰轴翻折，未写的盘沿用静态姿态。`to` 列出单向出边，互相列出即可逆，省略表示无出边。添加形态只需增加一个条目和指向它的边。
+
+- `redirect: "target"` 按当前目标判定。由 rest 前往 rise 途中可选 fan，不能选 lean。
+- `redirect: "settled"` 按上次抵达的形态判定。同一时刻可选 lean，不能选 fan。途中返回 rest 需要 rise 声明返回边。
+- 改向继承当前位姿与速度，重复目标不延长过渡。拒绝切换或替换时旧轨迹和运动时钟继续。游戏可用 `form_names()`、`form_target()` 查询名称和当前目标。
+
+```rust
+let mut scene = draw::Scene::from_formation(&pack.formation);
+scene.set_forms(serde_json::from_slice(&forms_json)?)?;
+scene.set_rotation(Some(serde_json::from_slice(&spin_json)?))?;
+scene.select_form("rise")?;
+scene.advance(0.75);
+scene.select_form("fan")?;
+scene.set_rotation(None)?; // 形态过渡继续
+```
+
+安装时从起点遍历可达姿态和声明的边。选取目标时用当时的速度和自转进度重查实际路径。检查沿用画边、盘心、桥路与 48 px 细节门槛，装饰随挂点继续按净空淡出。稳态自转按最快盘每 3° 采样，过渡至少分 24 段，按转速加密到最多一周期的采样数。离散采样可能漏掉短暂冲突，尤其在一次过渡跨多个周期时。30 号 lean 改成 28° 后单独切换可用，叠加示例自转会触发细节门槛。
+
+[原速录制](apps/native/examples/forms.rs) 以固定时钟渲染 6 秒，0.50 秒选 rise，1.25 秒改向 fan，3.25 秒选 lean。
+
+```sh
+cargo run --locked -p native --example forms | ffmpeg -f rawvideo -pix_fmt rgba -s 1344x960 -r 24 -i - -pix_fmt yuv420p target/forms.mp4
+```
+
 ### 构图与官网预设
 
 在朔态平面上，生成器把直属盘和连桥在半径 0.70 以外占用的角度合并，用最长空段安排外缘。种子可选原骨架、变宽开弧或交角分舱。空段太窄时沿用原骨架。新轮廓共用首环的翻折平面，直属盘随折角抬升，让盘心保护区保持在框线前面。完成这些调整后再筛选。

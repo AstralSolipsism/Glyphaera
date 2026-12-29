@@ -51,20 +51,20 @@ fn positive_radius(radius: f32, minimum: f32) -> f32 {
 // Blend directly between destinations, even when skipping phases.
 // A redirect inherits the current weights and their Hermite derivatives.
 #[derive(Clone, Copy, PartialEq)]
-struct Track {
-    position: Vec4,
+pub struct Track {
+    pub position: Vec4,
     velocity: Vec4,
 }
 
 impl Track {
-    fn at(position: Vec4) -> Self {
+    pub fn at(position: Vec4) -> Self {
         Self {
             position,
             velocity: Vec4::ZERO,
         }
     }
 
-    fn towards(self, end: Vec4, t: f64, duration: f64) -> Self {
+    pub fn towards(self, end: Vec4, t: f64, duration: f64) -> Self {
         let u = (t / duration) as f32;
         let v = 1. - u;
         let delta = end - self.position;
@@ -186,6 +186,11 @@ impl Rig {
     }
 
     pub fn pose(&self, now: f64) -> Pose {
+        self.pose_with_offsets(now, &[])
+    }
+
+    /// Parent-local XYZ and extra hinge angle in degrees, in child order.
+    pub fn pose_with_offsets(&self, now: f64, offsets: &[Vec4]) -> Pose {
         let now = match self.formation.playback() {
             Playback::Static => STATIC_TIME,
             Playback::Lunar => now,
@@ -194,7 +199,7 @@ impl Rig {
         // references. A collapsed seat still participates in the parent's links.
         let mut remaining = INSTANCE_PLANES;
         self.formation
-            .evaluate(now, self.target, self.sample(now), &mut remaining)
+            .evaluate(now, self.target, self.sample(now), &mut remaining, offsets)
     }
 }
 
@@ -204,7 +209,14 @@ impl Formation {
         Rig::with_formation(Phase::New, self.clone()).pose(STATIC_TIME)
     }
 
-    fn evaluate(&self, now: f64, target: Phase, sample: Sample, remaining: &mut usize) -> Pose {
+    fn evaluate(
+        &self,
+        now: f64,
+        target: Phase,
+        sample: Sample,
+        remaining: &mut usize,
+        offsets: &[Vec4],
+    ) -> Pose {
         let crests = sample.crests.position.clamp(Vec4::ZERO, Vec4::ONE);
         let extrude = crests.element_sum();
         let layout = sample.layout.position;
@@ -353,7 +365,7 @@ impl Formation {
             mask: 0.8,
         };
         pose.satellites.reserve(data.children.len());
-        for child in &data.children {
+        for (i, child) in data.children.iter().enumerate() {
             let parent = pose.mount(&child.parent);
             // Orbit carries the hinge, not the engraving or the flat bridge frame.
             let bearing = parent.spin + time * child.orbit_speed;
@@ -370,11 +382,14 @@ impl Formation {
             for (delta, weight) in child.unfold.iter().zip(pose.crests) {
                 local += Vec3::from_array(*delta) * weight;
             }
+            let extra = offsets.get(i).copied().unwrap_or_default();
+            local += extra.truncate();
             let offset = Vec2::from_angle(bearing)
                 .rotate(local.truncate())
                 .extend(local.z);
             let fold = child.fold_deg.to_radians() * extrude
-                + crests.dot(child.fold_delta_deg.into()).to_radians();
+                + crests.dot(child.fold_delta_deg.into()).to_radians()
+                + extra.w.to_radians();
             pose.satellites.push(Disc {
                 center: parent.center + parent.rotation * (offset * parent.radius),
                 rotation: parent.rotation * Quat::from_axis_angle(axis.extend(0.), fold),
@@ -396,7 +411,7 @@ impl Formation {
                 let time = now * f64::from(instance.rate.unwrap_or(1.));
                 pose.instances.push((
                     pose.satellites.len() - 1,
-                    local.evaluate(time, target, sample, remaining),
+                    local.evaluate(time, target, sample, remaining, &[]),
                 ));
             }
         }
