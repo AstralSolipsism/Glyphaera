@@ -7,7 +7,7 @@ pub(super) const REGION: f32 = 19.;
 const REVERSE: f32 = 22.;
 const CARVED: f32 = 23.;
 const TRACK: f32 = 24.;
-const BORDER_SCALE: f32 = 0.8;
+pub(crate) const BORDER_SCALE: f32 = 0.8;
 const LOBE_STEPS: usize = 48;
 
 #[derive(Clone, Copy)]
@@ -152,6 +152,11 @@ fn gear(edges: &mut Vec<[Vec2; 2]>, center: Vec2, teeth: u8, module: f32, angle:
         }
     }
     edges.push([center, center + polar(angle, root * module * 0.8)]);
+}
+
+/// The same center lines as the drawing pass, before masking and weaving.
+pub(crate) fn edges(path: &Path, pose: &Pose) -> Vec<[Vec2; 2]> {
+    Stroke::sample(path, pose).edges
 }
 
 struct Stroke {
