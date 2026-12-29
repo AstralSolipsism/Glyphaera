@@ -371,6 +371,25 @@ show.tick(&mut scene, Duration::from_secs(2), None)?;
 cargo run --locked -p native --example show -- 30 apps/native/examples/cast.json | ffmpeg -f rawvideo -pix_fmt rgba -s 1344x960 -r 24 -i - -pix_fmt yuv420p -preset veryfast -crf 17 target/cast.mp4
 ```
 
+### 潮冠 · 镶嵌套环
+
+[潮冠](apps/native/examples/coronet.json)把旋转的八瓣花嵌在冰蓝底盘上。按 C，花盘沿槽向内收，左右两枚金环下沉。约 0.75 秒后按 R，双环继承速度再翻起。看蓝色后弧从孔中露出、在金壁处中断。调[行程和折角](apps/native/examples/surge.json)时，花槽跟随挂盘。
+
+```sh
+cargo run --locked -p bake
+ex=apps/native/examples
+cargo run --locked -p native -- target/glyphaera --show "$ex/coronet.json" "$ex/surge.json" "$ex/cast.json" "$ex/spin.json"
+cargo run --locked -p native --example show -- "$ex/coronet.json" "$ex/cast.json" "$ex/surge.json" 0 --ink | ffmpeg -f rawvideo -pix_fmt rgba -s 1344x960 -r 24 -i - -pix_fmt yuv420p target/coronet-ink.mp4
+```
+
+末行去掉 `--ink` 可录成品，偏航 0° 改为 55° 看侧视，78° 看近掠射。1.25 秒提前释放，2.75 秒展开，3.25 秒开始回落，4.75 秒归位。去饰方法同下节。
+
+- `rings[].motif.drawing.sockets` 把挂盘名映射到大于 1 的槽半径倍率。例 `{"bloom":1.13}` 沿底盘法线投下花盘中心，在底盘上画出 1.13 倍花盘半径的暗槽，收住底纹和发光。装配字带按整字留边。槽底也会遮住更深的线条，透景孔不设槽底。
+- `children[].face` 可写 `{"annulus":{"inner":0.704}}`，孔径占比须大于 0 且小于 1。内外缘之间遮挡后景。静态构型的形态检查保留整环画边，允许投影重叠。直属环与实体盘或另一环按零厚度面检查，共面比较径向范围，异面从交线弦段扣除孔内区间。形态的 `front_of` 仅接受两个 `plate`，开弧和带孔环不能借实盘指定层序。
+- 帧间下界沿用上文的 1.22 倍控制点。以底盘为局部坐标，取 rest、rest 加 1.22 倍 rise 偏移、fan 三点的 `0.894 × (z − r |θ|)` 最小值，θ 为相对底盘的弧度。花盘距底盘大于 0.0057，双环大于 0.0600。后弧在 −0.036654，离双环大于 0.0966。仅覆盖本构型静止起步、任意时刻单次释放、展开停稳再回落的这些盘面。其他路径的离散检查可能漏掉短暂相交，边饰和侧视可读性需另看。
+
+运行 `cargo test --locked -p native --test forms coronet`。单独删掉 `sockets.bloom` 会露出底纹，将 `west.face` 改成 `"plate"` 会封孔。这两项以关泛光的原生回读检查。将形态 `rise` 换成 `{"offsets":{"west":[0,0,-0.49,-19]}}`，起止盘面分离，途中切入环壁，挂载时拒绝。
+
 ### 星阙 · 错层盘桥
 
 烘焙后打开[星阙](apps/native/examples/zenith.json)，按 C 蓄力，约 0.75 秒后按 R。正上方的竖桥接到金盘的 0.78 倍半径处，横梁从盘后穿过。金盘抬升转正时，两侧弧肋撑开，露出下方的冷色字盘。用 [ascend.json](apps/native/examples/ascend.json) 调整翻折、升降和过渡时间。
