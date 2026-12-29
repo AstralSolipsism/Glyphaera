@@ -446,6 +446,8 @@ pub enum Route<T> {
         #[serde(default)]
         gauge: f32,
         #[serde(default)]
+        rim: bool,
+        #[serde(default)]
         branches: Vec<Branch<T>>,
     },
     Arc {
@@ -575,8 +577,13 @@ impl TryFrom<Layout> for Formation {
                 Route::Tangent => [link.bend, link.bend + link.shell_add]
                     .iter()
                     .all(|b| (0.0..=FRAC_PI_2).contains(b)),
-                Route::Beam { gauge, branches } => {
+                Route::Beam {
+                    gauge,
+                    branches,
+                    rim,
+                } => {
                     *gauge >= 0.
+                        && (!rim || branches.is_empty())
                         && branches
                             .iter()
                             .all(|b| b.at > 0. && b.at < 1. && mounts.contains_key(&b.to))

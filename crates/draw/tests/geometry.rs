@@ -312,24 +312,27 @@ fn seeded_scores_replay_and_keep_inscriptions_clear() -> anyhow::Result<()> {
                 let q = cam.clip(p);
                 q.truncate().truncate() * half / q.w
             };
-            let mut marks = Vec::new();
+            let mut marks: Vec<(Vec2, [Vec2; 32])> = Vec::new();
             for (child, disc) in children.iter().zip(&pose.satellites) {
                 let center = project(disc.center);
-                let mut radius = 0_f32;
-                for k in 0..16 {
-                    let dir = Vec2::from_angle(k as f32 * std::f32::consts::TAU / 16.);
+                let mut ink = [Vec2::ZERO; 32];
+                for (k, point) in ink.iter_mut().enumerate() {
+                    let dir = Vec2::from_angle(k as f32 * std::f32::consts::TAU / 32.);
                     let edge = project(disc.point(dir * disc.radius));
                     assert!(edge.abs().cmplt(half).all(), "{seed} {id:?} {}", child.id);
-                    radius = radius.max(center.distance(edge));
+                    *point = project(disc.point(dir * disc.radius * 0.68));
                 }
-                if child.seal.is_some() {
-                    // Protect the central engraving, allowing rim and lettering overlaps.
-                    let ink = radius * 0.68;
-                    for &(other, r) in &marks {
-                        assert!(center.distance(other) > ink + r, "{seed} {id:?}");
-                    }
-                    marks.push((center, ink));
+                // Independent polygon check on the projected engraving. The
+                // bounding circle also covers empty space beside a tilted disc.
+                for (c, other) in &marks {
+                    let axis: Vec2 = center - *c;
+                    let low = ink
+                        .iter()
+                        .map(|p| p.dot(axis))
+                        .fold(f32::INFINITY, f32::min);
+                    assert!(other.iter().all(|p| p.dot(axis) < low), "{seed} {id:?}");
                 }
+                marks.push((center, ink));
             }
             for (link, route) in pose.routes() {
                 if link.weight == 0. || !matches!(route, rig::Route::Tangent) {
@@ -341,7 +344,10 @@ fn seeded_scores_replay_and_keep_inscriptions_clear() -> anyhow::Result<()> {
                         let point = project(p);
                         assert!(point.abs().cmplt(half).all(), "{seed} {id:?}");
                         assert!(
-                            marks.iter().all(|&(c, r)| point.distance(c) > r),
+                            marks.iter().all(|(_, ink)| (0..ink.len()).any(|i| {
+                                let edge = ink[(i + 1) % ink.len()] - ink[i];
+                                edge.perp_dot(point - ink[i]) < 0.
+                            })),
                             "{seed} {id:?}"
                         );
                     }
@@ -358,8 +364,8 @@ fn screening_and_near_matches_do_not_rewrite_seeds() -> anyhow::Result<()> {
     let [a, b, c, d] = [
         draw::sample(2)?,
         draw::sample(3)?,
-        draw::sample(6)?,
-        draw::sample(7)?,
+        draw::sample(1)?,
+        draw::sample(28)?,
     ];
     assert_eq!(a.rejected.first(), Some(&"clipped seat"));
     assert_ne!(a.first_rejected.as_ref().unwrap(), &a.wire);
@@ -370,17 +376,17 @@ fn screening_and_near_matches_do_not_rewrite_seeds() -> anyhow::Result<()> {
     assert_ne!(first.links().len(), pose(&b).links().len());
     assert!(first.instances.iter().any(|(_, p)| p.instances.len() >= 2));
     assert!(c.skeleton.near(&d.skeleton) && d.skeleton.near(&c.skeleton));
-    let five = draw::sample(5)?;
+    let seven = draw::sample(7)?;
     for (left, right) in [
-        (&a, &b),    // Only the radius difference exceeds the limit.
-        (&b, &five), // Only the mean span difference exceeds the limit.
-        (&c, &five), // Different counts must reject in both directions.
+        (&a, &b),     // Only the radius difference exceeds the limit.
+        (&b, &seven), // Only the mean span difference exceeds the limit.
+        (&c, &seven), // Different counts must reject in both directions.
         (&a, &d),
     ] {
         assert!(!left.skeleton.near(&right.skeleton));
         assert!(!right.skeleton.near(&left.skeleton));
     }
-    for (seed, sample) in [(7, d), (6, c), (3, b), (2, a)] {
+    for (seed, sample) in [(28, d), (1, c), (3, b), (2, a)] {
         assert_eq!(draw::generate(seed)?, sample.config);
     }
     Ok(())

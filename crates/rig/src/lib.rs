@@ -24,7 +24,8 @@ pub enum Beat {
     Open,
 }
 
-const CLOSE: f64 = 0.95;
+pub const YAW: f32 = 0.14;
+pub const CLOSE: f64 = 0.95;
 const ARRANGE: f64 = 1.3;
 const OPEN: f64 = 1.35;
 const INSTANCE_PLANES: usize = 48;
@@ -323,7 +324,7 @@ impl Formation {
             split,
             seconds: time,
             tilt: mix(data.tilt_deg).to_radians(),
-            yaw: 0.14 * (time * 0.31).sin(),
+            yaw: YAW * (time * 0.31).sin(),
             arc: mix(data.arc_turns) * TAU,
             moon: light.dot(Vec4::new(0., 0.5, 0.75, 1.)).clamp(0., 1.),
             crests: crests.to_array(),
@@ -561,8 +562,13 @@ impl Pose {
         self.links().zip(self.formation.0.links.iter().map(|link| {
             match &link.route {
                 Route::Tangent => Route::Tangent,
-                Route::Beam { gauge, branches } => Route::Beam {
+                Route::Beam {
+                    gauge,
+                    branches,
+                    rim,
+                } => Route::Beam {
                     gauge: *gauge,
+                    rim: *rim,
                     branches: branches
                         .iter()
                         .map(|b| Branch {
