@@ -343,8 +343,11 @@ fn socket_occlusion_compares_both_depths_after_projection() {
     plate.rotation = bevy::math::Quat::IDENTITY;
     for z in [-0.3, 0.3] {
         plate.center = Vec3::Z * z;
-        assert!(camera.covers(plate, plate.center - Vec3::Z * 0.01));
-        assert!(!camera.covers(plate, plate.center + Vec3::Z * 0.01));
+        assert!(camera.covers(plate, 0., plate.center - Vec3::Z * 0.01));
+        assert!(!camera.covers(plate, 0., plate.center + Vec3::Z * 0.01));
+        let behind = plate.center - Vec3::Z * 0.01;
+        assert!(!camera.covers(plate, 0.5, behind));
+        assert!(camera.covers(plate, 0.5, behind + Vec3::X * plate.radius * 0.75));
     }
 }
 

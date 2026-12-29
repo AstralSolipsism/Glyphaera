@@ -110,6 +110,20 @@ pub(super) const INK: f32 = 0.68;
 pub(crate) fn check(pose: &crate::Pose) -> Result<(), &'static str> {
     let cam = Camera::new(pose, POSTER_SIZE);
     let half = Vec2::from(POSTER_SIZE.map(|v| v as f32)) * 0.5;
+    let first = pose.formation.chains().count();
+    let children = pose.formation.children();
+    let seats = &pose.satellites[first..];
+    for (i, child) in children.iter().enumerate() {
+        let Some(a) = child.face.bore() else { continue };
+        for (other, &seat) in children[..i].iter().zip(seats) {
+            if let Some(b) = other.face.bore()
+                && (a > 0. || b > 0.)
+                && crate::geometry::intersect(seats[i], seat, [a, b])
+            {
+                return Err("intersecting annulus");
+            }
+        }
+    }
     let mut marks = Vec::new();
     for (i, &disc) in pose.satellites.iter().enumerate() {
         let prior = marks.len();
@@ -123,6 +137,10 @@ pub(crate) fn check(pose: &crate::Pose) -> Result<(), &'static str> {
                         return Err("clipped seat");
                     }
                 }
+            }
+            // A bore has an outline to frame but no opaque center to reserve.
+            if reach == 0. {
+                return Ok(());
             }
             let center = plate.z_axis.truncate() * half / plate.z_axis.z;
             let swept = plate * Mat3::from_scale(Vec2::splat(reach / INK));
@@ -143,7 +161,9 @@ pub(crate) fn check(pose: &crate::Pose) -> Result<(), &'static str> {
         if pose.formation.playback() == Playback::Static {
             // Compare against other groups only. A stationary insert protects
             // its actual position, including against bridges across its rim.
-            mark(cam.plate(disc), INK)?;
+            let hollow =
+                i >= first && matches!(children[i - first].face, rig::Face::Annulus { .. });
+            mark(cam.plate(disc), if hollow { 0. } else { INK })?;
             for &insert in inserts {
                 mark(cam.mounted(disc).plate(insert), INK)?;
             }
@@ -216,7 +236,9 @@ pub(super) fn visit_bridges(
                         }
                         let seats = &pose.satellites[pose.formation.chains().count()..];
                         for (child, &plate) in pose.formation.children().iter().zip(seats) {
-                            if child.face == rig::Face::Plate && cam.covers(plate, a.midpoint(b)) {
+                            if let Some(bore) = child.face.bore()
+                                && cam.covers(plate, bore, a.midpoint(b))
+                            {
                                 return Err("occluded socket beam");
                             }
                         }

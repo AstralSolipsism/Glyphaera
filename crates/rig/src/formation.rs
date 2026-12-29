@@ -127,6 +127,9 @@ pub struct Drawing {
     /// Reserve the outer fifth for a border, leaving the interior paths intact.
     #[serde(default)]
     pub border: bool,
+    /// Seat id to socket radius in multiples of that seat's radius.
+    #[serde(default)]
+    pub sockets: BTreeMap<String, f32>,
     #[serde(default)]
     pub regions: Vec<Region>,
     #[serde(default)]
@@ -446,10 +449,25 @@ pub enum Face {
     #[default]
     Glass,
     Plate,
+    /// Opaque material only between the inner and outer rims.
+    Annulus {
+        inner: f32,
+    },
     Dot,
     Open {
         gap_deg: f32,
     },
+}
+
+impl Face {
+    /// Inner radius in seat units. Glass and interrupted strokes aren't solid.
+    pub fn bore(self) -> Option<f32> {
+        match self {
+            Self::Plate | Self::Dot => Some(0.),
+            Self::Annulus { inner } => Some(inner),
+            Self::Glass | Self::Open { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -609,6 +627,9 @@ impl TryFrom<Layout> for Formation {
                 "invalid focus for {}",
                 child.id
             );
+            if let Face::Annulus { inner } = child.face {
+                ensure!(inner > 0. && inner < 1., "invalid bore on {}", child.id);
+            }
             if let Face::Open { gap_deg } = child.face {
                 ensure!(
                     gap_deg > 0. && gap_deg < 360.,
@@ -629,6 +650,16 @@ impl TryFrom<Layout> for Formation {
                 &child.id,
                 Mount::Satellite(data.satellites.len() + i),
             )?;
+        }
+        for ring in &data.rings {
+            if let Motif::Drawing(drawing) = &ring.motif {
+                for (id, &scale) in &drawing.sockets {
+                    ensure!(
+                        matches!(mounts.get(id), Some(Mount::Satellite(_))) && scale > 1.,
+                        "invalid socket for {id}"
+                    );
+                }
+            }
         }
         let radii = data
             .rings

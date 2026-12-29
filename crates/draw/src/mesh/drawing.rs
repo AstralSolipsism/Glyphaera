@@ -506,12 +506,24 @@ fn clearance(
     // Sample the same rails as layout screening. A fading bridge releases
     // the inscription continuously during a reroute.
     let mut rails = Vec::new();
+    let mut walls = Vec::new();
     let mut reserve = |pose: &Pose, camera: crate::Camera, own: Option<usize>| {
+        let first = pose.formation.chains().count();
         for (i, &seat) in pose.satellites.iter().enumerate() {
-            if Some(i) != own {
+            if Some(i) == own {
+                continue;
+            }
+            let radius = camera.mounted(seat).pixel_radius(size);
+            if i >= first
+                && let rig::Face::Annulus { inner } = pose.formation.children()[i - first].face
+            {
+                if radius > 0. {
+                    walls.push((camera.plate(seat).inverse(), inner, radius));
+                }
+            } else {
                 keep_out.push(Disk {
                     center: project(camera, seat.center),
-                    radius: camera.mounted(seat).pixel_radius(size),
+                    radius,
                 });
             }
         }
@@ -553,6 +565,11 @@ fn clearance(
             .iter()
             .map(|s| fade(center.distance(s.center) - s.radius))
             .fold(1., f32::min);
+        let alpha = walls.iter().fold(alpha, |a, &(inverse, inner, radius)| {
+            let local = inverse * (center * 2. / size).extend(1.);
+            let r = local.truncate().length() / local.z.abs();
+            a.min(fade((inner - r).max(r - 1.) * radius))
+        });
         rails.iter().fold(alpha, |a, &(point, weight)| {
             a.min(1. - weight * (1. - fade(center.distance(point) - 4.)))
         })
@@ -560,13 +577,28 @@ fn clearance(
 }
 
 impl Pen<'_> {
-    fn channel(&mut self, mut d: Disc, pose: &Pose, outer: f32, ticks: f32, slot: f32) {
+    fn channel(
+        &mut self,
+        mut d: Disc,
+        pose: &Pose,
+        outer: f32,
+        ticks: f32,
+        slot: f32,
+        sockets: &[Disc],
+    ) {
         d.rotation *= bevy::math::Quat::from_rotation_z(d.spin);
         d.radius *= outer;
         let width = slot / outer;
         let radius = 1. - ticks / outer - width * 0.5;
         let pixels = self.camera.mounted(d).pixel_radius(self.size);
         let clear = clearance(self.camera, self.size, pose, d, true, self.parent);
+        // Withdraw whole glyphs before the opaque cut reaches their strokes.
+        let clear = |p, pad: f32| {
+            sockets.iter().fold(clear(p, pad), |a, socket| {
+                let gap = d.point(p * d.radius).distance(socket.center) - socket.radius;
+                a.min((gap / (pad * d.radius) - 1.).clamp(0., 1.))
+            })
+        };
         let legible = ((pixels * width - 13.) / 8.).clamp(0., 1.);
         self.dial(
             d,
@@ -649,11 +681,12 @@ impl Pen<'_> {
     }
 
     pub(super) fn drawing(&mut self, mut d: Disc, drawing: &Drawing, pose: &Pose) {
+        let sockets: Vec<_> = pose.sockets(d, drawing).collect();
         let mut pixels = self.camera.mounted(d).pixel_radius(self.size);
         let assemble = self.assembled && self.style.is_some() && !drawing.wireframe;
         if drawing.border {
             if assemble {
-                self.channel(d, pose, 0.99, 0.055, 0.125);
+                self.channel(d, pose, 0.99, 0.055, 0.125, &sockets);
             } else if !drawing.wireframe && pixels >= 80. {
                 match self.style {
                     Some(rig::Style::Frost) => {
@@ -688,6 +721,7 @@ impl Pen<'_> {
                     a.outer.radius,
                     width,
                     (2. * width).clamp(0.085, 0.13).min(a.outer.radius * 0.15),
+                    &sockets,
                 );
             }
         }
@@ -835,6 +869,10 @@ impl Pen<'_> {
                     self.stamp(key, d, center, angle, Vec2::splat(radius * 2.), alpha);
                 }
             }
+        }
+        // A coplanar backing cuts all host ink, including the track and light.
+        for socket in sockets {
+            self.dial(socket, [super::PLATE, 0., 0., 0.]);
         }
     }
 }
