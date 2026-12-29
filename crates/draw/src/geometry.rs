@@ -93,31 +93,33 @@ impl Bridge {
 
 pub(crate) const COPLANAR: f32 = 1e-5;
 
-// For solid zero-thickness plates, intersect the two plane chords on
-// their common line. A shared depth interval alone says nothing about contact.
-pub(crate) fn intersect(a: Disc, b: Disc, coplanar: bool) -> bool {
+// Zero-thickness faces. Tangencies don't occupy any length on the common line.
+pub(crate) fn intersect(a: Disc, b: Disc, bores: [f32; 2], coplanar: bool) -> bool {
+    let [ia, ib] = [a.radius * bores[0], b.radius * bores[1]];
     let na = a.rotation * Vec3::Z;
     let nb = b.rotation * Vec3::Z;
     let axis = na.cross(nb);
     let delta = b.center - a.center;
     let sin_sq = axis.length_squared();
     if sin_sq <= 1e-12 {
+        let d = na.cross(delta).length();
         return coplanar
             && na.dot(delta).abs() <= COPLANAR
-            && na.cross(delta).length_squared() < (a.radius + b.radius).powi(2);
+            && d < a.radius + b.radius
+            && d + a.radius > ib
+            && d + b.radius > ia;
     }
     let dir = axis / sin_sq.sqrt();
-    let chord = |r: f32, distance: f32| {
-        let half_sq = r * r - distance * distance / sin_sq;
-        (half_sq > 0.).then(|| half_sq.sqrt())
+    // Subtract each inner chord before comparing the surviving intervals.
+    let spans = |mid: f32, distance: f32, outer: f32, inner: f32| {
+        let half = |r: f32| (r * r - distance * distance / sin_sq).max(0.).sqrt();
+        let (x, y) = (half(outer), half(inner));
+        [(mid - x, mid - y), (mid + y, mid + x)]
     };
-    match (
-        chord(a.radius, nb.dot(delta)),
-        chord(b.radius, na.dot(delta)),
-    ) {
-        (Some(x), Some(y)) => delta.dot(dir).abs() < x + y,
-        _ => false,
-    }
+    let left = spans(0., nb.dot(delta), a.radius, ia);
+    let right = spans(delta.dot(dir), na.dot(delta), b.radius, ib);
+    left.iter()
+        .any(|&(lo, hi)| right.iter().any(|&(x, y)| lo.max(x) < hi.min(y)))
 }
 
 pub(crate) fn in_frame(plate: Mat3, size: [u32; 2]) -> bool {
@@ -217,27 +219,27 @@ impl Camera {
 
     // The plate homography maps the unit disc to (x,y,w). Pull a screen
     // ray back to that plane before comparing depths, including on folds.
-    fn plate_depth(self, seat: Disc, ray: Vec3) -> Option<f32> {
+    fn plate_depth(self, seat: Disc, ray: Vec3, bore: f32) -> Option<f32> {
         let plate = self.plate(seat);
         if plate.determinant() == 0. {
             return None;
         }
         let p = plate.inverse() * ray;
-        if p.truncate().length_squared() > p.z * p.z {
+        if !((bore * p.z).powi(2)..=p.z * p.z).contains(&p.truncate().length_squared()) {
             return None;
         }
         let clip = self.mounted(seat).clip((p.truncate() / p.z).extend(0.));
         Some(clip.z / clip.w)
     }
 
-    pub(crate) fn covers(self, seat: Disc, point: Vec3) -> bool {
+    pub(crate) fn covers(self, seat: Disc, bore: f32, point: Vec3) -> bool {
         let clip = self.clip(point);
-        self.plate_depth(seat, clip.xyw())
+        self.plate_depth(seat, clip.xyw(), bore)
             .is_some_and(|z| z < clip.z / clip.w)
     }
 
     pub(crate) fn check_layer(self, front: Disc, back: Disc) -> Result<bool, &'static str> {
-        if intersect(front, back, true) {
+        if intersect(front, back, [0.; 2], true) {
             return Err("intersecting plates");
         }
         // In a convex overlap the order cannot change without an intersection.
@@ -250,8 +252,8 @@ impl Camera {
         let ray = self
             .clip(front.center.lerp(back.center, (lo + hi) * 0.5))
             .xyw();
-        let a = self.plate_depth(front, ray).ok_or("unscreened layer")?;
-        let b = self.plate_depth(back, ray).ok_or("unscreened layer")?;
+        let a = self.plate_depth(front, ray, 0.).ok_or("unscreened layer")?;
+        let b = self.plate_depth(back, ray, 0.).ok_or("unscreened layer")?;
         if a >= b {
             return Err("reversed plate order");
         }

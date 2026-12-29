@@ -75,7 +75,12 @@ impl Player {
         let first = base.formation.chains().count();
         for [front, back] in &asset.front_of {
             ensure!(front != back, "same plate in layer pair");
-            layers.push([first + seat_index(front)?, first + seat_index(back)?]);
+            let pair = [seat_index(front)?, seat_index(back)?];
+            ensure!(
+                pair.iter().all(|&i| children[i].face == rig::Face::Plate),
+                "front_of requires two plates"
+            );
+            layers.push(pair.map(|i| first + i));
         }
         let mut nodes = BTreeMap::new();
         let mut pending = BTreeSet::from([asset.initial.clone()]);

@@ -530,6 +530,7 @@ impl Pen<'_> {
         match child.face {
             rig::Face::Glass => self.dial(d, [2., d.spin, mask, rim]),
             rig::Face::Plate => self.dial(d, [super::PLATE, 0., 0., 0.]),
+            rig::Face::Annulus { inner } => self.dial(d, [super::PLATE, inner, 0., 0.]),
             rig::Face::Dot => self.dial(d, [super::PLATE, 0., 1., 0.]),
             rig::Face::Open { gap_deg } => {
                 self.dial(d, [super::PLATE, d.spin, 0., gap_deg.to_radians() * 0.5])

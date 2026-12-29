@@ -111,17 +111,24 @@ fn check_group(pose: &crate::Pose, cam: Camera, playback: Playback) -> Result<()
     for (i, local) in &pose.instances {
         check_group(local, cam.mounted(pose.satellites[*i]), playback)?;
     }
-    // Coplanar engraving can share a rim unless an explicit layer order
-    // forbids it. Nonparallel solid plates may not pierce each other.
+    // Coplanar plates may share engraving. A ring wall still excludes
+    // any material in its radial interval, including on the same plane.
     let seats = &pose.satellites[pose.formation.chains().count()..];
     let children = pose.formation.children();
     for (i, child) in children.iter().enumerate() {
-        if child.face == rig::Face::Plate
-            && children[..i].iter().zip(seats).any(|(other, &disc)| {
-                other.face == rig::Face::Plate && crate::geometry::intersect(seats[i], disc, false)
-            })
-        {
-            return Err("intersecting plates");
+        let Some(a) = child.face.bore() else { continue };
+        for (other, &seat) in children[..i].iter().zip(seats) {
+            let Some(b) = other.face.bore() else { continue };
+            let ring = a > 0. || b > 0.;
+            if (ring || (child.face == rig::Face::Plate && other.face == rig::Face::Plate))
+                && crate::geometry::intersect(seats[i], seat, [a, b], ring)
+            {
+                return Err(if ring {
+                    "intersecting annulus"
+                } else {
+                    "intersecting plates"
+                });
+            }
         }
     }
 
@@ -153,6 +160,15 @@ fn screen(
             }
         }
     }
+    // A static annulus must fit in frame but has no solid center to reserve.
+    let hollow = |pose: &crate::Pose, i: usize| {
+        let first = pose.formation.chains().count();
+        i >= first
+            && matches!(
+                pose.formation.children()[i - first].face,
+                rig::Face::Annulus { .. }
+            )
+    };
     // Covers name direct seats. Bridges connect to physical centers.
     let mut footprints = Vec::new();
     let mut centers = Vec::new();
@@ -179,14 +195,19 @@ fn screen(
         if !crate::geometry::in_frame(plate, POSTER_SIZE) {
             return Err("clipped seat");
         }
-        mark(plate, Some(i))?;
-        centers.push((plate.inverse(), Some(i)));
+        if playback != Playback::Static || !hollow(pose, i) {
+            mark(plate, Some(i))?;
+            centers.push((plate.inverse(), Some(i)));
+        }
         let Some((_, local)) = pose.instances.iter().find(|(index, _)| *index == i) else {
             continue;
         };
         if playback == Playback::Static {
             let mounted = cam.mounted(disc);
-            for &insert in &local.satellites {
+            for (j, &insert) in local.satellites.iter().enumerate() {
+                if hollow(local, j) {
+                    continue;
+                }
                 let plate = mounted.plate(insert);
                 mark(plate, None)?;
                 // A raised concentric ornament shares the center socket.
@@ -282,7 +303,9 @@ pub(super) fn visit_bridges(
                         }
                         let seats = &pose.satellites[pose.formation.chains().count()..];
                         for (child, &plate) in pose.formation.children().iter().zip(seats) {
-                            if child.face == rig::Face::Plate && cam.covers(plate, a.midpoint(b)) {
+                            if let Some(bore) = child.face.bore()
+                                && cam.covers(plate, bore, a.midpoint(b))
+                            {
                                 return Err("occluded socket beam");
                             }
                         }
@@ -416,6 +439,24 @@ mod admission {
         local["playback"] = json!("lunar");
         mount(&mut nested, "island", Vec2::ZERO, 0.65, 0., Some(local));
         assert_eq!(rejection(&nested), expected);
+    }
+
+    #[test]
+    fn mounted_annulus_keeps_its_outline_but_reserves_no_center() {
+        let mut local = dial(6);
+        let rim = json!({"annulus":{"inner":0.75}});
+        mount(&mut local, "rim", Vec2::X * 1.25, 0.4, 0., None)["face"] = rim.clone();
+        let mut layout = dial(6);
+        layout["playback"] = json!("static");
+        mount(&mut layout, "seat", Vec2::NEG_X * 0.5, 0.4, 0., Some(local))["face"] = rim;
+        mount(&mut layout, "pin", Vec2::ZERO, 0.08, 0., None);
+        assert_eq!(rejection(&layout), None);
+        // Keep the center on screen and push just the outer rim out of frame.
+        layout["formations"]["seat"]["children"][0]["offset"][1] = json!(-2.65);
+        assert_eq!(rejection(&layout), Some("clipped seat"));
+        layout["formations"]["seat"]["children"][0]["offset"][1] = json!(0.);
+        layout["formations"]["seat"]["children"][0]["face"] = json!("plate");
+        assert_eq!(rejection(&layout), Some("occluded center"));
     }
 
     #[test]

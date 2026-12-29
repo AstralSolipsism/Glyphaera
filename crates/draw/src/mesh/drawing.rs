@@ -2,7 +2,7 @@ mod ink;
 pub(crate) use ink::Ink;
 
 use super::{Parent, Pen, polar};
-use bevy::math::{Vec2, Vec4Swizzles};
+use bevy::math::{Vec2, Vec4, Vec4Swizzles};
 use rig::{Circle, Disc, Drawing, Path, Pose, Shape};
 use std::f32::consts::{PI, TAU};
 
@@ -487,10 +487,7 @@ fn clearance(
     avoid_corners: bool,
     parent: Option<Parent>,
 ) -> impl Fn(Vec2, f32) -> f32 + use<> {
-    let project = move |camera: crate::Camera, p| {
-        let c = camera.clip(p);
-        c.xy() / c.w * size * 0.5
-    };
+    let screen = move |c: Vec4| c.xy() / c.w * size * 0.5;
     let pixels = camera.mounted(d).pixel_radius(size);
     let mut keep_out = Vec::new();
     // The companion ring can cross the open frame on another plane.
@@ -507,7 +504,7 @@ fn clearance(
                 for &[tip, _] in Stroke::sample(path, pose).edges.iter().skip(1) {
                     let p = Vec2::from_angle(ring.spin).rotate(tip) * radius;
                     keep_out.push(Disk {
-                        center: project(camera, ring.point(p)),
+                        center: screen(camera.clip(ring.point(p))),
                         radius: pixels * 0.06,
                     });
                 }
@@ -517,17 +514,31 @@ fn clearance(
     // Sample the same rails as layout screening. A fading bridge releases
     // the inscription continuously during a reroute.
     let mut rails = Vec::new();
+    let mut walls = Vec::new();
     let mut reserve = |pose: &Pose, camera: crate::Camera, own: Option<usize>| {
+        let first = pose.formation.chains().count();
         for (i, &seat) in pose.satellites.iter().enumerate() {
-            if Some(i) != own {
+            if Some(i) == own {
+                continue;
+            }
+            let view = camera.mounted(seat);
+            let radius = view.pixel_radius(size);
+            if i >= first
+                && let rig::Face::Annulus { inner } = pose.formation.children()[i - first].face
+            {
+                let plate = camera.plate(seat);
+                if radius > 0. && plate.determinant() != 0. {
+                    walls.push((view, plate.inverse(), inner, radius));
+                }
+            } else {
                 keep_out.push(Disk {
-                    center: project(camera, seat.center),
-                    radius: camera.mounted(seat).pixel_radius(size),
+                    center: screen(camera.clip(seat.center)),
+                    radius,
                 });
             }
         }
         for (link, route) in pose.routes() {
-            let mut add = |p| rails.push((project(camera, p), link.weight));
+            let mut add = |p| rails.push((screen(camera.clip(p)), link.weight));
             let steps = crate::geometry::rail_steps();
             match route {
                 rig::Route::Tangent => {
@@ -558,12 +569,30 @@ fn clearance(
         reserve(outer, view, Some(seat));
     }
     move |p, pad| {
-        let center = project(camera, d.point(p * d.radius));
+        let clip = camera.clip(d.point(p * d.radius));
+        let center = screen(clip);
         let fade = |gap: f32| (gap / (pad * pixels).max(1.) - 1.).clamp(0., 1.);
         let alpha = keep_out
             .iter()
             .map(|s| fade(center.distance(s.center) - s.radius))
             .fold(1., f32::min);
+        let alpha = walls
+            .iter()
+            .fold(alpha, |a, &(view, inverse, inner, radius)| {
+                // A folded wall can pass behind the inscription partway along it.
+                // Compare both planes on the glyph's ray, including across mounts.
+                let local = inverse * clip.xyw();
+                if local.z == 0. {
+                    return a;
+                }
+                let uv = local.truncate() / local.z;
+                let hit = view.clip(uv.extend(0.));
+                if hit.w <= 0. || hit.z / hit.w > clip.z / clip.w + super::COPLANAR {
+                    return a;
+                }
+                let r = uv.length();
+                a.min(fade((inner - r).max(r - 1.) * radius))
+            });
         rails.iter().fold(alpha, |a, &(point, weight)| {
             a.min(1. - weight * (1. - fade(center.distance(point) - 4.)))
         })
@@ -612,13 +641,28 @@ fn legibility(width: f32) -> f32 {
 }
 
 impl Pen<'_> {
-    fn channel(&mut self, mut d: Disc, pose: &Pose, outer: f32, ticks: f32, slot: f32) {
+    fn channel(
+        &mut self,
+        mut d: Disc,
+        pose: &Pose,
+        outer: f32,
+        ticks: f32,
+        slot: f32,
+        sockets: &[Disc],
+    ) {
         d.rotation *= bevy::math::Quat::from_rotation_z(d.spin);
         d.radius *= outer;
         let width = slot / outer;
         let radius = 1. - ticks / outer - width * 0.5;
         let pixels = self.camera.mounted(d).pixel_radius(self.size);
         let clear = clearance(self.camera, self.size, pose, d, true, self.parent);
+        // Withdraw whole glyphs before the opaque cut reaches their strokes.
+        let clear = |p, pad: f32| {
+            sockets.iter().fold(clear(p, pad), |a, socket| {
+                let gap = d.point(p * d.radius).distance(socket.center) - socket.radius;
+                a.min((gap / (pad * d.radius) - 1.).clamp(0., 1.))
+            })
+        };
         let legible = legibility(pixels * width);
         self.dial(
             d,
@@ -701,11 +745,12 @@ impl Pen<'_> {
     }
 
     pub(super) fn drawing(&mut self, mut d: Disc, drawing: &Drawing, pose: &Pose) {
+        let sockets: Vec<_> = pose.sockets(d, drawing).collect();
         let mut pixels = self.camera.mounted(d).pixel_radius(self.size);
         let assemble = self.assembled && self.style.is_some() && !drawing.wireframe;
         if drawing.border {
             if assemble {
-                self.channel(d, pose, 0.99, 0.055, BORDER_SLOT);
+                self.channel(d, pose, 0.99, 0.055, BORDER_SLOT, &sockets);
             } else if !drawing.wireframe && pixels >= 80. {
                 match self.style {
                     Some(rig::Style::Frost) => {
@@ -725,7 +770,7 @@ impl Pen<'_> {
             .map(|r| Area::sample(r, pose))
             .collect();
         if assemble && let Some([outer, ticks, slot]) = rail_channel(drawing, &areas) {
-            self.channel(Disc { spin: 0., ..d }, pose, outer, ticks, slot);
+            self.channel(Disc { spin: 0., ..d }, pose, outer, ticks, slot, &sockets);
         }
         let strokes = Stroke::trace(drawing, pose);
         let point = |xy: Vec2| d.point(xy * d.radius);
@@ -861,6 +906,10 @@ impl Pen<'_> {
                 }
             }
         }
+        // A coplanar backing cuts all host ink, including the track and light.
+        for socket in sockets {
+            self.dial(socket, [super::PLATE, 0., 0., 0.]);
+        }
     }
 }
 
@@ -869,7 +918,6 @@ mod tests {
     use super::super::{Batch, INTAGLIO, fixture_batch, fixture_pack as load, sprite_params};
     use super::*;
     use crate::{Camera, POSTER_SIZE};
-    use bevy::math::Vec4;
     use rig::{Formation, Motif, Phase, Rig};
     use serde_json::{Value, json};
 
@@ -1038,6 +1086,57 @@ mod tests {
                     size == POSTER_SIZE
                 );
             }
+        }
+    }
+
+    #[test]
+    fn socket_withdraws_the_whole_letter_outside_its_rim() {
+        let mut config = window();
+        config["style"] = "frost".into();
+        config["rings"][0]["motif"]["drawing"] = json!({
+            "border":true, "regions":[{"outer":{"radius":1}}], "sockets":{"pin":4}
+        });
+        config["children"] = json!([
+            {"id":"pin","parent":"base","offset":[0.47,-0.22,0.1],"scale":0.08}
+        ]);
+        let pose =
+            Rig::with_formation(Phase::New, serde_json::from_value(config).unwrap()).pose(0.);
+        let mut batch = assembled_batch();
+        batch.build(&pose, POSTER_SIZE);
+        let letters = || stamps(&batch, &pose, "quill");
+        let (p, _, alpha) = letters().find(|(p, _, _)| p.x > 0.8).unwrap();
+        assert!(p.distance(Vec2::new(0.47, -0.22)) > 0.32);
+        assert_eq!(alpha, 0.);
+        assert!(letters().any(|(p, _, a)| p.x < -0.8 && a > 0.9));
+    }
+
+    #[test]
+    fn mounted_letters_only_yield_to_walls_at_or_in_front_of_them() {
+        let mut channel = window();
+        channel["style"] = "amber".into();
+        channel["rings"][0]["motif"]["drawing"] =
+            json!({"border":true,"regions":[{"outer":{"radius":1}}]});
+        let mut config = window();
+        config["formations"] = json!({"channel":channel});
+        config["children"] = json!([
+            {"id":"dial","parent":"base","offset":[0,0,0.2],"scale":0.8,"instance":{"formation":"channel"}},
+            {"id":"ring","parent":"base","offset":[0.68,-0.18,0.2],"scale":1.1,"face":{"annulus":{"inner":0.45}}}
+        ]);
+        let mut batch = assembled_batch();
+        for (z, expected) in [(0.35, 0.), (0.2, 0.), (0.05, 1.)] {
+            config["children"][1]["offset"][2] = z.into();
+            let pose =
+                Rig::with_formation(Phase::New, serde_json::from_value(config.clone()).unwrap())
+                    .pose(0.);
+            batch.build(&pose, POSTER_SIZE);
+            assert!(
+                stamps(&batch, &pose, "A").any(|(p, _, a)| p.x > 0.6 && a > 0.9),
+                "bore at {z}"
+            );
+            let (_, _, alpha) = stamps(&batch, &pose, "quill")
+                .find(|(p, _, _)| p.y > 0.6)
+                .unwrap();
+            assert_eq!(alpha, expected, "wall at {z}");
         }
     }
 

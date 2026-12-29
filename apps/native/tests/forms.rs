@@ -218,6 +218,43 @@ const VESPER: &[u8] = include_bytes!("../examples/vesper.json");
 const LIFT: &str = include_str!("../examples/lift.json");
 
 #[test]
+fn front_of_requires_solid_plates() -> Result<()> {
+    for i in [0, 1] {
+        let mut config: Value = serde_json::from_slice(VESPER)?;
+        config["children"][i]["face"] = json!({"open":{"gap_deg":60}});
+        let mut scene = Scene::from_formation(&Formation::parse(&serde_json::to_vec(&config)?)?);
+        let err = scene.set_forms(serde_json::from_str(LIFT)?).unwrap_err();
+        assert_eq!(err.root_cause().to_string(), "front_of requires two plates");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_plate_can_pass_through_a_bore_but_not_its_wall() -> Result<()> {
+    let mut config: Value = serde_json::from_slice(VESPER)?;
+    config["links"] = json!([]);
+    config["children"] = json!([
+        {"id":"rim","parent":"base","offset":[0,0,0],"scale":0.8,"face":{"annulus":{"inner":0.75}}},
+        {"id":"pin","parent":"base","offset":[0,0,0],"scale":0.2,"face":"plate"}
+    ]);
+    let score = Formation::parse(&serde_json::to_vec(&config)?)?;
+    let mut scene = Scene::from_formation(&score);
+    let form = |x, z, angle| {
+        serde_json::from_value(json!({
+            "initial":"a","seconds":1,"redirect":"target",
+            "forms":{"a":{"offsets":{"pin":[x,0,z,angle]}}}
+        }))
+    };
+    for angle in [0, 75] {
+        scene.set_forms(form(0., 0., angle)?)?;
+        scene.set_forms(form(0.7, -0.25, angle)?)?;
+        let err = scene.set_forms(form(0.5, 0., angle)?).unwrap_err();
+        assert_eq!(err.root_cause().to_string(), "intersecting annulus");
+    }
+    Ok(())
+}
+
+#[test]
 fn sockets_and_declared_layers_reject_broken_poses() -> Result<()> {
     let mut scene = Scene::from_formation(&Formation::parse(VESPER)?);
     scene.set_forms(serde_json::from_str(LIFT)?)?;
@@ -320,6 +357,121 @@ fn zenith_keeps_both_clearances_during_a_release() -> Result<()> {
             scene.advance(1. / 24.);
         }
     }
+    Ok(())
+}
+
+const CORONET: &[u8] = include_bytes!("../examples/coronet.json");
+const SURGE: &str = include_str!("../examples/surge.json");
+
+#[test]
+fn coronet_rejects_degenerate_bores_and_unbound_sockets() -> Result<()> {
+    for (path, value) in [
+        ("/children/2/face/annulus/inner", json!(0)),
+        ("/children/2/face/annulus/inner", json!(1)),
+        ("/rings/0/motif/drawing/sockets", json!({"base":1.1})),
+        ("/rings/0/motif/drawing/sockets", json!({"bloom":1})),
+    ] {
+        let mut config: Value = serde_json::from_slice(CORONET)?;
+        *config.pointer_mut(path).unwrap() = value;
+        assert!(
+            Formation::parse(&serde_json::to_vec(&config)?).is_err(),
+            "{path}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn coronet_masks_only_the_inlay_and_walls() -> Result<()> {
+    use draw::{Camera, POSTER_SIZE, Renderer};
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/draw/tests/fixture");
+    let pack = native::load(&fixture)?;
+    let mut renderer = pollster::block_on(Renderer::new(pack, None, POSTER_SIZE))?;
+    renderer.ink_only();
+    // Isolate the base ink and the rear arc. Blue ornaments on the wall are intentional.
+    let mut sample = |config: &Value, time: f64| -> Result<_> {
+        let score = Formation::parse(&serde_json::to_vec(config)?)?;
+        let mut scene = Scene::from_formation(&score);
+        scene.set_forms(serde_json::from_str(SURGE)?)?;
+        scene.set_rotation(Some(serde_json::from_str(SPIN)?))?;
+        scene.select_form("rise")?;
+        scene.advance(0.75);
+        scene.select_form("fan")?;
+        scene.advance(time);
+        let mut pose = scene.pose().clone();
+        pose.yaw = 0.;
+        let frame = native::capture(&mut renderer, &pose, POSTER_SIZE)?;
+        let mut dark = config.clone();
+        dark["rings"][0]["motif"]["drawing"]["intensity"] = 0.into();
+        let mut control = pose.clone();
+        control.formation = Formation::parse(&serde_json::to_vec(&dark)?)?;
+        let no_base = native::capture(&mut renderer, &control, POSTER_SIZE)?;
+        control = pose.clone();
+        control.satellites[1].opacity = 0.;
+        let no_arc = native::capture(&mut renderer, &control, POSTER_SIZE)?;
+        let camera = Camera::new(&pose, POSTER_SIZE);
+        // Stay clear of antialiasing at both edges in moving seat coordinates.
+        let visible = |i: usize, min: f32, max: f32| {
+            let seat = pose.satellites[i];
+            let mut hits = [false; 2];
+            for y in -48..=48 {
+                for x in -48..=48 {
+                    let (u, v) = (x as f32 / 48., y as f32 / 48.);
+                    if (min..max).contains(&u.hypot(v)) {
+                        let q = camera.clip(seat.point([u * seat.radius, v * seat.radius].into()));
+                        let x = ((1. + q.x / q.w) * POSTER_SIZE[0] as f32 * 0.5) as u32;
+                        let y = ((1. - q.y / q.w) * POSTER_SIZE[1] as f32 * 0.5) as u32;
+                        let ink = frame.get_pixel(x, y);
+                        hits[0] |= ink != no_base.get_pixel(x, y);
+                        hits[1] |= ink != no_arc.get_pixel(x, y);
+                    }
+                }
+            }
+            hits
+        };
+        Ok([
+            visible(0, 0., 0.72),
+            visible(2, 0., 0.64),
+            visible(2, 0.75, 0.95),
+        ])
+    };
+    let mut config: Value = serde_json::from_slice(CORONET)?;
+    for time in [0., 1.5] {
+        assert_eq!(
+            sample(&config, time)?,
+            [[false; 2], [true; 2], [false; 2]],
+            "flower, bore, wall at {time}"
+        );
+    }
+    let mut sealed = config.clone();
+    sealed["children"][2]["face"] = "plate".into();
+    assert_eq!(sample(&sealed, 0.)?, [[false; 2]; 3]);
+    config["rings"][0]["motif"]["drawing"]["sockets"]
+        .as_object_mut()
+        .unwrap()
+        .remove("bloom");
+    let [flower, hole, wall] = sample(&config, 0.)?;
+    assert!(flower[0], "base ink must leak into the unlined flower");
+    assert_eq!([hole, wall], [[true; 2], [false; 2]]);
+    Ok(())
+}
+
+#[test]
+fn coronet_rejects_a_wall_crossing_between_clear_endpoints() -> Result<()> {
+    let mut scene = Scene::from_formation(&Formation::parse(CORONET)?);
+    scene.set_forms(serde_json::from_str(SURGE)?)?;
+    scene.set_rotation(Some(serde_json::from_str(SPIN)?))?;
+    let mut broken: Value = serde_json::from_str(SURGE)?;
+    broken["forms"]["rise"] = json!({"offsets":{"west":[0,0,-0.49,-19]}});
+    broken["initial"] = "rise".into();
+    scene.set_forms(serde_json::from_value(broken.clone())?)?;
+    broken["initial"] = "rest".into();
+    let err = scene
+        .set_forms(serde_json::from_value(broken)?)
+        .unwrap_err();
+    assert!(err.to_string().contains("rest -> rise"));
+    assert_eq!(err.root_cause().to_string(), "intersecting annulus");
     Ok(())
 }
 

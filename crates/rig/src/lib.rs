@@ -577,6 +577,23 @@ impl Pose {
         })
     }
 
+    /// Cut into the host plane, independent of the viewing angle and spin.
+    pub fn sockets<'a>(
+        &'a self,
+        host: Disc,
+        drawing: &'a Drawing,
+    ) -> impl Iterator<Item = Disc> + 'a {
+        let normal = host.rotation * Vec3::Z;
+        drawing.sockets.iter().map(move |(id, scale)| {
+            let seat = self.mount(id);
+            Disc {
+                center: seat.center - normal * normal.dot(seat.center - host.center),
+                radius: seat.radius * scale,
+                ..host
+            }
+        })
+    }
+
     fn mount(&self, id: &str) -> Disc {
         match self.formation.0.mounts[id] {
             Mount::Ring(i) => self.rings[i],
