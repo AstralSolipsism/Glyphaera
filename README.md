@@ -607,6 +607,21 @@ cargo run --locked -p native --example show -- 15 "$ex/cast.json" "$ex/fold.json
 
 折角用度。两种动作只挂首环直属、无公转的对应结构，同一挂点在可达形态间只用一种动作。改向时额外检查开弧行程和舱高的曲线极值，防止越过缺口或翻过共弦。遮挡、穿插与细节仍按上文采样。普通位移走弦或越壁会被拒绝。没有直属盘的单带可保留静态或单态时钟，无法挂载需要 `node0`、`node1` 的五态。
 
+### 固定盘心的切向翻折
+
+`tangent_fold` 按直属席号给出折角（度）。轴穿过盘心，垂直于首环中心指向盘心的半径。相同折角会随席位旋转，镜像梁仍接在实际盘缘。铺砌三角舱可以保持共墙，填圆可让内外盘反向翻折。相切本身不生成连接。要求原盘与首环共面、无公转、盘心不在圆心，同一席位不能混用位移或其他关节。
+
+[七席示例](apps/native/examples/petals.json) 只指定动作。烘焙后单取 2072014 的变体 0，按 C 蓄力，0.75 秒后按 R。也可只用第一条命令导出静态阵。
+
+```sh
+ex=apps/native/examples
+target/debug/native target/glyphaera --samples 2072014 1 --static --variant 0
+target/debug/native target/glyphaera --show target/glyphaera/samples/2072014-0/formation.json "$ex/petals.json" "$ex/cast.json" "$ex/spin.json"
+target/debug/native target/glyphaera --show 2072014 "$ex/petals.json" "$ex/cast.json" "$ex/spin.json" --variant 0
+```
+
+固定时钟回放中，七席取 ±30° 时，偏航 38° 有 12 帧子阵投影半径不足 48 px。示例改用 ±15°，正视和 38° 各 144 帧通过。侧视是额外复核机位，不参与种子选取。
+
 ### 弦曜 · 盘桥与套环
 
 [构型](apps/native/examples/lyra.json)和[行程](apps/native/examples/pluck.json)共用下文的施法和自转配置。按 C 收弦，约 0.75 秒后按 R。金盘沿暗槽抬起，两侧金环翻开，弧肋从下方坠座撑住环缘。看金盘六点钟的亮扣，竖桥接到半径的 0.78 处。横梁在同一位置走盘后，在两孔内与更深处的蓝弧交叉。两者都应止于环壁。

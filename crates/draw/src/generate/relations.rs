@@ -49,6 +49,16 @@ fn local(pose: &Pose, id: &str) -> Result<(Vec2, f32), &'static str> {
     ))
 }
 
+// The pin stays fixed even when its cell shares all three walls.
+pub(crate) fn tangent(pose: &Pose, id: &str) -> Result<Joint, &'static str> {
+    let (center, _) = local(pose, id)?;
+    let axis = center
+        .perp()
+        .try_normalize()
+        .ok_or("missing radial direction")?;
+    Ok(Joint::Tangent { axis })
+}
+
 fn arc_position(
     center: Vec2,
     hub: Vec2,
