@@ -342,17 +342,21 @@ impl Camera {
 
     /// In clip space a ray has fixed x/w and y/w. Orient every plane so
     /// approaching the camera (decreasing z/w) increases its signed distance.
-    pub(crate) fn planes(self, pose: &Pose) -> impl Iterator<Item = Vec4> + '_ {
+    pub(crate) fn plane_projector(self) -> impl Fn(&Disc) -> Vec4 {
         let transform = self.projection.inverse().transpose();
+        move |d| {
+            let normal = d.rotation * Vec3::Z;
+            let plane = transform * normal.extend(-normal.dot(d.center));
+            if plane.z > 0. { -plane } else { plane }
+        }
+    }
+
+    pub(crate) fn planes(self, pose: &Pose) -> impl Iterator<Item = Vec4> + '_ {
         pose.rings
             .iter()
             .chain(&pose.satellites)
             .chain(&pose.bowl)
-            .map(move |d| {
-                let normal = d.rotation * Vec3::Z;
-                let plane = transform * normal.extend(-normal.dot(d.center));
-                if plane.z > 0. { -plane } else { plane }
-            })
+            .map(self.plane_projector())
     }
 }
 
