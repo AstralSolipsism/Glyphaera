@@ -169,15 +169,16 @@ fn search(
     let mut stream = blake3::Hasher::new()
         .update(&seed.to_le_bytes())
         .finalize_xof();
-    // Two static prefixes share the layer operators. Each variant chooses their order.
+    // The seed selects a family. Each variant draws its own layer choices.
     let mut choice = [0];
     stream.clone().fill(&mut choice);
     let kind = choice[0] >> 4;
+    let orbit = kind == 5;
     let (layered, cluster) = match (playback, requested) {
         (Playback::Lunar, _) => (false, false),
         (_, Some(Composition::Cluster { .. })) => (false, true),
         (_, Some(_)) => (true, false),
-        (_, None) => (kind < 2, (8..=10).contains(&kind)),
+        (_, None) => (kind < 2 || orbit, (8..=10).contains(&kind)),
     };
     let exact = indices.len() == 1;
     stream.set_position(indices.start as u64 * 32);
@@ -199,6 +200,9 @@ fn search(
             let mut composition = requested.cloned();
             let mut adjustments = Vec::new();
             let (distribution, mut layout, wire, shortage) = if layered {
+                if requested.is_none() && orbit {
+                    composition = Some(Composition::orbit(&key));
+                }
                 layers::fit(&key, &mut composition, &mut adjustments)?
             } else if playback == Playback::Static
                 && !cluster

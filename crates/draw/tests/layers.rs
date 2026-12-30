@@ -58,7 +58,7 @@ fn invalid_cluster_links_fail_even_when_the_ring_is_absent() {
 
 #[test]
 fn seeded_layers_replay_from_the_saved_choices() -> Result<()> {
-    for seed in [15, 320, 227, 1, 19, 40, 44] {
+    for seed in [15, 320, 227, 1, 19, 40, 44, 58, 59, 80, 163] {
         let auto = draw::sample_for(seed, Playback::Static)?;
         let plan: Composition = serde_json::from_value(json!(auto.composition))?;
         let exact = draw::select(seed, Playback::Static, Some(auto.index))?.winner;
@@ -71,6 +71,67 @@ fn seeded_layers_replay_from_the_saved_choices() -> Result<()> {
         inspect(&saved).unwrap();
         assert_eq!(Scene::from_formation(&saved).pose(), &saved.initial_pose());
     }
+    Ok(())
+}
+
+#[test]
+fn mirrored_orbit_moves_only_the_selected_plate_and_its_two_bridge_ends() -> Result<()> {
+    let sample = draw::sample_for(80, Playback::Static)?;
+    let moved = sample.wire.initial_pose();
+    let mut plan = json!(sample.composition);
+    assert_eq!(plan["orbit"]["inset"], 4);
+    let build = |plan: &Value| -> Result<Pose> {
+        let input: Composition = serde_json::from_value(plan.clone())?;
+        Ok(input
+            .select(80, Some(sample.index))?
+            .winner
+            .wire
+            .initial_pose())
+    };
+    plan["orbit"]["inset"] = Value::Null;
+    let full = build(&plan)?;
+    let at = |id| {
+        full.satellites[full.formation.seat_index(id).unwrap()]
+            .center
+            .truncate()
+    };
+    let step = Vec2::from_angle(std::f32::consts::TAU / 7.);
+    assert!(step.rotate(at("3")).distance(at("4")) < 1e-6);
+    let axis = at("4").normalize();
+    let left = at("left4");
+    assert!((2. * left.dot(axis) * axis - left).distance(at("right4")) < 1e-6);
+    let i = full.formation.seat_index("4").unwrap();
+    assert!(moved.satellites[i].center.length() < at("4").length());
+    assert_eq!(full.instances, moved.instances);
+    let mut changes = 0;
+    for (a, b) in full.links().zip(moved.links()) {
+        if a != b {
+            assert_eq!(a.start, b.start);
+            assert_eq!(a.end, full.satellites[i]);
+            assert_eq!(b.end, moved.satellites[i]);
+            changes += 1;
+        }
+    }
+    assert_eq!(changes, 2);
+
+    plan["orbit"]["seats"][4] = Value::Null;
+    let open = build(&plan)?;
+    assert_eq!(open.links().len(), full.links().len() - 4);
+    for (seat, disc) in full.formation.children().iter().zip(&full.satellites) {
+        let index = open.formation.seat_index(&seat.id);
+        if matches!(seat.id.as_str(), "4" | "left4" | "right4") {
+            assert!(index.is_none());
+        } else {
+            assert_eq!(&open.satellites[index.unwrap()], disc);
+        }
+    }
+    plan["orbit"]["inset"] = 4.into();
+    assert!(
+        build(&plan)
+            .unwrap_err()
+            .to_string()
+            .contains("occupied sector")
+    );
     Ok(())
 }
 
