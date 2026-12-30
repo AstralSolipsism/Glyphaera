@@ -1,5 +1,6 @@
 use anyhow::Result;
-use draw::{Composition, Formation, Playback, Pose, Scene, inspect};
+use bevy::math::Vec2;
+use draw::{Camera, Composition, Formation, POSTER_SIZE, Playback, Pose, Scene, inspect};
 use rig::Relation;
 use serde_json::{Value, json};
 
@@ -53,6 +54,87 @@ fn each_seat_can_subdivide_or_stop() -> Result<()> {
     let north = &nested.instances[0].1;
     assert!(split(&nested) && rail(north));
     assert!(matches!(&north.instances[..], [(2, a), (3, b)] if split(a) && split(b)));
+    Ok(())
+}
+
+#[test]
+fn nested_rail_gets_room_without_changing_the_opposite_cell() -> Result<()> {
+    let plan: Composition =
+        serde_json::from_value(json!({"split":{"north":{"split":{"north":{"rail":{}}}}}}))?;
+    let sample = plan.select(15, Some(0))?.winner;
+    let pose = Formation::parse(&sample.config)?.initial_pose();
+    let inner = &pose.instances[0].1.instances[0].1;
+    assert!(matches!(
+        inner.formation.relations(),
+        [Relation::OnArc { .. }]
+    ));
+    // Measure both projected diameters independently of the admission check.
+    let camera = Camera::new(&pose, POSTER_SIZE);
+    let outer = pose.satellites[0];
+    let seat = pose.instances[0].1.satellites[0];
+    let rim = |axis: Vec2| {
+        let local = seat.point(axis * seat.radius).truncate();
+        let p = camera.clip(outer.point(local * outer.radius));
+        p.truncate().truncate() * Vec2::from(POSTER_SIZE.map(|n| n as f32)) / (2. * p.w)
+    };
+    let diameter = |axis: Vec2| rim(axis) - rim(-axis);
+    assert!(diameter(Vec2::X).perp_dot(diameter(Vec2::Y)).abs() >= 96. * 96.);
+    let plain: Composition = serde_json::from_value(json!({"split":{}}))?;
+    let original = plain.select(15, Some(0))?.winner.wire.initial_pose();
+    assert_eq!(pose.satellites[1], original.satellites[1]);
+    let replay = sample.composition.unwrap().select(15, Some(0))?;
+    assert_eq!(replay.winner.config, sample.config);
+    Ok(())
+}
+
+#[test]
+fn two_inserts_can_request_more_room_from_the_same_ancestor() -> Result<()> {
+    let input = json!({"split":{"north":{"split":{
+        "tip":[0,0.8], "north":"insert", "south":"insert"
+    }}}});
+    let plan: Composition = serde_json::from_value(input)?;
+    let sample = plan.select(15, Some(3))?.winner;
+    let fitted = json!(sample.composition);
+    assert_eq!(fitted["split"]["north"], json!(plan)["split"]["north"]);
+    assert_eq!(sample.wire.initial_pose().instances[0].1.instances.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn only_an_automatic_insert_can_yield_its_seat() -> Result<()> {
+    // Even the outer rim allowance on both rails is too small for this insert.
+    let auto = draw::select(10073, Playback::Static, Some(0))?.winner;
+    let mut plan = json!(auto.composition);
+    assert_eq!(plan["rail"]["sweep"], Value::Null);
+    assert!(plan["rail"]["relay"]["rail"].is_object());
+    let start = &plan["rail"]["start"]["rail"];
+    assert_eq!(start["end"], "blank");
+    assert_eq!(start["start"], "blank");
+    assert_eq!(start["relay"], "blank");
+    assert!(auto.adjustments.iter().any(|s| s.contains("start/end")));
+    let replay: Composition = serde_json::from_value(plan.clone())?;
+    assert_eq!(replay.select(10073, Some(0))?.winner.config, auto.config);
+
+    plan["rail"]["start"]["rail"]["end"] = json!("insert");
+    let locked: Composition = serde_json::from_value(plan)?;
+    let error = locked.select(10073, Some(0)).err().unwrap();
+    assert!(error.to_string().contains("start/end"));
+    Ok(())
+}
+
+#[test]
+fn arc_can_spread_around_a_locked_cell_but_must_respect_a_fixed_sweep() -> Result<()> {
+    let mut input = json!({"rail":{"start":{"split":{"tip":[0,0.95],"north":"insert"}}}});
+    let free: Composition = serde_json::from_value(input.clone())?;
+    let sample = free.select(10073, Some(0))?.winner;
+    let adjusted = json!(sample.composition);
+    assert!(adjusted["rail"]["sweep"].as_f64().unwrap() > 175.);
+    assert_eq!(adjusted["rail"]["start"], json!(free)["rail"]["start"]);
+    inspect(&Formation::parse(&sample.config)?).unwrap();
+    input["rail"]["sweep"] = 175.into();
+    let fixed: Composition = serde_json::from_value(input)?;
+    let error = fixed.select(10073, Some(0)).err().unwrap();
+    assert!(error.to_string().contains("below detail threshold"));
     Ok(())
 }
 

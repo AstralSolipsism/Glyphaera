@@ -1,11 +1,19 @@
 //! Each operator owns its boundary and passes an inscribed unit frame to
 //! the requested seats. Only ordinary local drawings and relations are saved.
-use super::composition::{insert, line, mount, score};
-use crate::{POSTER_SIZE, geometry::spiral, mesh::MIN_INSTANCE_RADIUS_PX};
+use super::{
+    composition::{insert, line, mount, score},
+    quality::{self, Mount, Shortfall},
+};
+use crate::{
+    Camera, Formation, POSTER_SIZE, Playback, geometry::spiral, mesh::MIN_INSTANCE_RADIUS_PX,
+};
 use anyhow::{Result, ensure};
 use bevy::math::Vec2;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+// Keep the clearance used by ordinary rail construction when refitting.
+const RAIL_FILL: f32 = 0.94;
 
 /// Static construction input. Omitted children leave a seat for the dresser.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -33,6 +41,110 @@ pub enum Composition {
 }
 
 impl Composition {
+    fn child(&mut self, id: &str) -> &mut Option<Box<Self>> {
+        match (self, id) {
+            (Self::Split { north, .. }, "north") => north,
+            (Self::Split { south, .. }, "south") => south,
+            (Self::Rail { start, .. }, "start") => start,
+            (Self::Rail { relay, .. }, "relay") => relay,
+            (Self::Rail { end, .. }, "end") => end,
+            _ => unreachable!("only mounted seats can request space"),
+        }
+    }
+
+    fn expand(&mut self, original: &mut Self, path: &[Mount], factor: f32) -> Option<String> {
+        let (mount, rest) = path.split_last()?;
+        let seat = &mount.parent.children()[mount.index];
+        let child = self.child(&seat.id).as_deref_mut().unwrap();
+        let source = original.child(&seat.id).as_deref_mut().unwrap();
+        if let Some(change) = child.expand(source, rest, factor) {
+            return Some(format!("{}/{}", seat.id, change));
+        }
+
+        // Locks come from the input. A second child may need to enlarge
+        // the same boundary again. Each step increases the local capacity.
+        let needed = seat.scale * factor;
+        match (self, original) {
+            (Self::Split { tip, .. }, Self::Split { tip: None, .. }) if seat.id == "north" => {
+                // A centered vertex yields the greatest inradius for a given
+                // height. Invert r = h / (1 + sqrt(1 + h²)) inside the unit disc.
+                let r = needed.min(std::f32::consts::SQRT_2 - 1.);
+                let h = 2. * r / (1. - r * r);
+                if *tip == Some([0., h]) {
+                    return None;
+                }
+                *tip = Some([0., h]);
+                Some(format!("tip=[0,{h}]"))
+            }
+            (Self::Rail { sweep, .. }, Self::Rail { sweep: None, .. }) => {
+                let rig::Relation::OnArc {
+                    radius,
+                    sweep: angle,
+                    ..
+                } = mount.parent.relations()[0]
+                else {
+                    unreachable!()
+                };
+                let limit = (1. - radius) * RAIL_FILL;
+                if seat.scale >= limit {
+                    return None;
+                }
+                // Each of three equal steps and the remaining gap must span
+                // at least one diameter. The original arc radius stays fixed.
+                let half_chord = needed.min(limit) / RAIL_FILL;
+                let step = 2. * (half_chord / radius).asin().to_degrees();
+                let fitted = angle.clamp(3. * step, 360. - step);
+                if fitted == angle {
+                    return None;
+                }
+                *sweep = Some(fitted);
+                Some(format!("sweep={fitted}"))
+            }
+            _ => None,
+        }
+    }
+
+    fn adjust(
+        &mut self,
+        original: &mut Self,
+        missing: Shortfall<'_>,
+        automatic: bool,
+    ) -> Result<String, String> {
+        let ids: Vec<_> = missing
+            .path
+            .iter()
+            .rev()
+            .map(|m| m.parent.children()[m.index].id.as_str())
+            .collect();
+        let reason = format!(
+            "{}: {:.2} px < {MIN_INSTANCE_RADIUS_PX} px",
+            ids.join("/"),
+            missing.pixels
+        );
+        // Leave one pixel for the perspective shift of the moving center.
+        // Reproject after each adjustment, even at the geometric limit.
+        let growth = (MIN_INSTANCE_RADIUS_PX + 1.) / missing.pixels;
+        if let Some(change) = self.expand(original, &missing.path, growth) {
+            return Ok(format!("{reason}, try {change}"));
+        }
+        if !automatic {
+            return Err(reason);
+        }
+        // Discard unsuccessful geometry changes, retain every other seed draw.
+        // A blank plate consumes no seal from the dressing stream.
+        let (last, parents) = ids.split_last().unwrap();
+        let mut parent = &mut *original;
+        for id in parents {
+            parent = parent.child(id).as_deref_mut().unwrap();
+        }
+        let removed = parent.child(last).replace(Box::new(Self::Blank)).unwrap();
+        self.clone_from(original);
+        Ok(format!(
+            "{reason}, no room, reset geometry and replace {} with blank",
+            json!(removed)
+        ))
+    }
+
     fn seeded(k: &[u8; 32]) -> Self {
         if k[0] & 16 == 0 {
             Self::Split {
@@ -145,7 +257,7 @@ impl Composition {
                             seats[i],
                             point,
                             -point.normalize().perp(),
-                            [room * 0.94, bare],
+                            [room * RAIL_FILL, bare],
                             plan,
                         )?;
                     } else {
@@ -164,6 +276,32 @@ struct Frame<'a> {
     key: &'a [u8; 32],
     // None when replaying an explicit tree, including all stops.
     pixels: Option<f32>,
+}
+
+// Rebuild from the same choices after each change. Only the initial build
+// may draw occupants. The original tree records locks and survives retries.
+pub(super) fn fit(
+    key: &[u8; 32],
+    plan: &mut Option<Composition>,
+    log: &mut Vec<String>,
+) -> Result<(&'static str, Value, Formation, Option<String>)> {
+    let automatic = plan.is_none();
+    let mut original = None;
+    loop {
+        let (name, mut layout) = build(key, plan)?;
+        layout["playback"] = json!(Playback::Static);
+        let wire = Formation::deserialize(&layout)?;
+        let pose = wire.initial_pose();
+        let Err(missing) = quality::readable(&pose, Camera::new(&pose, POSTER_SIZE)) else {
+            return Ok((name, layout, wire, None));
+        };
+        let current = plan.as_mut().unwrap();
+        let source = original.get_or_insert_with(|| current.clone());
+        match current.adjust(source, missing, automatic) {
+            Ok(record) => log.push(record),
+            Err(reason) => return Ok((name, layout, wire, Some(reason))),
+        }
+    }
 }
 
 pub(super) fn build(
