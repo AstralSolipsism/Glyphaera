@@ -1122,6 +1122,106 @@ fn drawing(pose: &Pose) -> &rig::Drawing {
 }
 
 #[test]
+fn a_frieze_reserves_only_its_own_arc_before_dressing() -> Result<()> {
+    let build = |request: Value| -> Result<draw::Sample> {
+        let plan: Composition = serde_json::from_value(json!({"radial":{
+            "hole":0.21, "rim":[1.,0.98,0.97,0.94,1.], "sectors":[
+                {"frieze":{"ornament":request,"seat":"insert"}},
+                {"pack":["blank",null]}, null, {"frieze":{"seat":"blank"}}, null
+            ]
+        }}))?;
+        Ok(plan
+            .select_with(15, Some(0), Some(draw::Emphasis::Echo))?
+            .winner)
+    };
+    let bare = build(Value::Null)?;
+    let rest = bare.wire.initial_pose();
+    let short = build(json!({"stars":40}))?;
+    assert_eq!(short.config, bare.config);
+    assert!(short.adjustments[0].contains("below detail budget"));
+    assert!(
+        build(json!({"braid":0}))
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("positive repeat count")
+    );
+    let narrow: Composition = serde_json::from_value(json!({"radial":{
+        "hole":0.8, "rim":[1.,1.,1.],
+        "sectors":[{"frieze":{"ornament":"script","seat":"blank"}},null,null]
+    }}))?;
+    let strip = narrow.select(15, Some(0))?.winner;
+    assert!(strip.adjustments[0].contains("too narrow"));
+    assert!(
+        drawing(&Formation::parse(&strip.config)?.initial_pose())
+            .edging
+            .is_none()
+    );
+
+    for request in [json!("script"), json!({"stars":3}), json!({"braid":4})] {
+        let sample = build(request.clone())?;
+        let wire = sample.wire.initial_pose();
+        let full = Formation::parse(&sample.config)?.initial_pose();
+        assert!(wire.satellites[0].radius < rest.satellites[0].radius);
+        assert!(wire.satellites[0].center.length() < rest.satellites[0].center.length());
+        assert_eq!(wire.satellites[1..], rest.satellites[1..]);
+        assert_eq!(wire.satellites, full.satellites);
+        assert_eq!(drawing(&wire).paths.len(), drawing(&rest).paths.len());
+        assert_eq!(drawing(&wire).regions, drawing(&rest).regions);
+        let d = drawing(&full);
+        let engraved = d.paths.iter().filter(|p| p.engrave).count();
+        if request == "script" {
+            assert_eq!(engraved, 1);
+            assert!(d.edging.is_some());
+            assert_eq!(d.paths.len(), drawing(&wire).paths.len());
+        } else if request.get("stars").is_some() {
+            assert_eq!(engraved, 3);
+            for p in d.paths.iter().filter(|p| p.engrave) {
+                let rig::Shape::Star { center, .. } = p.shape else {
+                    panic!()
+                };
+                assert!(
+                    Vec2::from(center).distance(wire.satellites[0].center.truncate())
+                        > wire.satellites[0].radius + p.scale[0]
+                );
+            }
+        } else {
+            assert_eq!(
+                d.paths.last().unwrap().weave.as_ref().unwrap().with,
+                d.paths.len() - 2
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn ornament_led_draws_replay_at_the_root_and_on_a_nested_plate() -> Result<()> {
+    for (seed, variant, path) in [(20, 1, ""), (31, 1, ""), (35, 4, ""), (40, 5, "4")] {
+        let sample = draw::select(seed, Playback::Static, Some(variant))?.winner;
+        assert!(
+            sample
+                .regions
+                .iter()
+                .any(|r| r.path == path && r.selected == "frieze")
+        );
+        if path.is_empty() {
+            assert_eq!(
+                draw::sample_for(seed, Playback::Static)?.config,
+                sample.config
+            );
+        }
+        let plan: Composition = serde_json::from_value(json!(sample.composition))?;
+        assert_eq!(
+            plan.select(seed, Some(variant))?.winner.config,
+            sample.config
+        );
+        inspect(&Formation::parse(&sample.config)?).unwrap();
+    }
+    Ok(())
+}
+
+#[test]
 fn mixed_gap_follows_two_seats_and_reuses_the_tiled_wall() -> Result<()> {
     let sample = draw::select(2077001, Playback::Static, Some(0))?.winner;
     let mut input = json!(&sample.composition);

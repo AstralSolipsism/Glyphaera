@@ -9,7 +9,7 @@ use composition::{
 };
 pub use composition::{dress, motions, studies, wireframes};
 pub use diagnostics::{Rating, compare};
-pub use layers::{Composition, Inversion, Region, Sector};
+pub use layers::{Composition, Inversion, Ornament, Region, Sector};
 pub use quality::inspect;
 
 use crate::{Camera, Formation, POSTER_SIZE, Phase, Playback, Style, geometry::spiral, mesh};
@@ -197,6 +197,7 @@ fn search(
             };
             let mut adjustments = Vec::new();
             let mut regions = Vec::new();
+            let mut reservations = Vec::new();
             let layered = composition
                 .as_mut()
                 .filter(|plan| !matches!(plan, Composition::Cluster { .. }));
@@ -208,7 +209,14 @@ fn search(
                     rejected.push("group seat count mismatch");
                     continue;
                 }
-                layers::fit(&key, automatic, plan, &mut adjustments, &mut regions)?
+                layers::fit(
+                    &key,
+                    automatic,
+                    plan,
+                    &mut adjustments,
+                    &mut regions,
+                    &mut reservations,
+                )?
             } else if automatic
                 && let Some((name, mut layout)) = composition::structure(key[0] >> 4, &key)
             {
@@ -278,7 +286,10 @@ fn search(
                 (emphasis, seal)
             });
             assemble(&mut layout, &pose, camera, None, style, &mut seals, accent);
-            if playback == Playback::Static {
+            if let Some((_, seal)) = accent {
+                for strip in reservations {
+                    strip.dress(&mut layout, seal, &mut adjustments);
+                }
                 single_pose(&mut layout);
             }
             return Ok(Some(Sample {

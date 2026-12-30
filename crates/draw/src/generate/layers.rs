@@ -1,9 +1,12 @@
 //! Each operator owns its boundary and passes an inscribed unit frame to
 //! the requested seats. Only ordinary local drawings and relations are saved.
 mod band;
+mod frieze;
 mod gaps;
 mod inversion;
 pub use band::Sector;
+pub use frieze::Ornament;
+pub(super) use frieze::Reservation;
 use gaps::Flank;
 pub use inversion::Inversion;
 
@@ -385,7 +388,7 @@ impl Composition {
 
     // The same draw is available on any free disc. Only the root can
     // distribute an unbounded group, and only a cell can repeat its walls.
-    fn seeded(k: &[u8; 32], scope: Scope) -> Option<Self> {
+    fn seeded(k: &[u8; 32], scope: Scope, pixels: f32) -> Option<Self> {
         Some(match (k[0], scope) {
             (0x40..=0x47, Scope::Root) => Self::fractal(k),
             (0x40..=0x47, Scope::Cell(_)) => Self::Inherit {
@@ -398,7 +401,9 @@ impl Composition {
             },
             (0x50..=0x5f, _) => Self::orbit(k),
             (0x68..=0x6f, _) => Self::band(k),
-            (0xc0..=0xdf, _) => Self::mixed(k),
+            // Share the radial draw. Keep non-radial candidate streams intact.
+            (0xc0..=0xd7, _) => Self::mixed(k),
+            (0xd8..=0xdf, _) => Self::frieze(k, pixels),
             (0x20.., Scope::Root) => return None,
             (byte, _) if byte & 16 == 0 => Self::Split {
                 tip: None,
@@ -416,7 +421,7 @@ impl Composition {
     }
 
     pub(super) fn root(k: &[u8; 32]) -> Option<Self> {
-        Self::seeded(k, Scope::Root)
+        Self::seeded(k, Scope::Root, POSTER_SIZE[1] as f32 * 0.5)
     }
 
     fn imprint(draw: u8) -> Self {
@@ -437,7 +442,7 @@ impl Composition {
             0 => Self::Insert,
             1 if k[2] & 1 != 0 => Self::imprint(k[3]),
             1 => Self::Local,
-            _ => Self::seeded(k, scope)?,
+            _ => Self::seeded(k, scope, pixels)?,
         }))
     }
 
@@ -510,7 +515,16 @@ impl Composition {
                 gaps,
             } => {
                 let layout = frame.band(axis, *hole, rim, sectors, band::Mode::Mixed(*gaps))?;
-                Ok(("mixed", layout))
+                let name = if sectors
+                    .iter()
+                    .flatten()
+                    .any(|s| matches!(s, Sector::Frieze { .. }))
+                {
+                    "frieze"
+                } else {
+                    "mixed"
+                };
+                Ok((name, layout))
             }
             Self::Split { tip, north, south } => {
                 let top = Vec2::new((f32::from(k[5]) / 255. - 0.5) * 1.1, 0.8);
@@ -609,7 +623,7 @@ impl Region {
             budget_px: POSTER_SIZE[1] as f32 * 0.5,
             available: &[
                 "split", "rail", "strand", "shell", "orbit", "packing", "tiling", "mixed",
-                "spiral", "zigzag", "scatter", "flanks",
+                "frieze", "spiral", "zigzag", "scatter", "flanks",
             ],
             selected,
         }
@@ -628,7 +642,7 @@ impl Scope {
     fn operations(self, pixels: f32, free: bool) -> &'static [&'static str] {
         const OPS: &[&str] = &[
             "stop", "blank", "insert", "local", "imprint", "split", "rail", "orbit", "packing",
-            "tiling", "mixed", "inherit",
+            "tiling", "mixed", "frieze", "inherit",
         ];
         // Shared material is already bound. Small mounts can only stop.
         let first = usize::from(matches!(self, Self::Arm));
@@ -651,15 +665,19 @@ pub(super) struct Frame<'a> {
     // Only the first automatic pass can make new choices.
     trace: Option<&'a mut Vec<Region>>,
     scope: Scope,
+    reservations: &'a mut Vec<Reservation>,
 }
 
 fn static_layout(
     key: &[u8; 32],
     plan: &mut Composition,
     trace: Option<&mut Vec<Region>>,
+    reservations: &mut Vec<Reservation>,
 ) -> Result<(&'static str, Value, Formation)> {
     let axis = Vec2::from_angle((f32::from(key[2]) / 255. - 0.5) * 1.2);
+    reservations.clear();
     let frame = Frame {
+        reservations,
         key,
         pixels: POSTER_SIZE[1] as f32 * 0.5,
         path: "",
@@ -684,9 +702,11 @@ pub(super) fn fit(
     current: &mut Composition,
     log: &mut Vec<String>,
     regions: &mut Vec<Region>,
+    reservations: &mut Vec<Reservation>,
 ) -> Result<(&'static str, Value, Formation, Option<String>)> {
     let mut original = None;
-    let (name, mut layout, mut wire) = static_layout(key, current, automatic.then_some(regions))?;
+    let (name, mut layout, mut wire) =
+        static_layout(key, current, automatic.then_some(regions), reservations)?;
     'fit: loop {
         let mut pose = wire.initial_pose();
         if let Err(missing) = quality::readable(&pose, Camera::new(&pose, POSTER_SIZE)) {
@@ -695,7 +715,7 @@ pub(super) fn fit(
                 Ok(record) => log.push(record),
                 Err(reason) => return Ok((name, layout, wire, Some(reason))),
             }
-            (_, layout, wire) = static_layout(key, current, None)?;
+            (_, layout, wire) = static_layout(key, current, None, reservations)?;
             continue;
         }
 
@@ -714,12 +734,14 @@ pub(super) fn fit(
                     continue;
                 }
             };
-            let (_, candidate, next) = static_layout(key, &mut trial, None)?;
+            let mut pending = Vec::new();
+            let (_, candidate, next) = static_layout(key, &mut trial, None, &mut pending)?;
             if let Err(reason) = clearance(next.initial_pose(), &pose, &missing) {
                 log.push(format!("38°: {change}, {reason}, keep static"));
                 continue;
             }
             log.push(format!("38°: {change}"));
+            *reservations = pending;
             *current = trial;
             layout = candidate;
             wire = next;
@@ -912,9 +934,7 @@ impl Frame<'_> {
             .update(id.as_bytes())
             .finalize();
         let pixels = self.pixels * full;
-        let path = if self.trace.is_none() {
-            String::new()
-        } else if self.path.is_empty() {
+        let path = if self.path.is_empty() {
             id.to_owned()
         } else {
             format!("{}/{id}", self.path)
@@ -941,6 +961,7 @@ impl Frame<'_> {
                     path: &path,
                     trace: self.trace.as_deref_mut(),
                     scope: self.scope,
+                    reservations: self.reservations,
                 };
                 let (name, drawing) = node.layer(child, direction)?;
                 (name, Some(drawing))

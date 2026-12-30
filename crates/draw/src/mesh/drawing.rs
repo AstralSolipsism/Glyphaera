@@ -11,6 +11,13 @@ const REVERSE: f32 = 22.;
 const CARVED: f32 = 23.;
 const TRACK: f32 = 24.;
 pub(crate) const BORDER_SCALE: f32 = 0.8;
+// Full script height and clearance through the longest graduation.
+const RIM_HEIGHT: f32 = 0.062;
+const RIM_MARGIN: f32 = 2.2;
+const TRIM: f32 = 0.18;
+const PHRASE: f32 = 7.;
+pub(crate) const RIM_DEPTH: f32 = RIM_MARGIN * RIM_HEIGHT;
+pub(crate) const RIM_LENGTH: f32 = PHRASE * RIM_HEIGHT / (1. - 2. * TRIM);
 const LOBE_STEPS: usize = 48;
 const BORDER_SLOT: f32 = 0.125;
 pub(crate) const MIN_SEAL_PX: f32 = 8.;
@@ -443,7 +450,7 @@ impl Stroke {
         let left = start.normalize_or_zero().perp() * side;
         let right = -end.normalize_or_zero().perp() * side;
         let length = offset + len;
-        let trim = length * 0.18;
+        let trim = length * TRIM;
         let span = length - 2. * trim;
         let at = |t: f32| {
             let s = trim + span * t;
@@ -458,7 +465,7 @@ impl Stroke {
             .map(|&(p, ..)| room(p))
             .fold(room(at(0.).0).min(room(at(1.).0)), f32::min);
         // Budget the baseline, fine lip and longest graduation together.
-        let height = (free / 2.2).min(span / 6.).min(0.062);
+        let height = (free / RIM_MARGIN).min(span / 6.).min(RIM_HEIGHT);
         band(span, height, &|t| {
             let (p, tangent) = at(t);
             let up = -tangent.perp() * side * height;
@@ -824,7 +831,7 @@ impl Pen<'_> {
             // Keep a fine lip at scales where there is no longer room for script.
             // Allow a full phrase per rim repeat. Centre it instead of
             // stretching the letters across the unused end of a long arc.
-            let repeats = length / (7. * height);
+            let repeats = length / (PHRASE * height);
             let count = if rim { repeats.floor() } else { repeats.ceil() }.clamp(1., 32.) as usize;
             let steps = if rim && ink == 0. { 20 } else { count * 20 };
             let mut cuts = Vec::new();
@@ -856,7 +863,7 @@ impl Pen<'_> {
                 return;
             }
             let step = length / count as f32;
-            let span = if rim { step.min(7. * height) } else { step };
+            let span = if rim { step.min(PHRASE * height) } else { step };
             for i in 0..count {
                 let start = i as f32 * step + 0.5 * (step - span);
                 let (p, tangent, _) = at((start + height) / length);
