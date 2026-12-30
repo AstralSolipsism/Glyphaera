@@ -7,7 +7,7 @@ use super::{
 use crate::{
     Camera, Formation, POSTER_SIZE, Playback, geometry::spiral, mesh::MIN_INSTANCE_RADIUS_PX,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use bevy::math::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -33,6 +33,11 @@ pub enum Composition {
         mirror: bool,
         inset: Option<usize>,
         seats: Vec<Option<Box<Self>>>,
+    },
+    /// Repeat the parent split in the incircle's own directed frame.
+    Inherit {
+        north: Option<Box<Self>>,
+        south: Option<Box<Self>>,
     },
     Split {
         /// Upper vertex in the chord frame, before rotation.
@@ -198,8 +203,8 @@ impl Composition {
     fn child(&mut self, id: &str) -> &mut Option<Box<Self>> {
         match (self, id) {
             (Self::Orbit { seats, .. }, index) => &mut seats[index.parse::<usize>().unwrap()],
-            (Self::Split { north, .. }, "north") => north,
-            (Self::Split { south, .. }, "south") => south,
+            (Self::Split { north, .. } | Self::Inherit { north, .. }, "north") => north,
+            (Self::Split { south, .. } | Self::Inherit { south, .. }, "south") => south,
             (Self::Rail { start, .. }, "start") => start,
             (Self::Rail { relay, .. }, "relay") => relay,
             (Self::Rail { end, .. }, "end") => end,
@@ -299,6 +304,37 @@ impl Composition {
         }
     }
 
+    fn fractal(k: &[u8; 32]) -> Self {
+        // Even the largest incircle contracts by sqrt(2)-1. A third
+        // generation is below 48 px even at the poster's full half-height.
+        fn repeat(depth: u8) -> Option<Box<Composition>> {
+            (depth > 0).then(|| {
+                Box::new(Composition::Inherit {
+                    north: repeat(depth - 1),
+                    south: repeat(depth - 1),
+                })
+            })
+        }
+        let mut branches = [
+            match k[8] % 4 {
+                1 => Some(Box::new(Self::Local)),
+                2 => Some(Box::new(Self::Blank)),
+                3 => repeat(1),
+                _ => repeat(2),
+            },
+            repeat(2),
+        ];
+        if k[7] & 1 != 0 {
+            branches.swap(0, 1);
+        }
+        let [north, south] = branches;
+        Self::Split {
+            tip: Some([(f32::from(k[5]) / 255. - 0.5) * 0.68, 0.9]),
+            north,
+            south,
+        }
+    }
+
     fn seeded(k: &[u8; 32]) -> Self {
         if k[0] & 16 == 0 {
             Self::Split {
@@ -330,7 +366,8 @@ impl Composition {
         }))
     }
 
-    fn layer(&mut self, frame: Frame, axis: Vec2) -> Result<(&'static str, Value)> {
+    fn layer(&mut self, mut frame: Frame, axis: Vec2) -> Result<(&'static str, Value)> {
+        let parent = frame.points.take();
         let k = frame.key;
         match self {
             Self::Cluster { .. } => anyhow::bail!("cluster requires the root frame"),
@@ -358,25 +395,11 @@ impl Composition {
                     top.y > 0. && top.length_squared() <= 1.,
                     "split tip must lie in the upper unit half-disc"
                 );
-                let wall = [-axis, axis.rotate(top), axis, axis.rotate(bottom), -axis];
-                let mut layout = score(vec![], vec![line(&wall, 4.), line(&[-axis, axis], 3.)]);
-                for (id, point, plan) in [("north", top, north), ("south", bottom, south)] {
-                    let (center, radius) = rig::incircle(point);
-                    let heading = axis.rotate((point - center).normalize());
-                    frame.place(
-                        &mut layout,
-                        id,
-                        axis.rotate(center),
-                        heading,
-                        [radius; 2],
-                        plan,
-                    )?;
-                }
-                layout["relations"] = json!([
-                    {"cell":{"seat":"north","walls":[[0,0],[0,1],[1,0]]}},
-                    {"cell":{"seat":"south","walls":[[0,2],[0,3],[1,0]]}}
-                ]);
-                Ok(("split", layout))
+                frame.split(axis, [top, bottom], north, south)
+            }
+            Self::Inherit { north, south } => {
+                let points = parent.context("inherit requires a parent split")?;
+                frame.split(axis, points, north, south)
             }
             Self::Rail {
                 links,
@@ -440,16 +463,24 @@ struct Frame<'a> {
     key: &'a [u8; 32],
     // None when replaying an explicit tree, including all stops.
     pixels: Option<f32>,
+    // Only a split supplies maps to its immediate children.
+    points: Option<[Vec2; 2]>,
 }
 
 // Rebuild from the same choices after each change. Only the initial build
 // may draw occupants. The original tree records locks and survives retries.
 pub(super) fn fit(
     key: &[u8; 32],
+    fractal: bool,
     plan: &mut Option<Composition>,
     log: &mut Vec<String>,
 ) -> Result<(&'static str, Value, Formation, Option<String>)> {
+    // A seed can supply a whole tree before fitting. Unlike a caller's
+    // explicit tree, its under-sized branches may still yield their seats.
     let automatic = plan.is_none();
+    if automatic && fractal {
+        *plan = Some(Composition::fractal(key));
+    }
     let mut original = None;
     loop {
         let (name, mut layout) = build(key, plan)?;
@@ -476,11 +507,46 @@ pub(super) fn build(
     // Budget against the poster's half-height. The final camera projection
     // still has to pass readable, for both automatic and requested layers.
     let pixels = plan.is_none().then_some(POSTER_SIZE[1] as f32 * 0.5);
-    plan.get_or_insert_with(|| Composition::seeded(key))
-        .layer(Frame { key, pixels }, axis)
+    plan.get_or_insert_with(|| Composition::seeded(key)).layer(
+        Frame {
+            key,
+            pixels,
+            points: None,
+        },
+        axis,
+    )
 }
 
 impl Frame<'_> {
+    fn split(
+        mut self,
+        axis: Vec2,
+        [top, bottom]: [Vec2; 2],
+        north: &mut Option<Box<Composition>>,
+        south: &mut Option<Box<Composition>>,
+    ) -> Result<(&'static str, Value)> {
+        self.points = Some([top, bottom]);
+        let wall = [-axis, axis.rotate(top), axis, axis.rotate(bottom), -axis];
+        let mut layout = score(vec![], vec![line(&wall, 4.), line(&[-axis, axis], 3.)]);
+        for (id, point, plan) in [("north", top, north), ("south", bottom, south)] {
+            let (center, radius) = rig::incircle(point);
+            let heading = axis.rotate((point - center).normalize());
+            self.place(
+                &mut layout,
+                id,
+                axis.rotate(center),
+                heading,
+                [radius; 2],
+                plan,
+            )?;
+        }
+        layout["relations"] = json!([
+            {"cell":{"seat":"north","walls":[[0,0],[0,1],[1,0]]}},
+            {"cell":{"seat":"south","walls":[[0,2],[0,3],[1,0]]}}
+        ]);
+        Ok(("split", layout))
+    }
+
     fn orbit(
         &self,
         axis: Vec2,
@@ -564,6 +630,7 @@ impl Frame<'_> {
         let child = Frame {
             key: key.as_bytes(),
             pixels: self.pixels.map(|size| size * full),
+            points: self.points,
         };
         if let Some(px) = child.pixels {
             *plan = Composition::occupant(child.key, px);
