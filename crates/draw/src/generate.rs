@@ -1,5 +1,6 @@
 mod composition;
 mod diagnostics;
+mod intent;
 mod layers;
 mod outline;
 pub(crate) mod quality;
@@ -9,6 +10,7 @@ use composition::{
 };
 pub use composition::{dress, motions, studies, wireframes};
 pub use diagnostics::{Rating, compare};
+pub use intent::{Exploration, Intent, Structure, explore};
 pub use layers::{Composition, Inversion, Ornament, Region, Sector};
 pub use quality::inspect;
 
@@ -49,6 +51,7 @@ pub fn sample_for(seed: u64, playback: Playback) -> Result<Sample> {
 }
 
 const BUDGET: usize = 128;
+const POOL_SIZE: usize = 3;
 
 /// Resolve a seed or replay one exact raw index, without visual diagnostics.
 /// A rejected index is an error, never a request to find a replacement.
@@ -73,10 +76,16 @@ impl Composition {
             seed,
             Playback::Static,
             variant,
-            Some((self, emphasis)),
+            Some(Input::Plan(self, emphasis)),
             |_| Ok(()),
         )
     }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Input<'a> {
+    Plan(&'a Composition, Option<Emphasis>),
+    Intent(Intent),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,7 +107,7 @@ pub(crate) fn choose<T>(
     seed: u64,
     playback: Playback,
     variant: Option<usize>,
-    composition: Option<(&Composition, Option<Emphasis>)>,
+    input: Option<Input>,
     admit: impl Fn(Formation) -> Result<T>,
 ) -> Result<Selection<T>> {
     let indices = match variant {
@@ -110,8 +119,9 @@ pub(crate) fn choose<T>(
     };
     let mut trials = Vec::new();
     let mut pool = Vec::new();
-    let mut next = search(seed, playback, indices, composition);
+    let mut next = search(seed, playback, indices, input);
     let mut tail = Vec::new();
+    let mut mismatches = 0;
     while let Some(sample) = next(&mut tail)? {
         trials.extend(
             sample
@@ -119,12 +129,19 @@ pub(crate) fn choose<T>(
                 .iter()
                 .map(|reason| Err((*reason).to_owned())),
         );
+        if let Some(Input::Intent(intent)) = input
+            && let Some(reason) = intent.mismatch(sample.structure())
+        {
+            mismatches += 1;
+            trials.push(Err(reason.to_owned()));
+            continue;
+        }
         let result = admit(Formation::parse(&sample.config)?);
         if result.is_ok() {
             pool.push(sample);
         }
         trials.push(result.map_err(|error| format!("{error:#}")));
-        if pool.len() == 3 {
+        if pool.len() == POOL_SIZE {
             break;
         }
     }
@@ -134,22 +151,31 @@ pub(crate) fn choose<T>(
         if let Some(index) = variant {
             anyhow::bail!("seed {seed} variant {index} rejected: {first}")
         }
+        if mismatches > 0 {
+            anyhow::bail!(
+                "seed {seed} exhausted {BUDGET} variants: {mismatches} intent mismatches, {} engineering rejections",
+                trials.len() - mismatches
+            )
+        }
         anyhow::bail!(
             "seed {seed} has no compatible candidate in {} attempts, first failure: {first}",
             trials.len()
         )
     }
 
-    // A separate seed draw leaves the layout and decoration bytes untouched.
+    Ok(Selection {
+        winner: pool.swap_remove(default_slot(seed, pool.len())),
+        trials,
+    })
+}
+
+// A separate seed draw leaves the layout and decoration bytes untouched.
+fn default_slot(seed: u64, count: usize) -> usize {
     let key = blake3::Hasher::new()
         .update(b"variant")
         .update(&seed.to_le_bytes())
         .finalize();
-    let slot = u32::from_le_bytes(key.as_bytes()[..4].try_into().unwrap()) as usize % pool.len();
-    Ok(Selection {
-        winner: pool.swap_remove(slot),
-        trials,
-    })
+    u32::from_le_bytes(key.as_bytes()[..4].try_into().unwrap()) as usize % count
 }
 
 /// Yield admitted, assembled candidates in stream order. Each carries the
@@ -165,9 +191,13 @@ fn search(
     seed: u64,
     playback: Playback,
     mut indices: std::ops::Range<usize>,
-    requested: Option<(&Composition, Option<Emphasis>)>,
+    input: Option<Input>,
 ) -> impl FnMut(&mut Vec<&'static str>) -> Result<Option<Sample>> {
-    let (requested, emphasis) = requested.unzip();
+    let (requested, emphasis, theme) = match input {
+        Some(Input::Plan(plan, emphasis)) => (Some(plan), emphasis, None),
+        Some(Input::Intent(intent)) => (None, None, intent.theme),
+        None => (None, None, None),
+    };
     let mut stream = blake3::Hasher::new()
         .update(&seed.to_le_bytes())
         .finalize_xof();
@@ -247,11 +277,11 @@ fn search(
                 }
                 Ok(skeleton) => skeleton,
             };
-            let style = if key[0] & 1 == 0 {
+            let style = theme.unwrap_or(if key[0] & 1 == 0 {
                 Style::Amber
             } else {
                 Style::Frost
-            };
+            });
             // Structured layers must survive export. Only optional detail may be pruned.
             let wire = if structured {
                 wire
@@ -263,7 +293,7 @@ fn search(
             let mut seals = dress_from(&mut layout, style, key[1], !structured).peekable();
             layout["assembled"] = true.into();
             let accent = (playback == Playback::Static).then(|| {
-                let emphasis = emphasis.flatten().unwrap_or(if key[0] & 2 == 0 {
+                let emphasis = emphasis.unwrap_or(if key[0] & 2 == 0 {
                     Emphasis::Trace
                 } else {
                     Emphasis::Echo

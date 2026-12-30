@@ -116,6 +116,88 @@ fn free_variants_can_change_roots_and_edit_one_nested_partition() -> Result<()> 
 }
 
 #[test]
+fn changing_theme_keeps_the_free_draw_and_its_mounts() -> Result<()> {
+    let intent: draw::Intent = serde_json::from_value(json!({"theme":"amber"}))?;
+    let free = draw::select(12, Playback::Static, None)?;
+    let themed = intent.select(12, None)?;
+    assert_eq!(themed.trials, free.trials);
+    assert_eq!(themed.winner.index, 3);
+    assert_eq!(themed.winner.wire, free.winner.wire);
+    let saved = Formation::parse(&themed.winner.config)?;
+    assert_eq!(saved.style(), Some(draw::Style::Amber));
+    assert_eq!(
+        Formation::parse(&free.winner.config)?.style(),
+        Some(draw::Style::Frost)
+    );
+    assert_eq!(
+        draw::sample_for(12, Playback::Static)?.config,
+        free.winner.config
+    );
+    Ok(())
+}
+
+#[test]
+fn intent_checks_fitted_subarrays_and_never_replaces_a_requested_index() -> Result<()> {
+    let intent: draw::Intent = serde_json::from_value(json!({
+        "eccentric":true,"multi_center":true,"intricate":true
+    }))?;
+    let reject = |seed, index| intent.select(seed, Some(index)).err().unwrap().to_string();
+    assert!(reject(30, 0).contains("bridge through center"));
+    assert!(reject(13, 4).contains("intent mismatch: eccentric"));
+    assert!(reject(12, 3).contains("intent mismatch: multi_center"));
+    assert!(reject(2078008, 2).contains("intent mismatch: intricate"));
+    let selection = intent.select(12, None)?;
+    assert_eq!(selection.trials[2], Err("occluded center".into()));
+    let sample = selection.winner;
+    assert_eq!(sample.index, 21);
+    let pose = Formation::parse(&sample.config)?.initial_pose();
+    assert!(pose.instances.len() >= 2);
+    assert!(pose.instances.iter().any(|(_, p)| !p.instances.is_empty()));
+    assert_eq!(
+        intent.select(12, Some(sample.index))?.winner.config,
+        sample.config
+    );
+    Ok(())
+}
+
+#[test]
+fn exploration_keeps_the_default_repeats_and_failed_raw_indices() -> Result<()> {
+    let free = draw::sample_for(12, Playback::Static)?;
+    let page = draw::explore(12, 3)?;
+    assert_eq!(page.initial, free.index);
+    assert_eq!(page.discoveries, [4, 8, 11]);
+    assert_eq!(page.trials.len(), 12);
+    assert_eq!(page.trials[3], page.trials[9]);
+    assert_eq!(page.trials[10], Err("bridge through center"));
+    assert_eq!(
+        page.samples.iter().map(|s| s.index).collect::<Vec<_>>(),
+        [0, 1, 3, 4, 8, 9, 11]
+    );
+    assert_eq!(page.samples[2].config, free.config);
+    for sample in page.samples.iter().rev() {
+        let exact = draw::select(12, Playback::Static, Some(sample.index))?;
+        assert_eq!(exact.winner.config, sample.config);
+        let saved = Formation::parse(&sample.config)?;
+        assert_eq!(Scene::from_formation(&saved).pose(), &saved.initial_pose());
+    }
+    assert_eq!(draw::sample_for(12, Playback::Static)?.config, free.config);
+    Ok(())
+}
+
+#[test]
+fn exhaustion_reports_unmet_conditions_and_keeps_the_exploration_tail() -> Result<()> {
+    let intent: draw::Intent =
+        serde_json::from_value(json!({"multi_center":false,"intricate":true}))?;
+    let error = intent.select(12, None).err().unwrap().to_string();
+    assert!(error.contains("85 intent mismatches, 43 engineering rejections"));
+    let page = draw::explore(13, 128)?;
+    assert_eq!(page.trials.len(), 128);
+    assert_eq!(page.trials[127], Err("clipped seat"));
+    assert_eq!(page.initial, 4);
+    Ok(())
+}
+
+#[test]
 fn seeded_layers_replay_from_the_saved_choices() -> Result<()> {
     for seed in [15, 320, 227, 29, 7, 19, 40, 44, 46, 59, 64, 80, 163, 26, 60] {
         let auto = draw::sample_for(seed, Playback::Static)?;
