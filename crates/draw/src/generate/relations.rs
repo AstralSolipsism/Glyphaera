@@ -37,14 +37,11 @@ fn local(pose: &Pose, id: &str) -> Result<(Vec2, f32), &'static str> {
     }
     // A centered hinge keeps the pin flat. The full radius below still
     // bounds its footprint at every angle, including during a redirect.
-    let normal = pose
-        .hinges
-        .iter()
-        .find(|(i, _)| *i == index)
-        .map_or_else(|| seat.rotation * Vec3::Z, |(_, n)| *n);
-    let normal = base.rotation.inverse() * normal;
-    if normal.truncate().length() > COPLANAR {
-        return Err(UNKNOWN);
+    if !pose.hinges.contains(&index) {
+        let normal = base.rotation.inverse() * (seat.rotation * Vec3::Z);
+        if normal.truncate().length() > COPLANAR {
+            return Err(UNKNOWN);
+        }
     }
     Ok((
         Vec2::from_angle(-base.spin).rotate(delta.truncate()),

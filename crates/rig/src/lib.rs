@@ -475,8 +475,7 @@ impl Formation {
                 }
             }
             if joint != Joint::Offset && extra.w != 0. {
-                pose.hinges
-                    .push((pose.satellites.len(), parent.rotation * Vec3::Z));
+                pose.hinges.push(pose.satellites.len());
             }
             let offset = Vec2::from_angle(bearing)
                 .rotate(local.truncate())
@@ -535,8 +534,8 @@ pub struct Pose {
     pub beat: Beat,
     pub rings: Vec<Disc>,
     pub satellites: Vec<Disc>,
-    /// Stationary mounting normals for seats hinged through their center.
-    pub hinges: Vec<(usize, Vec3)>,
+    /// Satellite indices of seats folding about their center on the first ring.
+    pub hinges: Vec<usize>,
     /// First-ring geometry when a wall moves. The saved score stays immutable.
     pub boundary: Option<Box<Motif>>,
     /// Satellite index and pose in that spinning seat's unit frame.

@@ -467,18 +467,24 @@ fn hinges(pose: &Pose, host: Disc) -> Vec<Area> {
     if host != pose.rings[0] {
         return Vec::new();
     }
+    let first = pose.formation.chains().count();
     pose.hinges
         .iter()
-        .map(|&(i, _)| {
+        .filter_map(|&i| {
+            let inner = pose.formation.children()[i - first].face.bore()?;
             let seat = pose.satellites[i];
             let local = host.rotation.inverse() * (seat.center - host.center) / host.radius;
-            Area {
-                outer: Disk {
-                    center: Vec2::from_angle(-host.spin).rotate(local.truncate()),
-                    radius: seat.radius / host.radius,
-                },
-                cut: None,
-            }
+            let outer = Disk {
+                center: Vec2::from_angle(-host.spin).rotate(local.truncate()),
+                radius: seat.radius / host.radius,
+            };
+            Some(Area {
+                outer,
+                cut: (inner > 0.).then_some(Disk {
+                    radius: outer.radius * inner,
+                    ..outer
+                }),
+            })
         })
         .collect()
 }
@@ -1105,10 +1111,13 @@ mod tests {
         serde_json::from_slice(include_bytes!("../../../rig/drawings/window.json")).unwrap()
     }
 
-    fn dressed(plan: Value, mode: Emphasis) -> anyhow::Result<Pose> {
+    fn dressed_config(plan: Value, mode: Emphasis) -> anyhow::Result<Vec<u8>> {
         let plan: Composition = serde_json::from_value(plan)?;
-        let sample = plan.select_with(15, Some(0), Some(mode))?.winner;
-        Ok(load(&sample.config)?.formation.initial_pose())
+        Ok(plan.select_with(15, Some(0), Some(mode))?.winner.config)
+    }
+
+    fn dressed(plan: Value, mode: Emphasis) -> anyhow::Result<Pose> {
+        Ok(load(&dressed_config(plan, mode)?)?.formation.initial_pose())
     }
 
     #[test]
@@ -1159,28 +1168,35 @@ mod tests {
 
     #[test]
     fn folded_seat_cuts_both_arc_and_graduations_at_the_rim() -> anyhow::Result<()> {
-        let pose = dressed(json!({"rail":{"sweep":197}}), Emphasis::Trace)?;
-        let mut scene = crate::Scene::from_formation(&pose.formation);
+        let config = dressed_config(json!({"rail":{"sweep":197}}), Emphasis::Trace)?;
+        let mut layout: Value = serde_json::from_slice(&config)?;
+        layout["children"][2]["face"] = json!({"annulus":{"inner":0.6}});
+        let mut scene = crate::Scene::from_formation(&serde_json::from_value(layout)?);
         scene.set_forms(serde_json::from_value(json!({
             "initial":"a","seconds":1,"redirect":"target",
-            "forms":{"a":{"along_arc":{"start":[0.,22.]}}}
+            "forms":{"a":{"along_arc":{"start":[0.,22.],"relay":[0.,22.]}}}
         }))?)?;
         let pose = scene.pose();
         let inverse = Camera::new(pose, POSTER_SIZE)
             .plate(pose.rings[0])
             .inverse();
-        let seat = pose.satellites[0];
         let mut batch = fixture_batch();
-        let nearest = batch
-            .build(pose, POSTER_SIZE)
-            .iter()
-            .filter(|v| v.params[0] == 0.)
-            .map(|v| {
+        let vertices = batch.build(pose, POSTER_SIZE);
+        for (i, inner) in [(0, 0.), (2, 0.6)] {
+            let seat = pose.satellites[i];
+            let mut nearest = f32::INFINITY;
+            let mut through = false;
+            for v in vertices.iter().filter(|v| v.params[0] == 0.) {
                 let p = inverse * Vec4::from(v.clip).xyw();
-                (p.truncate() / p.z).distance(seat.center.truncate()) / seat.radius
-            })
-            .fold(f32::INFINITY, f32::min);
-        assert!((nearest - 1.).abs() < 0.05, "{nearest}");
+                let r = (p.truncate() / p.z).distance(seat.center.truncate()) / seat.radius;
+                through |= r < 0.05;
+                if inner == 0. || r > inner + 0.05 {
+                    nearest = nearest.min(r);
+                }
+            }
+            assert_eq!(through, inner > 0., "seat {i}");
+            assert!((nearest - 1.).abs() < 0.05, "seat {i}: {nearest}");
+        }
         Ok(())
     }
 
