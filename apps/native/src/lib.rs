@@ -96,7 +96,7 @@ pub fn capture(renderer: &mut Renderer, pose: &Pose, size: [u32; 2]) -> Result<R
     Ok(pixels)
 }
 
-/// Reuse the atlas and renderer for every score. Never overwrite edited samples.
+/// Reuse the atlas and renderer for every seed. Never overwrite edited samples.
 pub async fn samples(root: &Path, seeds: std::ops::RangeInclusive<u64>) -> Result<()> {
     samples_for(root, seeds, Playback::Lunar).await
 }
@@ -106,15 +106,28 @@ pub async fn samples_for(
     seeds: std::ops::RangeInclusive<u64>,
     playback: Playback,
 ) -> Result<()> {
+    sample_batch(root, seeds, playback, None, false).await
+}
+
+pub async fn sample_batch(
+    root: &Path,
+    seeds: std::ops::RangeInclusive<u64>,
+    playback: Playback,
+    variant: Option<usize>,
+    diagnostics: bool,
+) -> Result<()> {
     let mut renderer = Renderer::new(load(root)?, None, POSTER_SIZE).await?;
     let out = root.join("samples");
     fs::create_dir_all(&out)?;
     let mut selected = Vec::new();
     let mut failed = 0;
     for seed in seeds {
-        let dir = out.join(seed.to_string());
+        let dir = out.join(match variant {
+            Some(index) => format!("{seed}-{index}"),
+            None => seed.to_string(),
+        });
         fs::create_dir(&dir).with_context(|| format!("creating sample {}", dir.display()))?;
-        let selection = match draw::compare(seed, playback) {
+        let selection = match draw::select(seed, playback, variant) {
             Ok(sample) => sample,
             Err(error) => {
                 fs::write(dir.join("failure.txt"), format!("{error:#}"))?;
@@ -123,20 +136,25 @@ pub async fn samples_for(
             }
         };
         let sample = selection.winner;
-        let near: Vec<_> = selected
-            .iter()
-            .filter_map(|(id, prior)| sample.skeleton.near(prior).then_some(*id))
-            .collect();
-        selected.push((seed, sample.skeleton));
-        let report = serde_json::json!({
+        let formation = Formation::parse(&sample.config)?;
+        let mut report = serde_json::json!({
             "seed":seed, "candidate":sample.index, "distribution":sample.distribution, "playback":playback,
-            "trials":selection.trials, "rejected":sample.rejected, "nearEarlier":near
+            "variant":variant, "attempts":selection.trials.len(), "trials":selection.trials, "rejected":sample.rejected
         });
+        if diagnostics {
+            let near: Vec<_> = selected
+                .iter()
+                .filter_map(|(id, prior)| sample.skeleton.near(prior).then_some(*id))
+                .collect();
+            selected.push((seed, sample.skeleton));
+            report["nearEarlier"] = near.into();
+            report["rating"] = serde_json::to_value(draw::Rating::of(&formation))?;
+        }
         fs::write(
             dir.join("quality.json"),
             serde_json::to_vec_pretty(&report)?,
         )?;
-        let scene = Scene::from_formation(&Formation::parse(&sample.config)?);
+        let scene = Scene::from_formation(&formation);
         fs::write(dir.join("formation.json"), sample.config)?;
         capture(&mut renderer, scene.pose(), POSTER_SIZE)?.save(dir.join(match playback {
             Playback::Static => "static.png",
@@ -299,6 +317,16 @@ pub fn forms(
     path: &Path,
     spin: Option<&Path>,
 ) -> Result<(Pack, Scene)> {
+    forms_with_variant(root, source, path, spin, None)
+}
+
+pub fn forms_with_variant(
+    root: &Path,
+    source: impl ToString,
+    path: &Path,
+    spin: Option<&Path>,
+    variant: Option<usize>,
+) -> Result<(Pack, Scene)> {
     let source = source.to_string();
     let forms: draw::Forms = serde_json::from_slice(&fs::read(path)?)?;
     let spin = spin
@@ -308,8 +336,11 @@ pub fn forms(
         .map(serde_json::from_slice)
         .transpose()?;
     let pack = match source.parse() {
-        Ok(seed) => configured_pack(root, &forms.compare(seed, spin)?.winner.config)?,
-        Err(_) => configured_pack(root, &fs::read(source)?)?,
+        Ok(seed) => configured_pack(root, &forms.select(seed, spin, variant)?.winner.config)?,
+        Err(_) => {
+            anyhow::ensure!(variant.is_none(), "--variant requires a numeric seed");
+            configured_pack(root, &fs::read(source)?)?
+        }
     };
     let mut scene = Scene::from_formation(&pack.formation);
     scene.set_forms(forms)?;

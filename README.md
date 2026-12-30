@@ -256,28 +256,32 @@ target/debug/examples/motion "$dir" --record | ffmpeg -f rawvideo -pix_fmt rgba 
 
 ## 按种子出样
 
-游戏和批量导出共用 `draw::sample_for(seed, playback)`。静态构图选 `Playback::Static`，官网预设选 `Playback::Lunar`。原有 `draw::sample(seed)` 和 `draw::generate(seed)` 继续生成官网四态。分布可以沿螺旋、折线、散点或两翼展开，再组合偏心切割、开边、斜环与局部盘列。配饰复用冷银和暖金两种风格及图集内的印章。
+单给种子时用 `draw::generate(seed)` 取得四态配置。游戏和批量导出共用 `draw::select(seed, playback, variant)`。静态构图选 `Playback::Static`，官网预设选 `Playback::Lunar`。`draw::sample_for(seed, playback)` 取该用途的默认成品，`draw::sample(seed)` 默认四态。分布可以沿螺旋、折线、散点或两翼展开，再组合偏心切割、开边、斜环与局部盘列。配饰复用冷银和暖金两种风格及图集内的印章。
 
 ### 候选准入和复查
 
-`draw::candidates(seed, playback)` 按原序给出通过工程检查的成品与去饰构型。`draw::compare` 在同一流的 128 次尝试内比较前三个合格成品，取整分最高者，同分保留靠前者。不足三个时比较已有项，零个报错。`sample_for` 返回同一胜者。原始序号从 0 计，包含淘汰项，与同批其他种子无关。
+`draw::candidates(seed, playback)` 按原序给出通过工程检查的成品与去饰构型。变体号就是 `Sample.index`，从 0 到 127，包含被拒项所占的位置。相同版本、用途、种子和变体不受请求顺序影响。
+
+- 省略变体（`None`）时，按原序收集前三个符合用途的构型，最多尝试 128 次。不足三个时用实有数量，零个时报错。将 ASCII `variant` 和种子的 8 字节小端表示依次输入 BLAKE3，取摘要前 4 字节为小端无符号整数，对合格数量取余，按从零计的位置取出一项。这次计算独立于构图和装饰用的字节流。
+- 指定 `Some(index)` 时直接定位到原流第 `32 × index` 字节，沿用该种子的起构规则，只检查这一项。也能取前三项以外的变体。越界或不相容时返回原因，不替换构图。
 
 ```rust
-let selection = draw::compare(30, draw::Playback::Static)?;
-println!("winner {} {:#?}", selection.winner.index, selection.trials);
-for entry in draw::candidates(30, draw::Playback::Static).take(3) {
-    let sample = entry?;
-    std::fs::write(format!("candidate-{}.json", sample.index), sample.config)?;
+let still = draw::Playback::Static;
+let default = draw::select(30, still, None)?;
+println!("candidate {}, attempts {}", default.winner.index, default.trials.len());
+for index in [2, 4, 7] {
+    let variant = draw::select(30, still, Some(index))?.winner;
+    std::fs::write(format!("candidate-{index}.json"), variant.config)?;
 }
 ```
 
 静态种子按首字节高四位分流，0 至 3 分别从三角分舱、共弧、单带和三维环组起构，其余沿用盘群。四态继续走盘群。分流在同一静态种子的候选间固定。可以用 `--samples 15 2 --static` 查看等权双核和无直属盘的单带，1 号看共弧，11 号看正交空环。单带仍由一个 Drawing 环承载。盘群规则可以先放主盘。准入对首位、主次、重心、远近和重复定义没有要求。
 
-比较范围由上述起构规则、用途和挂载的形态图与自转决定。盘群内允许不同排布与配色。没有另行推断作品主题，也不按重心、盘数或最大盘占比排序。
+视觉诊断默认关闭。显式调用 `draw::compare(seed, playback)` 或 `forms.compare(seed, spin)`，在默认结果确定后才测量本次通过的各项，`winner` 与关闭诊断时相同。单独诊断已保存的静态或四态配置用 `Rating::of(&formation)`。总分和分项均不参与准入、排序、选取或重试。
 
 - `Rating::measure` 对简化、选印和装配后的姿态做 CPU 投影。在 1344 × 960 画面按 48 px 分格，估算裁剪后的路径、切圆弧和印位墨量。`clarity` 扣除格内超过 20% 的墨量占比。`engraving` 汇总印位和可辨铭文带的有效半径，以 `r / (r + 160)` 饱和。`detached` 只看根层闭合多边形框外、无有效连接的独立印，按超出间隙相对印半径扣分。
 - 静态分值为 `(0.7 × clarity + 0.3 × engraving) × (1 − 0.15 × detached)`。多姿态取各项最差值，按 75% 静态分值和 25% 的 `change` 合成。`change` 取各帧相对起点的最大分格墨量绝对差之和除以两帧总量。最后乘 100 取整。静态只看实际定帧，官网兼容模式看四张定帧。自定义演出见下文。
-- 这些量用于同组比较，不能代替工程检查或美术评议。投影不还原纹理、泛光、完整遮挡和桥路墨量，无法判断留白意图、重复节奏或原速动作是否好看。比较需要多次生成和验证，建议在出样或加载时预选并保存 JSON，逐帧只推进场景。
+- 这些量用于同组比较，不能代替工程检查或美术评议。投影不还原纹理、泛光、完整遮挡和桥路墨量，无法判断留白意图、重复节奏或原速动作是否好看。演出需要多次验证，建议在出样或加载时保存 JSON，逐帧只推进场景。
 
 用 `draw::inspect(&formation)` 复查当前用途的投影和已声明关系。加载旧档只恢复构型，缺少声明时不推断空间意图。可选的 `relations` 是数组，元素按本层挂点 ID 绑定。以下示例各自独立。
 
@@ -300,6 +304,9 @@ for entry in draw::candidates(30, draw::Playback::Static).take(3) {
 mkdir -p target/static
 cp target/glyphaera/atlas.* target/static/
 target/debug/native target/static --samples 30 1 --static
+for n in 2 4 7; do
+  target/debug/native target/static --samples 30 1 --static --variant "$n" --diagnostics
+done
 dir=target/static/samples/30
 cp target/static/atlas.* "$dir/"
 target/debug/native "$dir" --export
@@ -310,7 +317,7 @@ target/debug/native "$dir"
 
 - 批量目录含成品 `static.png`、去饰 `wire.png`、配置和筛选记录。修改环径、路径角度或切圆等单值后，`--export` 重绘一张 `static.png`。官网发布仍使用四态包。
 - 固定 1344 × 960、2.75 秒，按实际盘位、桥路和子盘投影检查画边与中心保护区。静态不加翻折抬升，不为自转预留整圈空间。局部投影半径低于 48 px 时简化为单印。缩小窗口仍会按实际像素省略细节。
-- 30 号静态候选 2、4、7 得 81、84、87 分，选 7。仅关闭 `assembled` 重测为 81、74、75 分。四态选 4。取两条流的首个合格项 2 可观察简化差异，静态主盘内的次盘半径 52.01 px，四态盈帧仅 37.89 px，改配单印。91 号候选 0 在固定视角通过，四态偏航时盘缘越界。
+- 30 号静态候选 2、4、7 可分别从 `samples/30-2`、`30-4`、`30-7` 取回。打开装配时诊断为 81、84、87 分，关闭时为 81、74、75 分。默认静态和四态都取 2。16 号静态前三项同为 70 分，默认取 1。取两条流的首个合格项 2 可观察简化差异，静态主盘内的次盘半径 52.01 px，四态盈帧仅 37.89 px，改配单印。91 号候选 0 在固定视角通过，四态偏航时盘缘越界。
 
 ### 单形态持续自转
 
@@ -336,11 +343,13 @@ cargo run --locked -p native --example rotation -- target/glyphaera 30 apps/nati
 
 ### 自定义形态与途中改向
 
-`--forms` 和 `--show` 收到数字时调用 `forms.compare(seed, spin)`。在静态流上按默认机位逐件验证形态绑定、可达姿态、声明的边和可选自转。评分时将起点、其他可达稳态及启用自转时起点的四分之一周期样本转到正视，逐一复查层序、画边、盘心、桥路和细节。任一样本失败，整件不计分，记录原因并从原流顺延补位。
+`--forms` 和 `--show` 收到数字时调用 `forms.select(seed, spin, variant)`。在静态流上按默认机位验证形态绑定、可达姿态、声明的边和可选自转。起点、其他可达稳态及启用自转时起点的四分之一周期样本还要转到正视，逐一复查层序、画边、盘心、桥路和细节。失败时记录原因，默认取样继续从原流补位。静态入口不检查未用的动作。
 
-30 号挂载下例后候选 2、4、7 得 65、69、67 分，选 4。35 号候选 8 在默认机位通过，正视 fan 遮挡盘心，补入的候选 14 以 64 分胜出。42 号静态胜者 0 在 fan → lean 的第 15/24 处遮挡盘心，被跳过。播放器按场景机位复查实际路径。评分不预测 `Show` 事件、计时或途中改向，也不保证正视下每个途中帧都通过。传入构型文件路径可固定构图，跳过重选并照常验证挂载。
+下例中 30 号的 2、4、7 均相容，默认取 2。35 号候选 8 在默认机位通过，正视 fan 遮挡盘心，补入 14。42 号候选 0 在 fan → lean 第 15/24 处遮挡盘心。播放器按场景机位复查实际路径。生成阶段不预测 `Show` 事件、计时或途中改向，也不保证正视下每个途中帧都通过。
 
-先烘焙图集。按 **← / →** 浏览可达名称，按 **Enter** 直接选定。窗口标题显示所选目标或拒绝原因。把 `five.json` 换成 `one.json` 或 `two.json` 可试单态和双向切换。省略末尾的 `spin.json` 即停用持续自转。
+如需固定变体，在命令末尾追加 `--variant 4`。游戏可将 `forms.select(30, spin, Some(4))?.winner.config` 保存为 JSON。传入文件路径时直接挂载该构型，保留场景机位的验证，不再筛选，不能同时指定变体。
+
+先烘焙图集。按 **← / →** 浏览可达名称，按 **Enter** 直接选定。窗口标题显示所选目标或拒绝原因。把 `five.json` 换成 `one.json` 或 `two.json` 可试单态和双向切换。省略 `spin.json` 即停用持续自转。
 
 ```sh
 ex=apps/native/examples
@@ -373,7 +382,7 @@ cargo run --locked -p native --example forms | ffmpeg -f rawvideo -pix_fmt rgba 
 
 ### 由游戏时钟和事件驱动演出
 
-五态示例把主盘在所有形态的 Z 偏移统一增加 0.32，保持相对行程和改向速度。以下间隙推导使用静态 31 号候选 1（当前五态自转入口选 4）。候选 1 的主盘与下方子盘可以在画面中重叠。两盘都绕 X 翻折，沿 Z 的半跨度是 `半径 × |sin(折角)|`。展开到 fan 时，盘心高差 0.32，减去两盘半跨度 `0.43 sin(18°) + 0.26 sin(25°)` 后还余约 0.0772 个底盘半径。
+五态示例把主盘在所有形态的 Z 偏移统一增加 0.32，保持相对行程和改向速度。以下间隙推导使用静态 31 号候选 1（当前五态自转入口的默认项）。候选 1 的主盘与下方子盘可以在画面中重叠。两盘都绕 X 翻折，沿 Z 的半跨度是 `半径 × |sin(折角)|`。展开到 fan 时，盘心高差 0.32，减去两盘半跨度 `0.43 sin(18°) + 0.26 sin(25°)` 后还余约 0.0772 个底盘半径。
 
 如何验证提前释放时的帧间间隙？设蓄力进度为 `u ∈ [0, 1]`，以 rest 为 0、rise 为 1。按 [Track::towards](crates/rig/src/lib.rs)，释放时位置为 `q = 3u² − 2u³`，速度乘以过渡时长为 `6u(1 − u)`。改向 fan 的时长相同，三次贝塞尔曲线前两个控制点分别位于 `q` 和 `q + 2u(1 − u) = 2u + u² − 2u³`，末两个均为 fan。实录在 `u = 0.5` 释放，第二控制点恰在 rise。若 `0.5 < u < 1`，该控制点会越过 rise，在 `u = (1 + √13)/6 ≈ 0.768` 时达到最远的 1.219855 倍行程（主盘 Z 偏移约 0.540，折角约 −26.84°）。
 
@@ -471,7 +480,9 @@ cargo run --locked -p native --example show -- "$ex/vesper.json" "$ex/cast.json"
 
 四态预设筛选通过后，以 1344 × 960 取四态和偏航两端，偏心子盘计入随父盘自转时的最小投影。投影半径不足 50 px 的局部实例保留挂盘与连接，改配单印，给绘制时的 48 px 细节门槛留出 2 px。两种用途的开弧或反色孔盘都按 2.75 秒实际印位试排至多四印，遇到斜环、盘缘或桥路时减量或留空。反色孔盘使用另一种金银色。翻折时印纹、卷须和槽内铭文按投影净空淡出，保留印座轮廓。避让覆盖本层与直接父层的盘、切向桥和直梁，其他层仍按深度排序。
 
-`quality.json` 的 `candidate` 记录入选序号，`distribution` 记录分布规则。`trials` 按原始序号逐项记录 `Err` 的淘汰原因或 `Ok` 的分项与总分。`Sample.rejected` 和 `first_rejected` 只覆盖上一个合格项之后、当前项之前的尝试。批量输出的 `rejected` 和可选的 `rejected.png` 对应胜者前的这一段和其中首个失败项。无解写 `failure.txt`，继续其他种子，批次结束返回错误。`nearEarlier` 仅标注本批前面相似的种子，不参与选取。比较相同盘数的直属盘，排序后半径逐项差小于 0.09，取初始姿态下盘心两两三维距离的平均绝对差小于 0.1。旋转、镜像、换桥或换饰仍可能入选，需对照线框复核。
+`quality.json` 中，`variant` 是输入的变体号，自动时为 `null`。`candidate` 是实际返回的原始序号，`distribution` 是分布规则，`attempts` 是实际尝试数。`trials` 按尝试顺序记录 `Err` 原因或 `{"Ok":null}`。自动时下标等于原始序号，指定变体时仅有该项。`Sample.rejected` 和 `first_rejected` 只覆盖上一项通过构图检查之后、本项之前的失败，批量输出对应 `rejected` 和可选的 `rejected.png`。无解写 `failure.txt`，继续其他种子，批次结束返回错误。
+
+批量命令末尾加 `--diagnostics` 才输出返回构型的 `rating`，以及标注本批较早相似种子的 `nearEarlier`。比较相同盘数的直属盘，排序后半径逐项差小于 0.09，取初始姿态下盘心两两三维距离的平均绝对差小于 0.1。旋转、镜像、换桥或换饰仍可能入选，需对照线框复核。
 
 先按上文烘焙图集并构建原生程序。以下从种子 0 开始连续生成 100 份，选出 11 号单独调整。
 
@@ -483,9 +494,9 @@ cp target/study/atlas.json target/study/atlas.png target/study/samples/11/
 target/debug/native target/study/samples/11
 ```
 
-- `--samples FIRST COUNT` 共用一次渲染初始化，在 `samples/<种子>/` 输出 `formation.json`、`quality.json`、1344 × 960 的 `new.png` 和去饰 `wire.png`。所有样本使用朔态同机位、2.75 秒。遇到已有种子目录即停，保留此前输出和手工修改。复跑可换空目录。
+- `--samples FIRST COUNT [--static] [--variant INDEX] [--diagnostics]` 共用一次渲染初始化。默认保存到 `samples/<种子>/`，指定变体保存到 `samples/<种子>-<变体号>/`。四态输出 `formation.json`、`quality.json`、1344 × 960 的 `new.png` 和去饰 `wire.png`。静态将 `new.png` 换成 `static.png`。遇到已有输出目录即停，保留此前输出和手工修改。复跑可换空目录。
 - 用同一版生成器和图集复现，记录提交、`atlas.json` 的 `atlasId` 与构型种子。图集烘焙种子独立。批量命令只从包加载渲染资源，包内已有的 `formation.json` 不作为生成模板。
-- 对照早期版本时在独立目录用 `3524542e` 重跑相同编号。42 号在旧静态和四态入口分别取候选 13 和 21，当前两种用途都取候选 0。保留同一构型请保存 JSON，同号跨版本可能改选其他候选。沿用上文 `motion` 的 `--record`，将输入目录换成已复制图集的样本目录。
+- 对照早期版本时在独立目录用 `3524542e` 重跑相同编号。42 号在该版静态和四态分别取 13、21，在 `949abe1` 按总分均取 0，本版默认取 2、4。种子与变体号只在同版内复现。跨版本请直接加载旧 `formation.json` 和配套图集，升级程序后用 `--export` 重建定帧索引。沿用上文 `motion` 的 `--record`，将输入目录换成已复制图集的样本目录。
 - 编辑选中样本的 `children`、`links` 或纹样后用原生命令重新打开。原有 `new.png` 保留作对照。给包目录追加 `--export` 可重生成四态 WebP 和定帧索引。发布到 Web 时按上文用 `GLYPHAERA_FORMATION` 指定这一份配置，整包构建。
 
 ### 固定构型装配对照

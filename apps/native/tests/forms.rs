@@ -477,28 +477,24 @@ fn coronet_rejects_a_wall_crossing_between_clear_endpoints() -> Result<()> {
 }
 
 #[test]
-fn a_good_still_cannot_win_with_an_invalid_flight() -> Result<()> {
+fn a_valid_still_can_fail_during_a_flight() -> Result<()> {
     let forms: draw::Forms = serde_json::from_str(FIVE)?;
     let spin = serde_json::from_str(SPIN)?;
-    let still = draw::sample_for(42, Playback::Static)?;
+    let still = draw::select(42, Playback::Static, Some(0))?.winner;
     let mut scene = Scene::from_formation(&Formation::parse(&still.config)?);
     let error = scene.set_forms(serde_json::from_str(FIVE)?).unwrap_err();
     assert_eq!(error.root_cause().to_string(), "occluded center");
-    let cast = forms.compare(42, Some(spin))?;
-    assert_eq!(cast.winner.index, 13);
+    assert_eq!(
+        format!("{error:#}"),
+        "fan -> lean at 15/24: occluded center"
+    );
+    let cast = forms.select(42, Some(spin), None)?;
+    assert_eq!(cast.winner.index, 4);
     assert_eq!(
         cast.trials[still.index].as_ref().unwrap_err(),
         &format!("{error:#}")
     );
     assert_eq!(cast.trials.iter().flatten().count(), 3);
-    assert!(
-        cast.trials[cast.winner.index]
-            .as_ref()
-            .unwrap()
-            .change
-            .unwrap()
-            > 0.
-    );
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let (pack, selected) = native::forms(
         &root.join("../../crates/draw/tests/fixture"),
@@ -512,17 +508,17 @@ fn a_good_still_cannot_win_with_an_invalid_flight() -> Result<()> {
 }
 
 #[test]
-fn front_view_failures_are_replaced_before_scoring() -> Result<()> {
+fn front_view_failures_are_replaced_without_diagnostics() -> Result<()> {
     let five: draw::Forms = serde_json::from_str(FIVE)?;
     let spin = serde_json::from_str(SPIN)?;
-    assert!(five.compare(36, None)?.trials[7].is_ok());
+    five.select(36, None, Some(7))?;
     for (seed, index, reason) in [
         (35, 8, "front fan: occluded center"),
         (36, 7, "front quarter turn: occluded center"),
         (50, 2, "front fan: bridge through center"),
         (5, 13, "front rest: clipped seat"),
     ] {
-        let cast = five.compare(seed, Some(spin))?;
+        let cast = five.select(seed, Some(spin), None)?;
         assert_eq!(cast.trials[index].as_ref().unwrap_err(), reason);
         assert_eq!(cast.trials.iter().flatten().count(), 3);
         assert_ne!(cast.winner.index, index);
@@ -541,10 +537,10 @@ fn rotation_can_disqualify_a_candidate_after_form_validation() -> Result<()> {
     let still = one.compare(6, None)?;
     assert_eq!(still.trials[1].as_ref().unwrap().change, None);
 
-    let turning = one.compare(6, spin)?;
+    let turning = one.select(6, spin, None)?;
     let reason = turning.trials[1].as_ref().unwrap_err();
     assert!(reason.contains("bridge through center"), "{reason}");
-    assert_eq!(turning.winner.index, 8);
+    assert_ne!(turning.winner.index, 1);
     let mut scene = Scene::from_formation(&Formation::parse(&turning.winner.config)?);
     scene.set_forms(one)?;
     scene.set_rotation(spin)?;
@@ -552,18 +548,32 @@ fn rotation_can_disqualify_a_candidate_after_form_validation() -> Result<()> {
 }
 
 #[test]
-fn form_changes_and_rotation_can_reorder_the_same_candidates() -> Result<()> {
+fn changing_diagnostics_does_not_change_a_compatible_cast() -> Result<()> {
     let five: draw::Forms = serde_json::from_str(FIVE)?;
+    let spin = Some(serde_json::from_str(SPIN)?);
     let unspun = five.compare(30, None)?;
-    assert_eq!(unspun.winner.index, 7);
-    // Without rotation, only a different reachable form can change the image.
-    let initial_winner = unspun.trials[7].as_ref().unwrap();
-    assert!(initial_winner.change.unwrap() > 0.);
-
-    let turning = five.compare(30, Some(serde_json::from_str(SPIN)?))?;
-    assert_eq!(turning.winner.index, 4);
-    let [winner, previous] = [4, 7].map(|i| turning.trials[i].as_ref().unwrap());
-    assert!(winner.change.unwrap() > previous.change.unwrap());
-    assert!(winner.points > previous.points);
+    let turning = five.compare(30, spin)?;
+    for report in [&unspun, &turning] {
+        assert_eq!(report.winner.index, 2);
+        assert_eq!(report.trials.iter().flatten().count(), 3);
+        assert!(report.trials[7].as_ref().unwrap().change.unwrap() > 0.);
+    }
+    assert_eq!(unspun.winner.config, turning.winner.config);
+    assert_eq!(
+        turning.winner.config,
+        five.select(30, spin, None)?.winner.config
+    );
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    for index in [7, 4, 2] {
+        let (pack, _) = native::forms_with_variant(
+            &root.join("../../crates/draw/tests/fixture"),
+            30,
+            &root.join("examples/five.json"),
+            Some(&root.join("examples/spin.json")),
+            Some(index),
+        )?;
+        let still = draw::select(30, Playback::Static, Some(index))?;
+        assert_eq!(pack.formation, Formation::parse(&still.winner.config)?);
+    }
     Ok(())
 }
