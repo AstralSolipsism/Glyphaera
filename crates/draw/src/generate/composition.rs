@@ -723,6 +723,8 @@ pub(super) fn dress_from(
             for seat in children {
                 if seat["face"] == "plate"
                     && seat["instance"].is_null()
+                    // An explicit null reserves a blank plate.
+                    && seat.get("seal") != Some(&Value::Null)
                     && seat["scale"].as_f64().unwrap() >= 0.06
                 {
                     seat["seal"] = json!(seals.next().unwrap());
