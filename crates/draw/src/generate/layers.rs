@@ -12,7 +12,7 @@ use super::{
     quality::{self, Mount, Shortfall},
 };
 use crate::{
-    Camera, Formation, POSTER_SIZE, Playback, geometry::spiral, mesh::MIN_INSTANCE_RADIUS_PX,
+    Camera, Formation, POSTER_SIZE, Playback, Pose, geometry::spiral, mesh::MIN_INSTANCE_RADIUS_PX,
 };
 use anyhow::{Context, Result, ensure};
 use bevy::math::{Vec2, Vec3};
@@ -150,10 +150,6 @@ pub(super) fn connect(key: &[u8; 32], layout: &Value, rail: bool) -> Result<Vec<
 }
 
 impl Mount<'_> {
-    fn seat(&self) -> &rig::Child {
-        &self.parent.children()[self.index]
-    }
-
     fn fit_sweep(&self, inner: &[Mount], needed: f32, adjusted: bool) -> Option<f32> {
         let rig::Relation::OnArc { radius, sweep, .. } = self.parent.relations()[0] else {
             unreachable!()
@@ -286,20 +282,10 @@ impl Composition {
     fn adjust(
         &mut self,
         original: &mut Self,
-        missing: Shortfall<'_>,
+        missing: &Shortfall<'_>,
         automatic: bool,
     ) -> Result<String, String> {
-        let ids: Vec<_> = missing
-            .path
-            .iter()
-            .rev()
-            .map(|m| m.seat().id.as_str())
-            .collect();
-        let reason = format!(
-            "{}: {} px < {MIN_INSTANCE_RADIUS_PX} px",
-            ids.join("/"),
-            missing.pixels
-        );
+        let reason = missing.reason();
         // Leave one pixel for the perspective shift of the moving center.
         // Reproject after each adjustment, even at the geometric limit.
         let growth = (MIN_INSTANCE_RADIUS_PX + 1.) / missing.pixels;
@@ -311,12 +297,15 @@ impl Composition {
         }
         // Discard unsuccessful geometry changes, retain every other seed draw.
         // A blank plate consumes no seal from the dressing stream.
-        let (last, parents) = ids.split_last().unwrap();
+        let (last, parents) = missing.path.split_first().unwrap();
         let mut parent = &mut *original;
-        for id in parents {
-            parent = parent.child(id).as_deref_mut().unwrap();
+        for mount in parents.iter().rev() {
+            parent = parent.child(&mount.seat().id).as_deref_mut().unwrap();
         }
-        let removed = parent.child(last).replace(Box::new(Self::Blank)).unwrap();
+        let removed = parent
+            .child(&last.seat().id)
+            .replace(Box::new(Self::Blank))
+            .unwrap();
         self.clone_from(original);
         Ok(format!(
             "{reason}, no room, reset geometry and replace {} with blank",
@@ -571,6 +560,16 @@ struct Frame<'a> {
     points: Option<[Vec2; 2]>,
 }
 
+fn static_layout(
+    key: &[u8; 32],
+    plan: &mut Option<Composition>,
+) -> Result<(&'static str, Value, Formation)> {
+    let (name, mut layout) = build(key, plan)?;
+    layout["playback"] = json!(Playback::Static);
+    let wire = Formation::deserialize(&layout)?;
+    Ok((name, layout, wire))
+}
+
 // Rebuild from the same choices after each change. Only the initial build
 // may draw occupants. The original tree records locks and survives retries.
 pub(super) fn fit(
@@ -580,21 +579,93 @@ pub(super) fn fit(
     log: &mut Vec<String>,
 ) -> Result<(&'static str, Value, Formation, Option<String>)> {
     let mut original = None;
-    loop {
-        let (name, mut layout) = build(key, plan)?;
-        layout["playback"] = json!(Playback::Static);
-        let wire = Formation::deserialize(&layout)?;
-        let pose = wire.initial_pose();
-        let Err(missing) = quality::readable(&pose, Camera::new(&pose, POSTER_SIZE)) else {
-            return Ok((name, layout, wire, None));
-        };
+    let (name, mut layout, mut wire) = static_layout(key, plan)?;
+    'fit: loop {
+        let mut pose = wire.initial_pose();
         let current = plan.as_mut().unwrap();
-        let source = original.get_or_insert_with(|| current.clone());
-        match current.adjust(source, missing, automatic) {
-            Ok(record) => log.push(record),
-            Err(reason) => return Ok((name, layout, wire, Some(reason))),
+        if let Err(missing) = quality::readable(&pose, Camera::new(&pose, POSTER_SIZE)) {
+            let source = original.get_or_insert_with(|| current.clone());
+            match current.adjust(source, &missing, automatic) {
+                Ok(record) => log.push(record),
+                Err(reason) => return Ok((name, layout, wire, Some(reason))),
+            }
+            (_, layout, wire) = static_layout(key, plan)?;
+            continue;
         }
+
+        // Never spend a seat or a candidate on side-view headroom. Trial
+        // changes use the same tree and must preserve the other branches.
+        pose.yaw = quality::SIDE_YAW;
+        for missing in demands(&pose, None) {
+            let source = original.get_or_insert_with(|| current.clone());
+            let mut trial = current.clone();
+            let change = match trial.adjust(source, &missing, false) {
+                Ok(change) => change,
+                Err(reason) => {
+                    log.push(format!(
+                        "38°: {reason}, no adjustable boundary, keep static"
+                    ));
+                    continue;
+                }
+            };
+            let mut trial = Some(trial);
+            let (_, candidate, next) = static_layout(key, &mut trial)?;
+            if let Err(reason) = clearance(next.initial_pose(), &pose, &missing) {
+                log.push(format!("38°: {change}, {reason}, keep static"));
+                continue;
+            }
+            log.push(format!("38°: {change}"));
+            *plan = trial;
+            layout = candidate;
+            wire = next;
+            continue 'fit;
+        }
+        return Ok((name, layout, wire, None));
     }
+}
+
+fn demands<'a>(pose: &'a Pose, rest: Option<&Pose>) -> impl Iterator<Item = Shortfall<'a>> {
+    let camera = Camera::new(pose, POSTER_SIZE);
+    pose.instances
+        .iter()
+        .enumerate()
+        .filter_map(move |(slot, &(index, ref local))| {
+            let reference = rest.map(|base| {
+                (
+                    &base.instances[slot].1,
+                    camera.mounted(base.satellites[index]),
+                )
+            });
+            let mut missing =
+                quality::spinning(local, camera.mounted(pose.satellites[index]), reference)
+                    .err()?;
+            missing.path.push(Mount {
+                parent: &pose.formation,
+                index,
+                toward_camera: -camera.w_gradient(),
+            });
+            Some(missing)
+        })
+}
+
+fn clearance(mut pose: Pose, rest: &Pose, request: &Shortfall<'_>) -> Result<(), String> {
+    quality::readable(&pose, Camera::new(&pose, POSTER_SIZE)).map_err(|m| m.reason())?;
+    quality::check(&pose)?;
+    pose.yaw = quality::SIDE_YAW;
+    quality::check(&pose)?;
+    if let Some(missing) = demands(&pose, Some(rest)).next() {
+        return Err(missing.reason());
+    }
+    if demands(&pose, None).any(|m| {
+        m.pixels <= request.pixels
+            && m.path
+                .iter()
+                .map(|p| p.index)
+                .eq(request.path.iter().map(|p| p.index))
+    }) {
+        return Err("no projection gain".into());
+    }
+    Ok(())
 }
 
 pub(super) fn build(

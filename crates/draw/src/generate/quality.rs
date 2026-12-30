@@ -97,13 +97,71 @@ pub(crate) struct Shortfall<'a> {
     pub path: Vec<Mount<'a>>,
 }
 
-// Rotation and requested layers both require every mounted instance.
+pub(crate) const SIDE_YAW: f32 = 38_f32.to_radians();
+
+impl Mount<'_> {
+    pub(super) fn seat(&self) -> &rig::Child {
+        &self.parent.children()[self.index - self.parent.chains().count()]
+    }
+}
+
+impl Shortfall<'_> {
+    pub(crate) fn reason(&self) -> String {
+        let path = self
+            .path
+            .iter()
+            .rev()
+            .map(|m| m.seat().id.as_str())
+            .collect::<Vec<_>>()
+            .join("/");
+        format!(
+            "{path}: {} px < {} px",
+            self.pixels,
+            crate::mesh::MIN_INSTANCE_RADIUS_PX
+        )
+    }
+}
+
+// A carrier spins around its own center. In its projected frame the
+// farthest point of an insert's orbit gives the smallest parallel disc.
+// Compare each insert with its own resting projection on an old asset.
+#[derive(Clone, Copy)]
+enum View<'a> {
+    Fixed,
+    Swept(Option<(&'a crate::Pose, Camera)>),
+}
+
 pub(crate) fn readable(pose: &crate::Pose, camera: Camera) -> Result<(), Shortfall<'_>> {
-    for (index, local) in &pose.instances {
-        let mounted = camera.mounted(pose.satellites[*index]);
-        let pixels = mounted.pixel_radius(Vec2::from(POSTER_SIZE.map(|n| n as f32)));
-        let result = if pixels >= crate::mesh::MIN_INSTANCE_RADIUS_PX {
-            readable(local, mounted)
+    detail(pose, camera, View::Fixed)
+}
+
+pub(crate) fn spinning<'a>(
+    pose: &'a crate::Pose,
+    camera: Camera,
+    rest: Option<(&crate::Pose, Camera)>,
+) -> Result<(), Shortfall<'a>> {
+    detail(pose, camera, View::Swept(rest))
+}
+
+fn detail<'a>(pose: &'a crate::Pose, camera: Camera, view: View<'_>) -> Result<(), Shortfall<'a>> {
+    let size = Vec2::from(POSTER_SIZE.map(|n| n as f32));
+    for (slot, &(index, ref local)) in pose.instances.iter().enumerate() {
+        let disc = pose.satellites[index];
+        let mut minimum = crate::mesh::MIN_INSTANCE_RADIUS_PX;
+        let (mounted, next) = match view {
+            View::Fixed => (camera.mounted(disc), view),
+            View::Swept(rest) => {
+                let reference = rest.map(|(base, cam)| {
+                    let projected = cam.swept_mount(base.satellites[index]);
+                    minimum = minimum.min(projected.pixel_radius(size));
+                    (&base.instances[slot].1, projected)
+                });
+                (camera.swept_mount(disc), View::Swept(reference))
+            }
+        };
+        let pixels = mounted.pixel_radius(size);
+        let result = if pixels >= minimum {
+            detail(local, mounted, next)
         } else {
             Err(Shortfall {
                 pixels,
@@ -113,7 +171,7 @@ pub(crate) fn readable(pose: &crate::Pose, camera: Camera) -> Result<(), Shortfa
         if let Err(mut missing) = result {
             missing.path.push(Mount {
                 parent: &pose.formation,
-                index: *index,
+                index,
                 toward_camera: -camera.w_gradient(),
             });
             return Err(missing);

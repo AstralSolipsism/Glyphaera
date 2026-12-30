@@ -1,4 +1,8 @@
-use crate::{Frame, Playback, Pose, Rotation, Scene, generate::relations, rotation::check};
+use crate::{
+    Camera, Frame, POSTER_SIZE, Playback, Pose, Rotation, Scene,
+    generate::{quality, relations},
+    rotation::check,
+};
 use anyhow::{Context, Result, ensure};
 use bevy::math::{Vec2, Vec4};
 use rig::{Joint, Relation, Rig, Track};
@@ -252,7 +256,7 @@ impl Player {
 
     fn check(&self, pose: &Pose) -> Result<()> {
         for &[a, b] in &self.layers {
-            crate::Camera::new(pose, crate::POSTER_SIZE)
+            Camera::new(pose, POSTER_SIZE)
                 .check_layer(pose.satellites[a], pose.satellites[b])
                 .map_err(anyhow::Error::msg)
                 .with_context(|| format!("plate {a} over {b}"))?;
@@ -329,6 +333,103 @@ fn touches_outer(disc: rig::Disc, base: rig::Disc, seats: &[rig::Disc]) -> bool 
     })
 }
 
+// After an early release the second Bezier control point is at
+// h(t) + ratio * h'(t)/3 times the rise travel, h(t) = t²(3-2t).
+// Keep it inside the diameter cell even at the maximizing charge time.
+fn rise_limit(ratio: f32) -> f32 {
+    let t = (3. - 2. * ratio + (9. + 4. * ratio * ratio).sqrt()) / 6.;
+    (t * t * (3. - 2. * t) + 2. * ratio * t * (1. - t)).recip()
+}
+
+fn fit_branch(
+    base: &Pose,
+    index: usize,
+    joint: Joint,
+    targets: [Vec4; 2],
+    ratio: f32,
+) -> [Vec4; 2] {
+    let seat = base.formation.chains().count() + index;
+    let Some((_, local)) = base
+        .instances
+        .iter()
+        .find(|(i, p)| *i == seat && !p.instances.is_empty())
+    else {
+        return targets;
+    };
+    let rig = Rig::with_formation(crate::Phase::New, base.formation.clone());
+    let mut offsets = vec![Vec4::ZERO; index + 1];
+    let mut joints = vec![None; index + 1];
+    joints[index] = Some(joint);
+    let rest = (
+        local,
+        Camera::new(base, POSTER_SIZE).mounted(base.satellites[seat]),
+    );
+    let mut clear = |offset: Vec4, reference| {
+        offsets[index] = offset;
+        let mut pose = rig.pose_with_joints(rig::STATIC_TIME, &offsets, &joints);
+        let disc = pose.satellites[seat];
+        for (yaw, floor) in [(pose.yaw, None), (0., None), (quality::SIDE_YAW, reference)] {
+            pose.yaw = yaw;
+            let carrier = Camera::new(&pose, POSTER_SIZE).mounted(disc);
+            if quality::spinning(local, carrier, floor).is_err() || quality::check(&pose).is_err() {
+                return false;
+            }
+        }
+        true
+    };
+    // From rest Hermite interpolation traces the segment in joint space.
+    // Test the middle as well: bridge clearance can close before arrival.
+    let mut fits =
+        |offset: Vec4, reference| clear(offset, reference) && clear(offset * 0.5, Some(rest));
+    let mut solve = |mut target: Vec4, travel: f32| {
+        if fits(target, None) {
+            return target;
+        }
+        // Move the walls before sacrificing fold. A fixed archive may already
+        // be short obliquely: protect each insert's own resting projection.
+        if let Joint::Cell { tip, .. } = joint {
+            target = ((Vec2::Y - tip) * travel).extend(0.).extend(target.w);
+        }
+        if fits(target, Some(rest)) {
+            return target;
+        }
+        let mut good = target.with_w(0.);
+        if !fits(good, Some(rest)) {
+            return Vec4::ZERO;
+        }
+        while (target.w - good.w).abs() > 0.1 {
+            let mid = good.midpoint(target);
+            if fits(mid, Some(rest)) {
+                good = mid;
+            } else {
+                target = mid;
+            }
+        }
+        good
+    };
+    [solve(targets[0], rise_limit(ratio)), solve(targets[1], 1.)]
+}
+
+impl Form {
+    fn mount(&mut self, id: &str, joint: Joint, value: Vec4) {
+        match joint {
+            Joint::Arc { .. } => {
+                self.along_arc.insert(id.into(), [value.x, value.w]);
+            }
+            Joint::Cell { tip, .. } => {
+                self.cell_tip
+                    .insert(id.into(), [tip.x + value.x, tip.y + value.y, value.w]);
+            }
+            Joint::Tangent { .. } => {
+                self.tangent_fold.insert(id.into(), value.w);
+            }
+            Joint::Offset => {
+                self.offsets.insert(id.into(), value.into());
+            }
+        }
+    }
+}
+
 impl Forms {
     /// Build editable targets for the charge / release / return cues.
     /// Derive from the resolved asset so archives and live draws use the same pins.
@@ -338,7 +439,7 @@ impl Forms {
             "cast requires static playback"
         );
         let mut pose = formation.initial_pose();
-        pose.yaw = 38_f32.to_radians();
+        pose.yaw = quality::SIDE_YAW;
         let next = |name: &str| Form {
             to: vec![name.into()],
             ..Form::default()
@@ -348,7 +449,7 @@ impl Forms {
         let first = formation.chains().count();
         let seats = &pose.satellites[first..];
         let base = pose.rings[0];
-        let camera = crate::Camera::new(&pose, crate::POSTER_SIZE);
+        let camera = Camera::new(&pose, POSTER_SIZE);
         let mut links = vec![(0usize, false); pose.satellites.len()];
         for ([from, to], branches) in formation.link_anchors() {
             if let Some(src) = from {
@@ -377,26 +478,29 @@ impl Forms {
             let mut angle = if child.instance.is_some() {
                 let px = camera
                     .swept_mount(disc)
-                    .pixel_radius(Vec2::from(crate::POSTER_SIZE.map(|n| n as f32)));
+                    .pixel_radius(Vec2::from(POSTER_SIZE.map(|n| n as f32)));
                 (px - crate::mesh::MIN_INSTANCE_RADIUS_PX).clamp(1., 22.)
             } else {
                 34.
             };
-            if let Ok(Joint::Arc { origin, .. }) = relations::arc(&pose, id) {
+            let arc = relations::arc(&pose, id);
+            let (joint, up, down) = if let Ok(joint @ Joint::Arc { origin, .. }) = arc {
                 beat = origin;
                 let travel = if child.face == rig::Face::Dot {
                     0.12 * origin.min(1. - origin)
                 } else {
                     0.
                 };
-                rise.along_arc.insert(id.clone(), [travel, angle]);
-                fan.along_arc.insert(id.clone(), [-travel, -angle]);
-            } else if let Ok((_, tip)) = relations::cell(&pose, id) {
+                let delta = Vec4::new(travel, 0., 0., angle);
+                (joint, delta, -delta)
+            } else if let Ok((joint, tip)) = relations::cell(&pose, id) {
                 // Pull the two walls toward the perpendicular bisector, then open.
                 let target = tip.lerp(Vec2::Y, 0.3);
-                rise.cell_tip
-                    .insert(id.clone(), [target.x, target.y, angle]);
-                fan.cell_tip.insert(id.clone(), [tip.x, tip.y, -angle]);
+                (
+                    joint,
+                    (target - tip).extend(0.).extend(angle),
+                    Vec4::W * -angle,
+                )
             } else {
                 let (feeds, relay) = links[first + i];
                 if relay {
@@ -408,7 +512,7 @@ impl Forms {
                     }
                     beat = 1. - (1. - beat) / feeds as f32;
                 }
-                if relations::tangent(&pose, id).is_ok() {
+                if let Ok(joint) = relations::tangent(&pose, id) {
                     if formation
                         .relations()
                         .iter()
@@ -419,18 +523,25 @@ impl Forms {
                     } else if touches_outer(disc, base, seats) {
                         angle = -angle;
                     }
-                    rise.tangent_fold.insert(id.clone(), angle);
-                    fan.tangent_fold.insert(id.clone(), -angle);
+                    (joint, Vec4::W * angle, Vec4::W * -angle)
                 } else if relay || feeds > 0 {
                     let lift = child.scale * 0.35;
-                    rise.offsets.insert(id.clone(), [0., 0., lift, angle]);
-                    fan.offsets.insert(id.clone(), [0., 0., -lift, -angle]);
+                    let offset = |z, fold| Vec4::new(0., 0., z, fold);
+                    (Joint::Offset, offset(lift, angle), offset(-lift, -angle))
                 } else {
                     continue;
                 }
+            };
+            let charge = 0.8 + 0.7 * f64::from(beat);
+            let release = 1.5 - 0.7 * f64::from(beat);
+            let [up, down] = fit_branch(&pose, i, joint, [up, down], (release / charge) as f32);
+            if up == Vec4::ZERO && down == Vec4::ZERO {
+                continue;
             }
-            rise.arrive.insert(id.clone(), 0.8 + 0.7 * f64::from(beat));
-            fan.arrive.insert(id.clone(), 1.5 - 0.7 * f64::from(beat));
+            rise.mount(id, joint, up);
+            fan.mount(id, joint, down);
+            rise.arrive.insert(id.clone(), charge);
+            fan.arrive.insert(id.clone(), release);
         }
         ensure!(!rise.arrive.is_empty(), "no compatible cast mounts");
         Ok(Self {
@@ -563,5 +674,129 @@ impl Scene {
             .forms
             .iter()
             .flat_map(|p| p.nodes.keys().map(String::as_str))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Composition, mesh::MIN_INSTANCE_RADIUS_PX};
+    use serde_json::json;
+
+    fn cast_scene(score: &crate::Formation) -> Result<Scene> {
+        let mut scene = Scene::from_formation(score);
+        scene.set_forms(Forms::cast(score)?)?;
+        scene.set_rotation(Some(Rotation {
+            period: 6.,
+            primary: 1,
+            others: 0,
+        }))?;
+        Ok(scene)
+    }
+
+    #[test]
+    fn inherited_cell_keeps_its_detail_and_stays_inside_the_wall_on_release() -> Result<()> {
+        let sample = crate::select(2072057, Playback::Static, Some(1))?.winner;
+        let score = crate::Formation::parse(&sample.config)?;
+        let mut scene = cast_scene(&score)?;
+        let mut short = 0;
+        let mut last = 0.;
+        for frame in 0..144 {
+            let now = frame as f64 / 24.;
+            scene.advance(now - last);
+            last = now;
+            match frame {
+                12 => scene.select_form("rise")?,
+                30 => {
+                    let before = scene.pose().clone();
+                    scene.select_form("fan")?;
+                    assert_eq!(scene.pose(), &before);
+                }
+                78 => scene.select_form("lean")?,
+                _ => {}
+            }
+            let mut pose = scene.pose().clone();
+            let south = pose.satellites[1];
+            assert!(south.radius <= std::f32::consts::SQRT_2 - 1. + 1e-6);
+            pose.yaw = quality::SIDE_YAW;
+            let local = &pose.instances[1].1;
+            let px = Camera::new(&pose, POSTER_SIZE)
+                .mounted(south)
+                .mounted(local.satellites[0])
+                .pixel_radius(Vec2::from(POSTER_SIZE.map(|n| n as f32)));
+            assert!(px >= 47.38);
+            short += usize::from(px < MIN_INSTANCE_RADIUS_PX);
+            if frame == 66 {
+                assert!(
+                    south
+                        .rotation
+                        .angle_between(bevy::math::Quat::IDENTITY)
+                        .to_degrees()
+                        > 21.
+                );
+            }
+        }
+        assert!(short <= 56, "{short} short frames");
+        assert_eq!(
+            scene.pose().satellites[1],
+            score.initial_pose().satellites[1]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rail_reserves_space_only_at_unlocked_boundaries_and_casts_the_archive() -> Result<()> {
+        let build = |tip, sweep| -> Result<crate::Sample> {
+            let plan: Composition = serde_json::from_value(json!({"rail":{
+                "sweep":sweep,"end":"insert",
+                "start":{"split":{"tip":tip,"north":{"split":{}},"south":"blank"}}
+            }}))?;
+            Ok(plan.select(2072015, Some(0))?.winner)
+        };
+        let locked = build(json!([0, 0.87291884]), json!(261.24))?;
+        assert!(
+            locked
+                .adjustments
+                .iter()
+                .any(|s| s.contains("start/north") && s.contains("keep static"))
+        );
+        let original = locked.wire.initial_pose();
+        let mut rejected = json!(Forms::cast(&locked.wire)?);
+        rejected["forms"]["rise"]["along_arc"]["start"][1] = json!(22.);
+        let mut still = Scene::from_formation(&locked.wire);
+        let error = still
+            .set_forms(serde_json::from_value(rejected)?)
+            .unwrap_err();
+        assert!(error.root_cause().to_string().contains("start/north"));
+        assert_eq!(still.pose(), &original);
+
+        let mut scene = cast_scene(&locked.wire)?;
+        scene.select_form("rise")?;
+        scene.advance(0.75);
+        scene.select_form("fan")?;
+        scene.advance(1.5);
+        assert_ne!(
+            scene.pose().satellites[0].rotation,
+            original.satellites[0].rotation
+        );
+        scene.clear_forms();
+        scene.set_rotation(None)?;
+        assert_eq!(scene.pose(), &original);
+
+        let free = build(json!(null), json!(null))?;
+        let fitted = free.wire.initial_pose();
+        let inner = |p: &Pose| p.instances[0].1.satellites[0].radius;
+        assert!(inner(&fitted) > inner(&original));
+        assert_ne!(fitted.satellites[0].center, original.satellites[0].center);
+        assert_eq!(original.instances[1], fitted.instances[1]);
+        assert_eq!(
+            free.composition
+                .unwrap()
+                .select(2072015, Some(0))?
+                .winner
+                .config,
+            free.config
+        );
+        Ok(())
     }
 }

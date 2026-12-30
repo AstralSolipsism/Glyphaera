@@ -57,9 +57,8 @@ impl Rotation {
 
 pub(super) fn check(pose: &Pose) -> Result<()> {
     quality::check(pose).map_err(anyhow::Error::msg)?;
-    quality::readable(pose, Camera::new(pose, POSTER_SIZE)).map_err(|missing| {
-        anyhow::anyhow!("rotation hides detail on seat {}", missing.path[0].index)
-    })
+    quality::readable(pose, Camera::new(pose, POSTER_SIZE))
+        .map_err(|missing| anyhow::anyhow!("rotation hides detail on {}", missing.reason()))
 }
 
 impl Scene {
