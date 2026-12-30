@@ -105,8 +105,8 @@ fn shrinking_prunes_inner_planes_and_detailed_ink_but_preserves_rims() {
         (batch.planes.len(), rims, letters)
     };
     let full = counts(POSTER_SIZE);
-    let medium = counts([420, 300]);
-    let tiny = counts([210, 150]);
+    let medium = counts([84, 60]);
+    let tiny = counts([35, 25]);
     assert_eq!(full.0, 24);
     // Only the larger of the two five-point stars still resolves.
     assert_eq!(medium.0, 21);
@@ -228,7 +228,7 @@ fn flat_paint_places_vines_and_moon_on_the_local_outer_and_inner_rings() {
 }
 
 #[test]
-fn projection_keeps_the_minimum_size_but_culls_edge_on_and_rear_seats() {
+fn projection_fades_engraving_then_structure_and_culls_edge_on_and_rear_seats() {
     let mut pose = flat_pose(&oriel());
     pose.yaw = 0.;
     pose.tilt = 0.;
@@ -240,12 +240,37 @@ fn projection_keeps_the_minimum_size_but_culls_edge_on_and_rear_seats() {
     west.center = Vec3::ZERO;
     west.rotation = Quat::IDENTITY;
     west.spin = 0.;
-    west.radius = 48. / (0.81 * 256.);
-    assert_eq!(radius(*west), 48.);
-    assert!(std::ptr::eq(
-        batch.views(&pose, size)[1].pose,
-        &pose.instances[0].1
-    ));
+    let mut sample = |px: f32| {
+        pose.satellites[0].radius = px / (0.81 * 256.);
+        assert!((radius(pose.satellites[0]) - px).abs() < 1e-4);
+        let views = batch.views(&pose, size);
+        let west = views[1];
+        assert!(std::ptr::eq(west.pose, &pose.instances[0].1));
+        for layer in &mut batch.layers {
+            layer.clear();
+        }
+        batch.paint(west, size);
+        let weight = |kind| {
+            batch
+                .layers
+                .iter()
+                .flatten()
+                .filter(|v| v.params[0] == kind)
+                .map(|v| v.visibility)
+                .fold(0., f32::max)
+        };
+        (weight(drawing::REGION), weight(5.))
+    };
+    let full = sample(48.);
+    assert_eq!(full, (1., 1.));
+    assert!(sample(47.9).1 > 0.99);
+    let half = sample(36.);
+    assert_eq!(half, (1., 0.5));
+    assert_eq!(sample(24.), (1., 0.));
+    assert_eq!(sample(16.), (0.5, 0.));
+    assert!(sample(8.1).0 < 0.001);
+    assert_eq!(sample(36.), half);
+    assert_eq!(sample(48.), full);
 
     for (z, rotation) in [
         (0., Quat::from_rotation_x(TAU / 4.)),
