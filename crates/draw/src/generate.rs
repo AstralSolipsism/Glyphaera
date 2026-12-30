@@ -32,6 +32,8 @@ pub struct Sample {
     pub distribution: &'static str,
     /// Editable layer choices, including those derived from the seed.
     pub composition: Option<Composition>,
+    /// Local space requests made while retaining this variant.
+    pub adjustments: Vec<String>,
     pub rejected: Vec<&'static str>,
     pub skeleton: quality::Skeleton,
 }
@@ -171,6 +173,7 @@ fn search(
     let mut choice = [0];
     stream.clone().fill(&mut choice);
     let kind = choice[0] >> 4;
+    let exact = indices.len() == 1;
     stream.set_position(indices.start as u64 * 32);
     move |rejected| {
         let mut first_rejected = None;
@@ -178,25 +181,32 @@ fn search(
             let mut key = [0; 32];
             stream.fill(&mut key);
             let mut composition = requested.cloned();
-            let structure = match playback {
-                Playback::Static if kind < 2 || composition.is_some() => {
-                    Some(layers::build(&key, &mut composition)?)
+            let mut adjustments = Vec::new();
+            let (distribution, mut layout, wire, shortage) =
+                if playback == Playback::Static && (kind < 2 || composition.is_some()) {
+                    layers::fit(&key, &mut composition, &mut adjustments)?
+                } else if playback == Playback::Static
+                    && let Some((name, mut layout)) = composition::structure(kind, &key)
+                {
+                    layout["playback"] = json!(playback);
+                    let wire = Formation::deserialize(&layout)?;
+                    (name, layout, wire, None)
+                } else {
+                    let (name, mut layout) = compose(&key, playback)?;
+                    let wire = outline::apply(&mut layout, key[6])?;
+                    (name, layout, wire, None)
+                };
+            let inspection = if let Some(reason) = shortage {
+                const FAILURE: &str =
+                    "composition below detail threshold: no room for requested layer";
+                if exact {
+                    anyhow::bail!("seed {seed} variant {index} rejected: {FAILURE} at {reason}");
                 }
-                Playback::Static => composition::structure(kind, &key),
-                Playback::Lunar => None,
-            };
-            let (distribution, mut layout, wire) = if let Some((name, mut layout)) = structure {
-                // These paths already own the outline. Fitting a replacement
-                // from the seat positions would discard the declared walls.
-                layout["playback"] = json!(playback);
-                let wire = Formation::deserialize(&layout)?;
-                (name, layout, wire)
+                Err(FAILURE)
             } else {
-                let (name, mut layout) = compose(&key, playback)?;
-                let wire = outline::apply(&mut layout, key[6])?;
-                (name, layout, wire)
+                inspect(&wire)
             };
-            let skeleton = match inspect(&wire) {
+            let skeleton = match inspection {
                 Err(reason) => {
                     first_rejected.get_or_insert(wire);
                     rejected.push(reason);
@@ -217,11 +227,6 @@ fn search(
             };
             let pose = wire.initial_pose();
             let camera = Camera::new(&pose, POSTER_SIZE);
-            if composition.is_some() && quality::readable(&pose, camera).is_err() {
-                first_rejected.get_or_insert(wire);
-                rejected.push("composition below detail threshold");
-                continue;
-            }
             let mut seals = dress_from(&mut layout, style, key[1], composition.is_none());
             layout["assembled"] = true.into();
             let accent = composition.as_ref().map(|_| {
@@ -243,6 +248,7 @@ fn search(
                 first_rejected,
                 distribution,
                 composition,
+                adjustments,
                 rejected: std::mem::take(rejected),
                 skeleton,
             }));

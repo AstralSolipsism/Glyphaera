@@ -171,11 +171,14 @@ impl Camera {
         }
     }
 
-    // A generated insert is parallel to its spinning parent. Projected area
-    // varies as 1/w³, so its smallest apparent size occurs at maximum w.
+    // Projected area of a parallel insert varies as 1/w³.
+    pub(crate) fn w_gradient(self) -> Vec2 {
+        self.projection.row(3).xy()
+    }
+
+    // The smallest apparent size occurs at maximum w.
     pub(crate) fn swept_mount(self, mut seat: Disc) -> Self {
-        let gradient = self.projection.row(3).xy();
-        if let Some(direction) = gradient.try_normalize() {
+        if let Some(direction) = self.w_gradient().try_normalize() {
             let xy = direction * seat.center.xy().length();
             seat.center = xy.extend(seat.center.z);
         }
