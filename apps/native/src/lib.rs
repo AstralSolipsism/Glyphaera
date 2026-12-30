@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use draw::{Formation, POSTER_SIZE, Pack, Phase, Playback, Pose, Poster, Renderer, Scene};
 use image::RgbaImage;
+use serde_json::{Value, json};
 use std::{fs, path::Path, sync::mpsc};
 
 pub fn load(root: &Path) -> Result<Pack> {
@@ -127,12 +128,40 @@ pub async fn sample_batch_with(
     diagnostics: bool,
     composition: Option<&draw::Composition>,
 ) -> Result<()> {
+    let mode = composition.map_or(Sampling::Free, Sampling::Composition);
+    export_samples(root, seeds, playback, variant, diagnostics, mode).await
+}
+
+pub enum Sampling<'a> {
+    Free,
+    Composition(&'a draw::Composition),
+    Intent(draw::Intent),
+    Explore(usize),
+}
+
+pub async fn export_samples(
+    root: &Path,
+    seeds: std::ops::RangeInclusive<u64>,
+    playback: Playback,
+    variant: Option<usize>,
+    diagnostics: bool,
+    mode: Sampling<'_>,
+) -> Result<()> {
     anyhow::ensure!(
-        composition.is_none() || playback == Playback::Static,
-        "--composition requires --static"
+        matches!(mode, Sampling::Free) || playback == Playback::Static,
+        "--composition, --intent and --explore require --static"
+    );
+    anyhow::ensure!(
+        !matches!(mode, Sampling::Explore(_)) || variant.is_none(),
+        "use --variant without --explore to retrieve one explored sample"
     );
     let mut renderer = Renderer::new(load(root)?, None, POSTER_SIZE).await?;
-    let out = root.join("samples");
+    let mut out = root.join("samples");
+    match mode {
+        Sampling::Intent(_) => out.push("intent"),
+        Sampling::Explore(_) => out.push("explore"),
+        _ => {}
+    }
     fs::create_dir_all(&out)?;
     let mut selected = Vec::new();
     let mut failed = 0;
@@ -142,9 +171,20 @@ pub async fn sample_batch_with(
             None => seed.to_string(),
         });
         fs::create_dir(&dir).with_context(|| format!("creating sample {}", dir.display()))?;
-        let result = match composition {
-            Some(plan) => plan.select(seed, variant),
-            None => draw::select(seed, playback, variant),
+        let result = match mode {
+            Sampling::Free => draw::select(seed, playback, variant),
+            Sampling::Composition(plan) => plan.select(seed, variant),
+            Sampling::Intent(intent) => {
+                fs::write(dir.join("intent.json"), serde_json::to_vec_pretty(&intent)?)?;
+                intent.select(seed, variant)
+            }
+            Sampling::Explore(additional) => match draw::explore(seed, additional) {
+                Ok(page) => {
+                    write_exploration(&mut renderer, &dir, seed, additional, page, diagnostics)?;
+                    continue;
+                }
+                Err(error) => Err(error),
+            },
         };
         let selection = match result {
             Ok(sample) => sample,
@@ -155,57 +195,109 @@ pub async fn sample_batch_with(
             }
         };
         let sample = selection.winner;
-        let formation = Formation::parse(&sample.config)?;
-        let mut report = serde_json::json!({
-            "seed":seed, "candidate":sample.index, "distribution":sample.distribution, "playback":playback,
-            "variant":variant, "attempts":selection.trials.len(), "trials":selection.trials, "rejected":sample.rejected
+        let mut report = json!({
+            "seed":seed, "variant":variant, "attempts":selection.trials.len(), "trials":selection.trials
         });
-        if !sample.regions.is_empty() {
-            report["regions"] = serde_json::to_value(sample.regions)?;
-        }
-        if let Some(plan) = &sample.composition {
-            if !sample.adjustments.is_empty() {
-                report["adjustments"] = sample.adjustments.into();
-            }
-            fs::write(
-                dir.join("composition.json"),
-                serde_json::to_vec_pretty(plan)?,
-            )?;
-        }
         if diagnostics {
             let near: Vec<_> = selected
                 .iter()
                 .filter_map(|(id, prior)| sample.skeleton.near(prior).then_some(*id))
                 .collect();
-            selected.push((seed, sample.skeleton));
             report["nearEarlier"] = near.into();
-            report["rating"] = serde_json::to_value(draw::Rating::of(&formation))?;
         }
-        fs::write(
-            dir.join("quality.json"),
-            serde_json::to_vec_pretty(&report)?,
-        )?;
-        let scene = Scene::from_formation(&formation);
-        fs::write(dir.join("formation.json"), sample.config)?;
-        capture(&mut renderer, scene.pose(), POSTER_SIZE)?.save(dir.join(match playback {
-            Playback::Static => "static.png",
-            Playback::Lunar => "new.png",
-        }))?;
-        let mut wire = |score: &Formation, name: &str| -> Result<()> {
-            let scene = Scene::from_formation(score);
-            let frame = capture(&mut renderer, scene.pose(), POSTER_SIZE)?;
-            image::imageops::grayscale(&frame).save(dir.join(name))?;
-            Ok(())
-        };
-        wire(&sample.wire, "wire.png")?;
-        if let Some(first) = sample.first_rejected {
-            wire(&first, "rejected.png")?;
+        write_sample(&mut renderer, &dir, &sample, report, diagnostics)?;
+        if diagnostics {
+            selected.push((seed, sample.skeleton));
         }
     }
     anyhow::ensure!(
         failed == 0,
         "{failed} seeds failed, see failure.txt in their directories"
     );
+    Ok(())
+}
+
+fn write_exploration(
+    renderer: &mut Renderer,
+    dir: &Path,
+    seed: u64,
+    additional: usize,
+    page: draw::Exploration,
+    diagnostics: bool,
+) -> Result<()> {
+    let log = json!({
+        "seed":seed, "playback":Playback::Static, "additional":additional,
+        "initial":page.initial, "discoveries":page.discoveries, "trials":page.trials
+    });
+    fs::write(
+        dir.join("exploration.json"),
+        serde_json::to_vec_pretty(&log)?,
+    )?;
+    for (i, sample) in page.samples.iter().enumerate() {
+        let path = dir.join(sample.index.to_string());
+        fs::create_dir(&path)?;
+        let near: Vec<_> = page.samples[..i]
+            .iter()
+            .filter(|s| sample.skeleton.near(&s.skeleton))
+            .map(|s| s.index)
+            .collect();
+        let report = json!({"seed":seed,"variant":sample.index,"nearEarlier":near});
+        write_sample(renderer, &path, sample, report, diagnostics)?;
+    }
+    Ok(())
+}
+
+fn write_sample(
+    renderer: &mut Renderer,
+    dir: &Path,
+    sample: &draw::Sample,
+    mut report: Value,
+    diagnostics: bool,
+) -> Result<()> {
+    let formation = Formation::parse(&sample.config)?;
+    let playback = formation.playback();
+    report["playback"] = json!(playback);
+    report["candidate"] = sample.index.into();
+    report["distribution"] = sample.distribution.into();
+    report["rejected"] = json!(sample.rejected);
+    if playback == Playback::Static {
+        report["structure"] = json!(sample.structure());
+    }
+    if !sample.regions.is_empty() {
+        report["regions"] = serde_json::to_value(&sample.regions)?;
+    }
+    if let Some(plan) = &sample.composition {
+        if !sample.adjustments.is_empty() {
+            report["adjustments"] = json!(sample.adjustments);
+        }
+        fs::write(
+            dir.join("composition.json"),
+            serde_json::to_vec_pretty(plan)?,
+        )?;
+    }
+    if diagnostics {
+        report["rating"] = serde_json::to_value(draw::Rating::of(&formation))?;
+    }
+    fs::write(
+        dir.join("quality.json"),
+        serde_json::to_vec_pretty(&report)?,
+    )?;
+    let scene = Scene::from_formation(&formation);
+    fs::write(dir.join("formation.json"), &sample.config)?;
+    capture(renderer, scene.pose(), POSTER_SIZE)?.save(dir.join(match playback {
+        Playback::Static => "static.png",
+        Playback::Lunar => "new.png",
+    }))?;
+    let mut wire = |score: &Formation, name: &str| -> Result<()> {
+        let scene = Scene::from_formation(score);
+        let frame = capture(renderer, scene.pose(), POSTER_SIZE)?;
+        image::imageops::grayscale(&frame).save(dir.join(name))?;
+        Ok(())
+    };
+    wire(&sample.wire, "wire.png")?;
+    if let Some(first) = &sample.first_rejected {
+        wire(first, "rejected.png")?;
+    }
     Ok(())
 }
 

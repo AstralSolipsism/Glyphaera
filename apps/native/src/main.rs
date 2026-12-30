@@ -181,6 +181,8 @@ fn variant(
     Ok(None)
 }
 
+const SAMPLES: &str = "--samples FIRST COUNT [--static] [--composition FILE | --intent FILE | --explore COUNT] [--variant INDEX] [--diagnostics]";
+
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
     let root = PathBuf::from(args.next().unwrap_or_else(|| "target/glyphaera".into()));
@@ -203,28 +205,33 @@ fn main() -> Result<()> {
             } else {
                 Playback::Lunar
             };
-            let composition = if args.next_if(|arg| arg == "--composition").is_some() {
+            let composition;
+            let mode = if args.next_if(|arg| arg == "--composition").is_some() {
                 let path = args.next().context("expected --composition FILE")?;
-                Some(serde_json::from_slice(&std::fs::read(path)?)?)
+                composition = serde_json::from_slice(&std::fs::read(path)?)?;
+                native::Sampling::Composition(&composition)
+            } else if args.next_if(|arg| arg == "--intent").is_some() {
+                let path = args.next().context("expected --intent FILE")?;
+                native::Sampling::Intent(serde_json::from_slice(&std::fs::read(path)?)?)
+            } else if args.next_if(|arg| arg == "--explore").is_some() {
+                let count = args.next().context("expected --explore COUNT")?;
+                native::Sampling::Explore(count.to_string_lossy().parse()?)
             } else {
-                None
+                native::Sampling::Free
             };
             let variant = variant(&mut args)?;
             let diagnostics = args.next_if(|arg| arg == "--diagnostics").is_some();
-            anyhow::ensure!(
-                count > 0 && args.next().is_none(),
-                "expected --samples FIRST COUNT [--static] [--composition FILE] [--variant INDEX] [--diagnostics]"
-            );
+            anyhow::ensure!(count > 0 && args.next().is_none(), "expected {SAMPLES}");
             let last = first
                 .checked_add(count - 1)
                 .ok_or_else(|| anyhow::anyhow!("seed overflow"))?;
-            pollster::block_on(native::sample_batch_with(
+            pollster::block_on(native::export_samples(
                 &root,
                 first..=last,
                 playback,
                 variant,
                 diagnostics,
-                composition.as_ref(),
+                mode,
             ))
         }
         Some(mode @ ("--forms" | "--show")) => {
@@ -254,7 +261,7 @@ fn main() -> Result<()> {
             view(pack, scene, None)
         }
         Some(_) => anyhow::bail!(
-            "native [pack-directory] [--show SEED|JSON FORMS|--auto SHOW [SPIN] [--variant INDEX] | --forms SEED|JSON FORMS|--auto [SPIN] [--variant INDEX] | --export | --frames | --replay | --wireframes | --samples FIRST COUNT [--static] [--composition FILE] [--variant INDEX] [--diagnostics]]"
+            "native [pack-directory] [--show SEED|JSON FORMS|--auto SHOW [SPIN] [--variant INDEX] | --forms SEED|JSON FORMS|--auto [SPIN] [--variant INDEX] | --export | --frames | --replay | --wireframes | {SAMPLES}]"
         ),
     }
 }

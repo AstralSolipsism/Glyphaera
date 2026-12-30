@@ -304,6 +304,40 @@ for index in [1, 2, 3] {
 
 `unscreened` 表示缺少可判定的几何或检查能力，例如用实心区域声明空环。此类候选不入选。检查只覆盖指定关系和采样时刻，不保证连续区间、任意遮罩与孔槽、跨实例穿插、线宽光晕或自定义视角。
 
+### 游戏静态构图的条件与探索
+
+只给种子时，`draw::sample_for(seed, Playback::Static)` 仍取原来的自由成品。以下两种调用共用它的变体号与工程检查，互不保存浏览状态。
+
+```rust
+let intent = draw::Intent {
+    multi_center: Some(true),
+    theme: Some(draw::Style::Frost),
+    ..Default::default()
+};
+let guided = intent.select(12, None)?.winner;
+let same = intent.select(12, Some(guided.index))?.winner;
+assert_eq!(same.config, guided.config);
+let page = draw::explore(12, 3)?;
+let original = draw::select(12, draw::Playback::Static, Some(page.initial))?;
+assert_eq!(original.winner.config, draw::sample_for(12, draw::Playback::Static)?.config);
+```
+
+条件按定形、简化后的独立子阵判断。`multi_center` 要求根层至少挂两个独立子阵，`intricate` 要求至少有一支在子阵内再挂子阵，`eccentric` 要求根层直属子阵按盘面积加权的盘心偏离原点超过根半径的 10%。空座、桥接点和盘内刻线不计入。设为 `false` 取反，省略则不限。`theme` 可选 `frost` 或 `amber`，只换装配。按原顺序取前三个满足条件的合格项，仍按种子选取。指定编号时只查这一项。`trials` 中 `intent mismatch` 指出首个不符条件，工程拒绝保留原原因。128 次用尽仍未命中时分别报告两类数量。
+
+探索先保留自由池及默认编号 `initial`，再向前浏览，直到多找到指定数量的新组合或用尽 128 个位置。同一粒种子内按根分布、直属子阵数、最大嵌套深度、是否偏心记录覆盖。`discoveries` 只列自由池以外首次出现的组合编号。`trials` 按原始编号列出实际结构或失败原因，`samples` 按原序保留所有合格项，包括重复项。增加请求数会保留原有前缀。覆盖只决定何时停止浏览，单取用原始编号，无需历史。建议在出样时生成，跨版本重放用保存的 `formation.json` 和配套图集。
+
+```sh
+dir=target/glyphaera
+printf '%s\n' '{"eccentric":true,"multi_center":true,"intricate":true,"theme":"frost"}' > target/intent.json
+target/debug/native "$dir" --samples 12 1 --static
+target/debug/native "$dir" --samples 12 1 --static --intent target/intent.json
+target/debug/native "$dir" --samples 12 1 --static --explore 3
+target/debug/native "$dir" --samples 12 1 --static --variant 9
+target/debug/native "$dir" --samples 12 1 --static --intent "$dir/samples/intent/12/intent.json" --variant 21
+```
+
+在新的输出目录中，`samples/12` 默认取 3 号，`samples/intent/12` 取 21 号。`samples/explore/12/exploration.json` 记录新增 4、8、11 号，各成品按编号分目录。9 号与 3 号结构组合相同，仍可独立取回。探索目录的 `quality.json` 用 `nearEarlier` 标注同种早先骨架近似的编号，10 号连桥穿过盘心的拒绝记录留在 `trials[10]`。三种入口的成品都可直接加载静帧，交给 `--show` 时另做动作预检。
+
 ### 旋转、镜像与单席破缺
 
 静态变体首字节高四位为 5 时，在 3 至 8 个扇区间选择，决定是否镜像，再选择整圈重复、单席内收、留空或独立选材。破缺席按可用半径重新取材，保留原有桥臂。分舱、共弧和盘群内也可展开旋转对称。
