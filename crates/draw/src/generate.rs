@@ -152,13 +152,13 @@ fn search(
         for index in indices.by_ref() {
             let mut key = [0; 32];
             stream.fill(&mut key);
-            let composition = requested.cloned().or_else(|| {
-                (playback == Playback::Static && kind < 2).then(|| Composition::seeded(&key))
-            });
-            let structure = match &composition {
-                Some(plan) => Some(plan.build(&key)?),
-                None if playback == Playback::Static => composition::structure(kind, &key),
-                None => None,
+            let mut composition = requested.cloned();
+            let structure = match playback {
+                Playback::Static if kind < 2 || composition.is_some() => {
+                    Some(layers::build(&key, &mut composition)?)
+                }
+                Playback::Static => composition::structure(kind, &key),
+                Playback::Lunar => None,
             };
             let (distribution, mut layout, wire) = if let Some((name, mut layout)) = structure {
                 // These paths already own the outline. Fitting a replacement

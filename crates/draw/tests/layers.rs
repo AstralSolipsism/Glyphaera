@@ -1,33 +1,58 @@
 use anyhow::Result;
-use draw::{Composition, Formation, Playback, Scene, inspect};
+use draw::{Composition, Formation, Playback, Pose, Scene, inspect};
 use rig::Relation;
 use serde_json::{Value, json};
 
 #[test]
 fn seeded_layers_replay_from_the_saved_choices() -> Result<()> {
-    let mut stream = draw::candidates(15, Playback::Static).skip(1);
-    for index in [1, 2] {
-        let auto = stream.next().unwrap()?;
+    for seed in [15, 320, 227, 1] {
+        let auto = draw::sample_for(seed, Playback::Static)?;
         let plan: Composition = serde_json::from_value(json!(auto.composition))?;
-        let explicit = plan.select(15, Some(index))?.winner;
-        assert_eq!(auto.config, explicit.config);
+        let exact = draw::select(seed, Playback::Static, Some(auto.index))?.winner;
+        assert_eq!(auto.config, exact.config);
+        assert_eq!(
+            auto.config,
+            plan.select(seed, Some(auto.index))?.winner.config
+        );
         let saved = Formation::parse(&auto.config)?;
-        let pose = saved.initial_pose();
-        let child = &pose.instances[0].1.formation;
-        let order = (saved.relations(), child.relations());
-        if index == 1 {
-            assert!(matches!(
-                order,
-                ([Relation::Cell { .. }, ..], [Relation::OnArc { .. }])
-            ));
-        } else {
-            assert!(matches!(
-                order,
-                ([Relation::OnArc { .. }], [Relation::Cell { .. }, ..])
-            ));
-        }
         inspect(&saved).unwrap();
+        assert_eq!(Scene::from_formation(&saved).pose(), &saved.initial_pose());
     }
+    Ok(())
+}
+
+#[test]
+fn each_seat_can_subdivide_or_stop() -> Result<()> {
+    let pose = |seed| -> Result<Pose> {
+        Ok(Formation::parse(&draw::sample_for(seed, Playback::Static)?.config)?.initial_pose())
+    };
+    let split = |p: &Pose| {
+        matches!(
+            p.formation.relations(),
+            [Relation::Cell { .. }, Relation::Cell { .. }]
+        )
+    };
+    let rail = |p: &Pose| matches!(p.formation.relations(), [Relation::OnArc { .. }]);
+
+    let cells = pose(15)?;
+    assert!(split(&cells));
+    assert!(matches!(&cells.instances[..], [(0, a), (1, b)] if rail(a) && split(b)));
+    let south = cells.instances[1].1.formation.children();
+    assert!(south[0].seal.is_some());
+    assert!(south[1].instance.is_none() && south[1].seal.is_none());
+
+    let arc = pose(320)?;
+    assert!(rail(&arc));
+    assert!(matches!(&arc.instances[..], [(0, a), (2, _), (3, b)] if split(a) && split(b)));
+
+    // Two local drawings on the same rail use different seat keys.
+    let pair = pose(1)?;
+    assert!(matches!(&pair.instances[..], [(0, a), (3, b)] if a.formation != b.formation));
+
+    let nested = pose(227)?;
+    let north = &nested.instances[0].1;
+    assert!(split(&nested) && rail(north));
+    assert!(matches!(&north.instances[..], [(2, a), (3, b)] if split(a) && split(b)));
     Ok(())
 }
 
