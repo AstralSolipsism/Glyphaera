@@ -151,19 +151,68 @@ fn a_short_arc_releases_its_seals_without_changing_the_other_cell() -> Result<()
     Ok(())
 }
 
-#[test]
-fn cell_motion_cannot_snap_a_smaller_plate_onto_the_walls() -> Result<()> {
-    let plan: Composition = serde_json::from_value(json!({"split":{}}))?;
-    let mut layout: Value = serde_json::from_slice(&plan.select(15, Some(0))?.winner.config)?;
-    layout["children"][0]["scale"] = json!(0.2);
+fn reject_binding(layout: Value, forms: Value, reason: &str) -> Result<()> {
     let score: Formation = serde_json::from_value(layout)?;
     inspect(&score).unwrap();
     let mut scene = Scene::from_formation(&score);
-    let graph = json!({"initial":"a","seconds":1,"redirect":"target","forms":{
-        "a":{"to":["b"]},"b":{"cell_tip":{"north":[0.,0.8,0]}}
-    }});
+    let graph = json!({"initial":"a","seconds":1,"redirect":"target","forms":forms});
     let err = scene.set_forms(serde_json::from_value(graph)?).unwrap_err();
-    assert!(format!("{err:#}").contains("incircle"));
+    assert!(format!("{err:#}").contains(reason), "{err:#}");
+    Ok(())
+}
+
+#[test]
+fn cell_motion_requires_an_incircle_and_a_diameter() -> Result<()> {
+    let plan: Composition = serde_json::from_value(json!({"split":{}}))?;
+    let layout: Value = serde_json::from_slice(&plan.select(15, Some(0))?.winner.config)?;
+    let forms = json!({"a":{"to":["b"]},"b":{"cell_tip":{"north":[0,0.8,0]}}});
+    let mut smaller = layout.clone();
+    smaller["children"][0]["scale"] = json!(0.2);
+    reject_binding(smaller, forms.clone(), "requires an incircle")?;
+
+    // Same triangle, but the first pair now includes the fixed chord.
+    let mut reordered = layout.clone();
+    reordered["relations"][0]["cell"]["walls"] = json!([[0, 1], [1, 0], [0, 0]]);
+    reject_binding(
+        reordered,
+        forms,
+        "requires two adjacent walls on a diameter",
+    )?;
+
+    let outside = json!({"a":{"cell_tip":{"north":[0.8,0.8,0]}}});
+    reject_binding(layout, outside, "tip outside upper half-disc")
+}
+
+#[test]
+fn arc_motion_requires_a_direct_pin_and_one_motion_per_seat() -> Result<()> {
+    let plan: Composition = serde_json::from_value(json!({"rail":{"sweep":197}}))?;
+    let layout: Value = serde_json::from_slice(&plan.select(1, Some(1))?.winner.config)?;
+    let mut forms = json!({"a":{"to":["b"]},"b":{"along_arc":{"start":[0.02,0]}}});
+    let mut orbit = layout.clone();
+    orbit["children"][0]["orbit_speed"] = json!(0.05);
+    reject_binding(orbit, forms.clone(), "requires a direct drawing mount")?;
+
+    let mut other = layout.clone();
+    other["rings"] = json!([layout["rings"][0], layout["rings"][0]]);
+    other["children"][0]["parent"] = json!("meridian");
+    reject_binding(other, forms.clone(), "requires a direct drawing mount")?;
+
+    forms["a"]["offsets"] = json!({"start":[0,0,0,0]});
+    reject_binding(layout, forms, "conflicting motion for start")
+}
+
+fn reject_reversal(config: &[u8], forms: Value, at: f64, reason: &str) -> Result<()> {
+    let mut scene = Scene::from_formation(&Formation::parse(config)?);
+    let graph = json!({"initial":"a","seconds":1,"redirect":"target","forms":forms});
+    scene.set_forms(serde_json::from_value(graph)?)?;
+    scene.select_form("b")?;
+    scene.advance(at);
+    let before = scene.pose().clone();
+    let err = scene.select_form("c").unwrap_err();
+    assert!(err.to_string().contains("at reversal"), "{err:#}");
+    assert_eq!(err.root_cause().to_string(), reason);
+    assert_eq!(scene.pose(), &before);
+    assert_eq!(scene.form_target(), Some("b"));
     Ok(())
 }
 
@@ -171,21 +220,26 @@ fn cell_motion_cannot_snap_a_smaller_plate_onto_the_walls() -> Result<()> {
 fn inherited_velocity_cannot_reverse_a_cell_through_the_chord() -> Result<()> {
     let plan: Composition = serde_json::from_value(json!({"split":{}}))?;
     let sample = plan.select(15, Some(0))?.winner;
-    let mut scene = Scene::from_formation(&Formation::parse(&sample.config)?);
-    let graph = json!({"initial":"a","seconds":1,"redirect":"target","forms":{
-        "a":{"to":["b"]},
-        "b":{"cell_tip":{"north":[-0.4,0.01,0]},"to":["c"]},
-        "c":{"cell_tip":{"north":[-0.4,0.02,0]}}
-    }});
-    scene.set_forms(serde_json::from_value(graph)?)?;
-    scene.select_form("b")?;
-    scene.advance(0.8);
-    let before = scene.pose().clone();
-    let err = scene.select_form("c").unwrap_err();
-    assert!(format!("{err:#}").contains("cell"));
-    assert_eq!(scene.pose(), &before);
-    assert_eq!(scene.form_target(), Some("b"));
-    Ok(())
+    // Hold x fixed so only the height has a turning point.
+    let forms = json!({
+        "a":{"cell_tip":{"north":[0,0.8,0]},"to":["b"]},
+        "b":{"cell_tip":{"north":[0,0.01,0]},"to":["c"]},
+        "c":{"cell_tip":{"north":[0,0.02,0]}}
+    });
+    reject_reversal(&sample.config, forms, 0.8, "inverted cell")
+}
+
+#[test]
+fn inherited_velocity_cannot_leave_an_open_arc_between_samples() -> Result<()> {
+    let plan: Composition = serde_json::from_value(json!({"rail":{"sweep":197}}))?;
+    let sample = plan.select(1, Some(1))?.winner;
+    // Travel dips to -0.000032 at 0.026 s, then returns above zero by 1/24 s.
+    let forms = json!({
+        "a":{"along_arc":{"start":[0.1,0]},"to":["b"]},
+        "b":{"to":["c"]},
+        "c":{"along_arc":{"start":[0.07,0]}}
+    });
+    reject_reversal(&sample.config, forms, 0.98, "off arc")
 }
 
 #[test]
