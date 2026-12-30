@@ -464,14 +464,48 @@ fn coronet_rejects_degenerate_bores_and_unbound_sockets() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn coronet_masks_only_the_inlay_and_walls() -> Result<()> {
-    use draw::{Camera, POSTER_SIZE, Renderer};
+fn ink_renderer() -> Result<draw::Renderer> {
+    use draw::{POSTER_SIZE, Renderer};
     let fixture =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/draw/tests/fixture");
     let pack = native::load(&fixture)?;
     let mut renderer = pollster::block_on(Renderer::new(pack, None, POSTER_SIZE))?;
     renderer.ink_only();
+    Ok(renderer)
+}
+
+// Stay clear of antialiasing at both edges in moving seat coordinates.
+fn seat_diff(
+    pose: &draw::Pose,
+    i: usize,
+    band: std::ops::Range<f32>,
+    frame: &image::RgbaImage,
+    control: &image::RgbaImage,
+) -> bool {
+    use draw::POSTER_SIZE;
+    let camera = draw::Camera::new(pose, POSTER_SIZE);
+    let seat = pose.satellites[i];
+    let extent = (48. * band.end).ceil() as i32;
+    for y in -extent..=extent {
+        for x in -extent..=extent {
+            let (u, v) = (x as f32 / 48., y as f32 / 48.);
+            if band.contains(&u.hypot(v)) {
+                let q = camera.clip(seat.point([u * seat.radius, v * seat.radius].into()));
+                let x = ((1. + q.x / q.w) * POSTER_SIZE[0] as f32 * 0.5) as u32;
+                let y = ((1. - q.y / q.w) * POSTER_SIZE[1] as f32 * 0.5) as u32;
+                if frame.get_pixel(x, y) != control.get_pixel(x, y) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+#[test]
+fn coronet_masks_only_the_inlay_and_walls() -> Result<()> {
+    use draw::POSTER_SIZE;
+    let mut renderer = ink_renderer()?;
     // Isolate the base ink and the rear arc. Blue ornaments on the wall are intentional.
     let mut sample = |config: &Value, time: f64| -> Result<_> {
         let score = Formation::parse(&serde_json::to_vec(config)?)?;
@@ -493,25 +527,8 @@ fn coronet_masks_only_the_inlay_and_walls() -> Result<()> {
         control = pose.clone();
         control.satellites[1].opacity = 0.;
         let no_arc = native::capture(&mut renderer, &control, POSTER_SIZE)?;
-        let camera = Camera::new(&pose, POSTER_SIZE);
-        // Stay clear of antialiasing at both edges in moving seat coordinates.
-        let visible = |i: usize, min: f32, max: f32| {
-            let seat = pose.satellites[i];
-            let mut hits = [false; 2];
-            for y in -48..=48 {
-                for x in -48..=48 {
-                    let (u, v) = (x as f32 / 48., y as f32 / 48.);
-                    if (min..max).contains(&u.hypot(v)) {
-                        let q = camera.clip(seat.point([u * seat.radius, v * seat.radius].into()));
-                        let x = ((1. + q.x / q.w) * POSTER_SIZE[0] as f32 * 0.5) as u32;
-                        let y = ((1. - q.y / q.w) * POSTER_SIZE[1] as f32 * 0.5) as u32;
-                        let ink = frame.get_pixel(x, y);
-                        hits[0] |= ink != no_base.get_pixel(x, y);
-                        hits[1] |= ink != no_arc.get_pixel(x, y);
-                    }
-                }
-            }
-            hits
+        let visible = |i, min, max| {
+            [&no_base, &no_arc].map(|other| seat_diff(&pose, i, min..max, &frame, other))
         };
         Ok([
             visible(0, 0., 0.72),
@@ -656,6 +673,157 @@ fn changing_diagnostics_does_not_change_a_compatible_cast() -> Result<()> {
         )?;
         let still = draw::select(30, Playback::Static, Some(index))?;
         assert_eq!(pack.formation, Formation::parse(&still.winner.config)?);
+    }
+    Ok(())
+}
+
+const LYRA: &[u8] = include_bytes!("../examples/lyra.json");
+const PLUCK: &str = include_str!("../examples/pluck.json");
+
+#[test]
+fn lyra_clears_the_back_beam_through_release_and_return() -> Result<()> {
+    let mut scene = Scene::from_formation(&Formation::parse(LYRA)?);
+    scene.set_rotation(Some(serde_json::from_str(SPIN)?))?;
+    for charge in [0.75, 1.152, 1.5] {
+        scene.set_forms(serde_json::from_str(PLUCK)?)?;
+        scene.select_form("rise")?;
+        scene.advance(charge);
+        scene.select_form("fan")?;
+        for step in 0..=84 {
+            if step == 48 {
+                scene.select_form("lean")?;
+            }
+            let seats = &scene.pose().satellites;
+            let beam = seats[4].center.z.max(seats[6].center.z);
+            for (i, gap) in [(0, 0.0351), (3, 0.0495), (5, 0.0495)] {
+                let disc = seats[i];
+                let normal = disc.rotation.mul_vec3([0., 0., 1.].into());
+                let reach = disc.radius * normal.truncate().length();
+                assert!(disc.center.z - reach > beam + gap, "{charge} {step} {i}");
+            }
+            scene.advance(1. / 24.);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn lyra_preserves_front_ink_and_reveals_both_layers_in_the_bores() -> Result<()> {
+    use draw::POSTER_SIZE;
+    let config: Value = serde_json::from_slice(LYRA)?;
+    let forms: Value = serde_json::from_str(PLUCK)?;
+    let mut renderer = ink_renderer()?;
+    let mut capture = |pose: &draw::Pose| native::capture(&mut renderer, pose, POSTER_SIZE);
+    let mut scene = Scene::from_formation(&Formation::parse(LYRA)?);
+    scene.set_forms(serde_json::from_value(forms.clone())?)?;
+    scene.set_rotation(Some(serde_json::from_str(SPIN)?))?;
+    let mut rest = scene.pose().clone();
+    rest.yaw = 0.;
+    scene.advance(0.5);
+    scene.select_form("rise")?;
+    scene.advance(0.75);
+    scene.select_form("fan")?;
+    scene.advance(1.5);
+    let mut open = scene.pose().clone();
+    open.yaw = 0.;
+
+    let mut no_bar = config.clone();
+    // A zero gauge still reserves space for lettering. Remove the entire beam.
+    no_bar["links"].as_array_mut().unwrap().remove(1);
+    let mut dark = config.clone();
+    dark["rings"][0]["motif"]["drawing"]["intensity"] = 0.into();
+    let mut single = config.clone();
+    single["links"][0]["route"]["beam"]["gauge"] = 0.into();
+    let parse = |value: Value| Formation::parse(&serde_json::to_vec(&value)?);
+    let single = parse(single)?;
+    let no_bar = parse(no_bar)?;
+    let dark = parse(dark)?;
+    for pose in [&rest, &open] {
+        let frame = capture(pose)?;
+        let mut control = pose.clone();
+        control.formation = no_bar.clone();
+        let bar = capture(&control)?;
+        control.formation = dark.clone();
+        let base = capture(&control)?;
+        control = pose.clone();
+        control.satellites[1].opacity = 0.;
+        let arc = capture(&control)?;
+        assert!(!seat_diff(pose, 0, 0.0..0.96, &frame, &bar));
+        // Check the exposed floor of the socket in the base plane.
+        let mut slot = pose.clone();
+        slot.satellites[0].center.z = pose.rings[0].center.z;
+        slot.satellites[0].rotation = pose.rings[0].rotation;
+        assert!(!seat_diff(&slot, 0, 0.0..1.12, &frame, &base));
+        for i in [3, 5] {
+            assert!(seat_diff(pose, i, 0.0..0.64, &frame, &base));
+            for layer in [&bar, &arc] {
+                assert!(seat_diff(pose, i, 0.0..0.64, &frame, layer));
+                assert!(!seat_diff(pose, i, 0.75..0.95, &frame, layer));
+            }
+        }
+    }
+
+    // Isolate one change at the settled fan pose, keeping the spin clock at F66.
+    let offsets = &forms["forms"]["fan"]["offsets"];
+    let mut fan = |values: Value| -> Result<_> {
+        let mut graph = forms.clone();
+        graph["initial"] = "fan".into();
+        graph["forms"] = json!({"fan":{"offsets":values}});
+        scene.set_forms(serde_json::from_value(graph)?)?;
+        let mut pose = scene.pose().clone();
+        pose.yaw = 0.;
+        Ok(pose)
+    };
+    let mut low = offsets.clone();
+    low["key"][2] = (-0.345).into();
+    let mut level = low.clone();
+    level["sun"][2] = 0.into();
+    for (mut pose, visible) in [
+        (rest, true),
+        (open.clone(), true),
+        (fan(level)?, true),
+        (fan(low)?, false),
+    ] {
+        let frame = capture(&pose)?;
+        pose.formation = single.clone();
+        let control = capture(&pose)?;
+        // The socket is 78% down the sun's negative Y radius.
+        let seat = pose.satellites[0];
+        let q = draw::Camera::new(&pose, POSTER_SIZE)
+            .clip(seat.point([0., -0.78 * seat.radius].into()));
+        let y = ((1. - q.y / q.w) * POSTER_SIZE[1] as f32 * 0.5) as u32;
+        let x = POSTER_SIZE[0] / 2 + 5;
+        assert_eq!(
+            (y + 2..y + 16).any(|j| frame.get_pixel(x, j) != control.get_pixel(x, j)),
+            visible
+        );
+    }
+    let mut sleeve = config;
+    sleeve["rings"][0]["motif"]["drawing"]["sockets"]["left"] = 3.6.into();
+    let mut inward = offsets.clone();
+    inward["left"][0] = 0.396.into();
+    let moved = fan(inward)?;
+    let mut lined = open.clone();
+    lined.formation = parse(sleeve)?;
+    let mut both = moved.clone();
+    both.formation = lined.formation.clone();
+    for (mut pose, visible) in [(lined, true), (moved, true), (both, false)] {
+        let frame = capture(&pose)?;
+        pose.satellites[1].opacity = 0.;
+        let arc = capture(&pose)?;
+        assert_eq!(seat_diff(&pose, 3, 0.0..0.64, &frame, &arc), visible);
+        assert!(seat_diff(&pose, 5, 0.0..0.64, &frame, &arc));
+    }
+    let frame = capture(&open)?;
+    for (x, y, cut) in [
+        (0.572, -0.55, false),
+        (-0.13, 0.427, false),
+        (0.572, 0.427, true),
+    ] {
+        let mut horn = offsets.clone();
+        horn["west"] = json!([x, y, 0.56, -39]);
+        let other = capture(&fan(horn)?)?;
+        assert_eq!(seat_diff(&open, 0, 0.0..0.71, &frame, &other), cut);
     }
     Ok(())
 }
