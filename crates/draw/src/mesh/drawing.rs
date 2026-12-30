@@ -1033,9 +1033,11 @@ impl Pen<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Batch, INTAGLIO, fixture_batch, fixture_pack as load, sprite_params};
+    use super::super::{
+        Batch, INTAGLIO, RUNES, fixture_batch, fixture_pack as load, sprite_params,
+    };
     use super::*;
-    use crate::{Camera, POSTER_SIZE};
+    use crate::{Camera, Composition, Emphasis, POSTER_SIZE};
     use rig::{Formation, Motif, Phase, Rig};
     use serde_json::{Value, json};
 
@@ -1043,22 +1045,40 @@ mod tests {
         serde_json::from_slice(include_bytes!("../../../rig/drawings/window.json")).unwrap()
     }
 
+    fn dressed(plan: Value, mode: Emphasis) -> anyhow::Result<Pose> {
+        let plan: Composition = serde_json::from_value(plan)?;
+        let sample = plan.select_with(15, Some(0), Some(mode))?.winner;
+        Ok(load(&sample.config)?.formation.initial_pose())
+    }
+
+    #[test]
+    fn only_echo_marks_the_unoccupied_cell() -> anyhow::Result<()> {
+        for mode in [Emphasis::Trace, Emphasis::Echo] {
+            let pose = dressed(json!({"split":{"north":{"rail":{}}}}), mode)?;
+            let [north, south] = pose.formation.children() else {
+                unreachable!()
+            };
+            assert!(north.instance.is_some() && north.seal.is_none());
+            assert_eq!(south.seal.is_some(), mode == Emphasis::Echo);
+        }
+        Ok(())
+    }
+
     #[test]
     fn one_seal_can_guide_the_arc_or_pair_its_ends() -> anyhow::Result<()> {
-        use crate::{Composition, Emphasis};
-        let plan: Composition = serde_json::from_value(json!({"rail":{"sweep":-250}}))?;
-        let make = |mode| -> anyhow::Result<Formation> {
-            let sample = plan.select_with(15, Some(0), Some(mode))?.winner;
-            Ok(load(&sample.config)?.formation)
-        };
-        let trace = make(Emphasis::Trace)?.initial_pose();
-        let echo = make(Emphasis::Echo)?.initial_pose();
+        let arc = |mode| dressed(json!({"rail":{"sweep":-250}}), mode);
+        let trace = arc(Emphasis::Trace)?;
+        let echo = arc(Emphasis::Echo)?;
         assert_eq!(trace.satellites, echo.satellites);
         assert_eq!(trace.formation.relations(), echo.formation.relations());
         let seats = echo.formation.children();
         let seal = seats[0].seal.as_deref().unwrap();
         assert_eq!(seats[3].seal.as_deref(), Some(seal));
-        assert!(seats[2].seal.is_none() && trace.formation.children()[0].seal.is_none());
+        for pose in [&trace, &echo] {
+            let seats = pose.formation.children();
+            assert!(seats[1].seal.is_none() && seats[2].seal.is_none());
+        }
+        assert!(trace.formation.children()[0].seal.is_none());
 
         let mut batch = fixture_batch();
         let arc = *batch
@@ -1066,25 +1086,41 @@ mod tests {
             .iter()
             .find(|v| v.params[0] == 0.)
             .unwrap();
-        assert!(super::super::sprite_params(&batch, seal, 5.).is_none());
+        assert!(sprite_params(&batch, seal, 5.).is_none());
         let same_arc = batch
             .build(&trace, POSTER_SIZE)
             .iter()
             .find(|v| v.params[0] == 0. && v.clip == arc.clip)
             .unwrap();
         assert!(same_arc.params[2] > arc.params[2]);
-        assert!(super::super::sprite_params(&batch, seal, 5.).is_some());
+        assert!(sprite_params(&batch, seal, 5.).is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn shortening_the_arc_drops_script_before_the_edging() -> anyhow::Result<()> {
+        let mut batch = fixture_batch();
+        let mut bare = assembled_batch();
+        for (sweep, seal, script) in [(40, true, true), (25, true, false), (15, false, false)] {
+            let pose = dressed(json!({"rail":{"sweep":sweep}}), Emphasis::Trace)?;
+            let Some(Motif::Drawing(d)) = pose.formation.motifs().next() else {
+                unreachable!()
+            };
+            let count = batch.build(&pose, POSTER_SIZE).len();
+            let has = |key: &str| sprite_params(&batch, key, 5.).is_some();
+            assert_eq!(RUNES.into_iter().any(has), script, "{sweep}°");
+            assert_eq!(has(d.edging.as_deref().unwrap()), seal, "{sweep}°");
+            if !seal {
+                assert_eq!(count, bare.build(&pose, POSTER_SIZE).len());
+            }
+        }
         Ok(())
     }
 
     #[test]
     fn adjacent_walls_leave_the_acute_tip_clear() -> anyhow::Result<()> {
-        let plan: crate::Composition =
-            serde_json::from_value(json!({"split":{"north":{"rail":{}}}}))?;
-        let sample = plan
-            .select_with(15, Some(0), Some(crate::Emphasis::Trace))?
-            .winner;
-        let pose = load(&sample.config)?.formation.initial_pose();
+        // Keep the same walls without a nested arc's own terminal seal.
+        let pose = dressed(json!({"split":{}}), Emphasis::Trace)?;
         let mut batch = fixture_batch();
         batch.build(&pose, POSTER_SIZE);
         let Some(rig::Motif::Drawing(drawing)) = pose.formation.motifs().next() else {
@@ -1094,7 +1130,25 @@ mod tests {
             .filter(|&(_, _, alpha)| alpha > 0.5)
             .collect();
         assert!(marks.len() >= 2);
+        let paths = Stroke::trace(drawing, &pose);
         for (i, &(p, r, _)) in marks.iter().enumerate() {
+            let fits = pose.formation.relations().iter().any(|rule| {
+                let rig::Relation::Cell { seat, walls } = rule else {
+                    unreachable!()
+                };
+                let [x, y, _] =
+                    pose.formation.children()[pose.formation.seat_index(seat).unwrap()].offset;
+                let mut gaps = walls.map(|[path, segment]| {
+                    let [a, b] = paths[path].edges[segment];
+                    let normal = (b - a).perp().normalize();
+                    (p - a).dot(normal) * (Vec2::new(x, y) - a).dot(normal).signum()
+                });
+                // The whole stamp must be inside one cell and closer to
+                // its own wall than to either neighbor, even at the tips.
+                gaps.sort_by(f32::total_cmp);
+                gaps[0] >= r && gaps[1] - gaps[0] >= 2. * r
+            });
+            assert!(fits, "stamp crosses a wall or crowds a tip at {p}");
             for &(q, s, _) in &marks[..i] {
                 assert!(
                     p.distance(q) >= r + s,
@@ -1540,6 +1594,11 @@ mod tests {
 
     #[test]
     fn pack_rejects_invalid_drawing_geometry_references_and_art() {
+        let mut config = window();
+        config["rings"][0]["motif"]["drawing"]["edging"] = "wing".into();
+        let error = load(&serde_json::to_vec(&config).unwrap()).err().unwrap();
+        assert!(error.to_string().contains("not a seal: wing"));
+
         let fold = include_bytes!("../../../rig/drawings/fold.json").as_slice();
         let weave = include_bytes!("../../../rig/drawings/weave.json").as_slice();
         for (source, field, value) in [
