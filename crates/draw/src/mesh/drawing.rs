@@ -423,7 +423,15 @@ impl Stroke {
             return;
         };
         let start = spans[0].0;
-        let side = start.perp_dot(end).signum();
+        // An eccentric inversion can put the origin outside the far arc.
+        // Follow the arc's bulge, using the origin only for straight walls.
+        let mid = spans[spans.len() / 2].0;
+        let turn = (mid - start).perp_dot(end - start);
+        let side = if turn == 0. {
+            start.perp_dot(end).signum()
+        } else {
+            turn.signum()
+        };
         let left = start.normalize_or_zero().perp() * side;
         let right = -end.normalize_or_zero().perp() * side;
         let length = offset + len;
@@ -1239,6 +1247,57 @@ mod tests {
         Ok(load(&dressed_config(plan, mode)?)?.formation.initial_pose())
     }
 
+    fn flares(batch: &Batch) -> Vec<Vec4> {
+        batch
+            .vertices
+            .as_chunks::<6>()
+            .0
+            .iter()
+            .filter(|v| v[0].params[0] == super::super::FLARE)
+            .map(|q| (Vec4::from(q[0].clip) + Vec4::from(q[2].clip)) * 0.5)
+            .collect()
+    }
+
+    #[test]
+    fn eccentric_rim_never_cuts_into_its_plates() -> anyhow::Result<()> {
+        // The origin is outside the far arc of this inverted pentagon.
+        let pose = dressed(
+            json!({"band":{"tiled":false,"hole":0.75,"rim":vec![0.95;5],
+            "seats":vec![json!([null,null]);5],
+            "inversion":{"pole":[0.38069988,-0.08466173],"radius":0.42}}}),
+            Emphasis::Trace,
+        )?;
+        // Only the far arc would have room for a lip if turned inward.
+        // Keep the complete wire without emitting that extra stroke.
+        let bare = assembled_batch().build(&pose, POSTER_SIZE).len();
+        assert_eq!(fixture_batch().build(&pose, POSTER_SIZE).len(), bare);
+        Ok(())
+    }
+
+    #[test]
+    fn tile_and_arm_only_dress_the_outer_wall_and_free_plates() -> anyhow::Result<()> {
+        let pose = dressed(
+            json!({"radial":{"hole":0.2,"rim":vec![1.;5],"sectors":[
+                {"tile":[null,null]}, {"arm":{"mirror":true,"seat":null}},null,null,null
+            ]}}),
+            Emphasis::Echo,
+        )?;
+        let Some(Motif::Drawing(d)) = pose.motifs().next() else {
+            unreachable!()
+        };
+        let outer: Vec<_> = d.paths.iter().filter(|p| p.engrave).collect();
+        assert_eq!(outer.len(), 1);
+        let Shape::Fold(points) = &outer[0].shape else {
+            unreachable!()
+        };
+        assert!(points.iter().all(|p| Vec2::from(*p).length() > 0.99));
+        let seats = pose.formation.children();
+        assert_eq!(seats.len(), 5);
+        assert!(seats[..2].iter().all(|s| s.seal.is_some()));
+        assert!(seats[2..].iter().all(|s| s.seal.is_none()));
+        Ok(())
+    }
+
     #[test]
     fn rim_follows_the_exposed_edge_and_drops_type_before_the_line() -> anyhow::Result<()> {
         let mut input = json!({"band":{"tiled":false,"hole":0.3,"rim":vec![0.8; 6],
@@ -1261,10 +1320,17 @@ mod tests {
             let b = rim.edges.last().unwrap()[1];
             let sign = a.perp_dot(b).signum();
             batch.build(&pose, POSTER_SIZE);
+            let cam = Camera::new(&pose, POSTER_SIZE).mounted(pose.rings[0]);
+            let lights = flares(&batch);
+            assert_eq!(lights.len(), stamps(&batch, &pose, key).count());
             for symbol in [key, RUNES[0]] {
                 let marks = stamps(&batch, &pose, symbol).collect::<Vec<_>>();
                 assert!(!marks.is_empty());
                 for (p, r, alpha) in marks {
+                    if symbol == key {
+                        let center = cam.clip(p.extend(0.));
+                        assert!(lights.iter().any(|c| c.abs_diff_eq(center, 1e-5)));
+                    }
                     assert!(alpha > 0. && p.length() + r < 1.);
                     assert!(sign * a.normalize().perp_dot(p) > r);
                     assert!(sign * p.perp_dot(b.normalize()) > r);
@@ -1277,6 +1343,7 @@ mod tests {
             }
             let small = [420, 300];
             let reduced = batch.build(&pose, small).len();
+            assert!(flares(&batch).is_empty());
             assert!(sprite_params(&batch, RUNES[0], 5.).is_none());
             batch.assembled = true;
             assert!(batch.build(&pose, small).len() < reduced);
@@ -1309,15 +1376,10 @@ mod tests {
             unreachable!()
         };
         let mut batch = fixture_batch();
-        for size in [POSTER_SIZE, [336, 240]] {
-            let mut lights = batch
-                .build(&pose, size)
-                .as_chunks::<6>()
-                .0
-                .iter()
-                .filter(|v| v[0].params[0] == super::super::FLARE)
-                .map(|q| (Vec4::from(q[0].clip) + Vec4::from(q[2].clip)) * 0.5)
-                .collect::<Vec<_>>();
+        for (size, sealed) in [(POSTER_SIZE, true), ([336, 240], true), ([112, 80], false)] {
+            batch.build(&pose, size);
+            let mut lights = flares(&batch);
+            assert!(!lights.is_empty());
             let cam = Camera::new(&pose, size).mounted(pose.rings[0]);
             let px = cam.pixel_radius(Vec2::from(size.map(|v| v as f32)));
             for path in &d.paths {
@@ -1333,7 +1395,13 @@ mod tests {
                 }
             }
             assert!(lights.is_empty());
-            assert!(sprite_params(&batch, d.edging.as_deref().unwrap(), 5.).is_some());
+            // Count even transparent quads: unreadable stamps should not be emitted.
+            assert_eq!(
+                stamps(&batch, &pose, d.edging.as_deref().unwrap())
+                    .next()
+                    .is_some(),
+                sealed
+            );
         }
         Ok(())
     }
@@ -1948,6 +2016,9 @@ mod tests {
         assert!(error.to_string().contains("not a seal: wing"));
 
         let fold = include_bytes!("../../../rig/drawings/fold.json").as_slice();
+        let mut polygon: Value = serde_json::from_slice(fold).unwrap();
+        polygon["rings"][0]["motif"]["drawing"]["paths"][0]["engrave"] = true.into();
+        assert!(load(&serde_json::to_vec(&polygon).unwrap()).is_err());
         let weave = include_bytes!("../../../rig/drawings/weave.json").as_slice();
         for (source, field, value) in [
             (fold, "", json!({})),
