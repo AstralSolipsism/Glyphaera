@@ -4,27 +4,56 @@ use draw::{Camera, Composition, Formation, POSTER_SIZE, Playback, Pose, Scene, i
 use rig::Relation;
 use serde_json::{Value, json};
 
-#[test]
-fn explicit_cluster_skips_only_variants_missing_its_anchors() -> Result<()> {
-    let plan = draw::sample_for(40, Playback::Static)?.composition.unwrap();
-    let selection = plan.select(40, None)?;
-    let accepted: Vec<_> = selection
+fn check_cluster(
+    plan: Composition,
+    seed: u64,
+    accepted: [usize; 3],
+    missing: &[usize],
+) -> Result<()> {
+    let selection = plan.select(seed, None)?;
+    let passed: Vec<_> = selection
         .trials
         .iter()
         .enumerate()
         .filter_map(|(i, trial)| trial.is_ok().then_some(i))
         .collect();
-    assert_eq!(accepted, [1, 6, 16]);
-    assert_eq!(
-        selection.trials[3].as_ref().unwrap_err(),
-        "missing cluster mount"
-    );
-    let exact = plan.select(40, Some(3)).err().unwrap();
-    assert_eq!(
-        exact.to_string(),
-        "seed 40 variant 3 rejected: missing cluster mount"
-    );
+    assert_eq!(passed, accepted);
+    for &i in missing {
+        assert_eq!(
+            selection.trials[i].as_ref().unwrap_err(),
+            "missing cluster mount"
+        );
+        let exact = plan.select(seed, Some(i)).err().unwrap();
+        assert_eq!(
+            exact.to_string(),
+            format!("seed {seed} variant {i} rejected: missing cluster mount")
+        );
+    }
     Ok(())
+}
+
+#[test]
+fn explicit_cluster_skips_only_variants_missing_its_anchors() -> Result<()> {
+    let plan = draw::sample_for(40, Playback::Static)?.composition.unwrap();
+    check_cluster(plan, 40, [1, 6, 16], &[3])?;
+    // 28/1 starts with one ring. On 28/2 the fitted outline removes the second.
+    check_cluster(bridge("node0", 0.035), 28, [0, 15, 19], &[1, 2])
+}
+
+fn bridge(to: &str, gauge: f32) -> Composition {
+    Composition::Cluster {
+        links: vec![json!({
+            "from":"meridian", "to":to, "power":"always", "route":{"beam":{"gauge":gauge}}
+        })],
+    }
+}
+
+#[test]
+fn invalid_cluster_links_fail_even_when_the_ring_is_absent() {
+    for plan in [bridge("node7", 0.035), bridge("node0", -1.)] {
+        let error = plan.select(28, Some(1)).err().unwrap();
+        assert_eq!(error.to_string(), "invalid bridge endpoints or sweep");
+    }
 }
 
 #[test]

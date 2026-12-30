@@ -181,19 +181,21 @@ fn search(
     };
     let exact = indices.len() == 1;
     stream.set_position(indices.start as u64 * 32);
+    // A cluster can use two unnamed rings and one child per seat in the key.
+    // Resolve against the actual mounts both before and after fitting the outline.
+    let optional = match requested {
+        Some(Composition::Cluster { .. }) => Formation::RING_IDS[..2]
+            .iter()
+            .map(|&id| id.to_owned())
+            .chain((0..(32 - SEAT_OFFSET) / 3).map(node_id))
+            .collect(),
+        _ => Vec::new(),
+    };
     move |rejected| {
         let mut first_rejected = None;
-        let required = match requested {
-            Some(Composition::Cluster { links }) => required_seats(links)?,
-            _ => 0,
-        };
         for index in indices.by_ref() {
             let mut key = [0; 32];
             stream.fill(&mut key);
-            if seat_count(&key) < required {
-                rejected.push("missing cluster mount");
-                continue;
-            }
             let mut composition = requested.cloned();
             let mut adjustments = Vec::new();
             let (distribution, mut layout, wire, shortage) = if layered {
@@ -214,7 +216,10 @@ fn search(
                     layout["links"] = json!(links);
                     composition = Some(Composition::Cluster { links });
                 }
-                let wire = outline::apply(&mut layout, key[6])?;
+                let Some(wire) = outline::apply(&mut layout, key[6], &optional)? else {
+                    rejected.push("missing cluster mount");
+                    continue;
+                };
                 (name, layout, wire, None)
             };
             let inspection = if let Some(reason) = shortage {
@@ -536,7 +541,7 @@ fn local(kind: u8, n: u8, nested: bool) -> Value {
     disc
 }
 
-fn subtree(primary: bool, radius: f32, [a, b, c]: [u8; 3]) -> serde_json::Result<Value> {
+fn subtree(primary: bool, radius: f32, [a, b, c]: [u8; 3]) -> Result<Value> {
     let n = 4 + c % 6;
     if primary && a & 1 == 1 {
         // A second, local trajectory inside the focal plate.
@@ -560,7 +565,7 @@ fn subtree(primary: bool, radius: f32, [a, b, c]: [u8; 3]) -> serde_json::Result
                 gauge,
             );
         }
-        outline::apply(&mut group, c)?;
+        outline::apply(&mut group, c, &[])?;
         Ok(group)
     } else {
         Ok(local(b % 8, n, primary || (radius > 0.3 && a & 1 == 1)))
@@ -570,36 +575,13 @@ fn subtree(primary: bool, radius: f32, [a, b, c]: [u8; 3]) -> serde_json::Result
 // The key reserves eleven bytes for material and layout, then three per seat.
 const SEAT_OFFSET: usize = 11;
 
-fn seat_count(k: &[u8; 32]) -> usize {
+fn node_id(i: usize) -> String {
+    format!("node{i}")
+}
+
+fn compose(k: &[u8; 32], playback: Playback, cluster: bool) -> Result<(&'static str, Value)> {
     // Give sparse arrangements half weight since they pass screening more often.
-    3 + usize::from((k[2] % 9).div_ceil(2))
-}
-
-// Only a valid cluster seat can be absent in one variant and present in
-// another. Other names (including ring IDs) still go through Formation.
-fn required_seats(links: &[Value]) -> Result<usize> {
-    const MAX_SEATS: usize = (32 - SEAT_OFFSET) / 3;
-    let mut required = 0;
-    for link in links {
-        for id in rig::Connection::deserialize(link)?.anchors() {
-            if let Some(i) = id
-                .strip_prefix("node")
-                .and_then(|n| n.parse::<usize>().ok())
-                && i < MAX_SEATS
-            {
-                required = required.max(i + 1);
-            }
-        }
-    }
-    Ok(required)
-}
-
-fn compose(
-    k: &[u8; 32],
-    playback: Playback,
-    cluster: bool,
-) -> serde_json::Result<(&'static str, Value)> {
-    let count = seat_count(k);
+    let count = 3 + usize::from((k[2] % 9).div_ceil(2));
     let family = k[3] % 4;
     let axis = Vec2::from_angle((f32::from(k[4]) / 255. - 0.5) * 1.25);
     let hub = axis * (f32::from(k[5]) / 255. - 0.5) * 0.68;
@@ -681,7 +663,7 @@ fn compose(
         let child = (i != count - 1)
             .then(|| subtree(i == 0, radius, [a, b, c]))
             .transpose()?;
-        let seat = mount(&mut base, &format!("node{i}"), at, radius, 0.06, child);
+        let seat = mount(&mut base, &node_id(i), at, radius, 0.06, child);
         let sign = if a & 2 == 0 { 1. } else { -1. };
         seat["speed"] = (sign * (0.08 + f32::from(c) * 0.001)).into();
         if playback == Playback::Lunar {
@@ -696,8 +678,7 @@ fn compose(
         }
         if !cluster && i > 0 && a % 4 != 0 {
             let from = if a & 4 == 0 { 0 } else { i - 1 };
-            let mut link =
-                json!({"from":format!("node{from}"),"to":format!("node{i}"),"power":"always"});
+            let mut link = json!({"from":node_id(from),"to":node_id(i),"power":"always"});
             if playback == Playback::Lunar && a & 8 != 0 {
                 link["power"] = json!({"lace":[true,false,true,false]});
             }

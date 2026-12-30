@@ -587,16 +587,16 @@ pub struct Branch<T> {
 
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Connection {
-    pub(super) from: String,
-    pub(super) to: String,
-    pub(super) power: Power,
+pub(super) struct Connection {
+    pub from: String,
+    pub to: String,
+    pub power: Power,
     #[serde(default)]
-    pub(super) route: Route<String>,
+    pub route: Route<String>,
     #[serde(default)]
-    pub(super) bend: f32,
+    pub bend: f32,
     #[serde(default)]
-    pub(super) shell_add: f32,
+    pub shell_add: f32,
 }
 
 impl Connection {
@@ -610,7 +610,7 @@ impl Connection {
     }
 
     /// All mounts needed before this connection can be resolved.
-    pub fn anchors(&self) -> impl Iterator<Item = &str> {
+    fn anchors(&self) -> impl Iterator<Item = &str> {
         [&self.from, &self.to]
             .into_iter()
             .chain(self.waypoints())
@@ -629,9 +629,22 @@ fn register(mounts: &mut BTreeMap<String, Mount>, name: &str, mount: Mount) -> R
 impl TryFrom<Layout> for Formation {
     type Error = anyhow::Error;
 
-    fn try_from(mut data: Layout) -> Result<Self> {
-        // Unnamed slots retain the original four-phase score's identities.
-        let rings = ["base", "meridian", "crown", "weave", "nest", "bezel"];
+    fn try_from(data: Layout) -> Result<Self> {
+        Ok(Self::resolve(data, &[])?.expect("no optional mounts"))
+    }
+}
+
+impl Formation {
+    /// Unnamed slots retain the original four-phase score's identities.
+    pub const RING_IDS: [&'static str; 6] = ["base", "meridian", "crown", "weave", "nest", "bezel"];
+
+    /// A missing optional link anchor rules out this layout. Malformed links
+    /// and references outside the declared set remain errors.
+    pub fn candidate(layout: &serde_json::Value, optional: &[String]) -> Result<Option<Self>> {
+        Self::resolve(Layout::deserialize(layout)?, optional)
+    }
+
+    fn resolve(mut data: Layout, optional: &[String]) -> Result<Option<Self>> {
         let satellites = ["tip", "eye", "west", "island", "glass"];
         ensure!(!data.rings.is_empty(), "missing lunar ring");
         ensure!(
@@ -649,7 +662,7 @@ impl TryFrom<Layout> for Formation {
             let name = ring
                 .id
                 .as_deref()
-                .or_else(|| rings.get(i).copied())
+                .or_else(|| Self::RING_IDS.get(i).copied())
                 .ok_or_else(|| anyhow::anyhow!("missing ring id at {i}"))?;
             register(mounts, name, Mount::Ring(i))?;
         }
@@ -731,6 +744,7 @@ impl TryFrom<Layout> for Formation {
                 "invalid band mount or length"
             );
         }
+        let mut missing = false;
         for link in &data.links {
             let valid = match &link.route {
                 Route::Tangent => [link.bend, link.bend + link.shell_add]
@@ -757,19 +771,23 @@ impl TryFrom<Layout> for Formation {
                 Route::Arc { via, width } => *width > 0. && via != &link.from && via != &link.to,
             };
             ensure!(
-                link.anchors().all(|id| mounts.contains_key(id))
-                    && link.from != link.to
+                link.from != link.to
                     && valid
                     && (matches!(link.route, Route::Tangent)
                         || (link.bend == 0. && link.shell_add == 0.)),
                 "invalid bridge endpoints or sweep"
             );
+            for id in link.anchors().filter(|id| !mounts.contains_key(*id)) {
+                ensure!(
+                    optional.iter().any(|name| name == id),
+                    "invalid bridge endpoints or sweep"
+                );
+                missing = true;
+            }
         }
-        Ok(Self(Arc::new(data)))
+        Ok((!missing).then(|| Self(Arc::new(data))))
     }
-}
 
-impl Formation {
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         Ok(serde_json::from_slice(bytes)?)
     }

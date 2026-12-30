@@ -396,7 +396,9 @@ pub(super) fn cluster(seed: u64, index: u64, playback: Playback) -> (serde_json:
     stream.set_position(index * 32);
     stream.fill(&mut key);
     let (_, mut layout) = super::compose(&key, playback, false).unwrap();
-    let wire = super::outline::apply(&mut layout, key[6]).unwrap();
+    let wire = super::outline::apply(&mut layout, key[6], &[])
+        .unwrap()
+        .unwrap();
     (layout, wire)
 }
 
