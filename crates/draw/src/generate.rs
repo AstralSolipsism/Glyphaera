@@ -196,17 +196,17 @@ fn search(
                     let wire = outline::apply(&mut layout, key[6])?;
                     (name, layout, wire, None)
                 };
-            if let Some(reason) = shortage {
+            let inspection = if let Some(reason) = shortage {
                 const FAILURE: &str =
                     "composition below detail threshold: no room for requested layer";
                 if exact {
                     anyhow::bail!("seed {seed} variant {index} rejected: {FAILURE} at {reason}");
                 }
-                first_rejected.get_or_insert(wire);
-                rejected.push(FAILURE);
-                continue;
-            }
-            let skeleton = match inspect(&wire) {
+                Err(FAILURE)
+            } else {
+                inspect(&wire)
+            };
+            let skeleton = match inspection {
                 Err(reason) => {
                     first_rejected.get_or_insert(wire);
                     rejected.push(reason);

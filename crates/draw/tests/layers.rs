@@ -57,6 +57,23 @@ fn each_seat_can_subdivide_or_stop() -> Result<()> {
     Ok(())
 }
 
+fn assert_nested_visible(pose: &Pose, branch: usize) {
+    // Measure both projected diameters independently of the admission check.
+    let camera = Camera::new(pose, POSTER_SIZE);
+    let (index, parent) = &pose.instances[branch];
+    let outer = pose.satellites[*index];
+    for (i, _) in &parent.instances {
+        let seat = parent.satellites[*i];
+        let rim = |axis: Vec2| {
+            let local = seat.point(axis * seat.radius).truncate();
+            let p = camera.clip(outer.point(local * outer.radius));
+            p.truncate().truncate() * Vec2::from(POSTER_SIZE.map(|n| n as f32)) / (2. * p.w)
+        };
+        let diameter = |axis: Vec2| rim(axis) - rim(-axis);
+        assert!(diameter(Vec2::X).perp_dot(diameter(Vec2::Y)).abs() >= 96. * 96.);
+    }
+}
+
 #[test]
 fn nested_rail_gets_room_without_changing_the_opposite_cell() -> Result<()> {
     let plan: Composition =
@@ -68,17 +85,7 @@ fn nested_rail_gets_room_without_changing_the_opposite_cell() -> Result<()> {
         inner.formation.relations(),
         [Relation::OnArc { .. }]
     ));
-    // Measure both projected diameters independently of the admission check.
-    let camera = Camera::new(&pose, POSTER_SIZE);
-    let outer = pose.satellites[0];
-    let seat = pose.instances[0].1.satellites[0];
-    let rim = |axis: Vec2| {
-        let local = seat.point(axis * seat.radius).truncate();
-        let p = camera.clip(outer.point(local * outer.radius));
-        p.truncate().truncate() * Vec2::from(POSTER_SIZE.map(|n| n as f32)) / (2. * p.w)
-    };
-    let diameter = |axis: Vec2| rim(axis) - rim(-axis);
-    assert!(diameter(Vec2::X).perp_dot(diameter(Vec2::Y)).abs() >= 96. * 96.);
+    assert_nested_visible(&pose, 0);
     let plain: Composition = serde_json::from_value(json!({"split":{}}))?;
     let original = plain.select(15, Some(0))?.winner.wire.initial_pose();
     assert_eq!(pose.satellites[1], original.satellites[1]);
@@ -119,6 +126,40 @@ fn only_an_automatic_insert_can_yield_its_seat() -> Result<()> {
     let locked: Composition = serde_json::from_value(plan)?;
     let error = locked.select(10073, Some(0)).err().unwrap();
     assert!(error.to_string().contains("start/end"));
+    Ok(())
+}
+
+#[test]
+fn a_full_size_plate_can_turn_toward_the_camera() -> Result<()> {
+    for (seed, seat, original) in [(542272, "start", 236.6), (532895, "relay", 275.76)] {
+        let auto = draw::select(seed, Playback::Static, Some(0))?.winner;
+        assert_nested_visible(&auto.wire.initial_pose(), 1);
+        let mut plan = json!(auto.composition);
+        let rail = &mut plan["split"]["south"]["rail"];
+        assert!(rail[seat]["rail"].is_object());
+        assert!(rail["sweep"].take().is_number());
+        let free: Composition = serde_json::from_value(plan.clone())?;
+        assert_eq!(free.select(seed, Some(0))?.winner.config, auto.config);
+
+        plan["split"]["south"]["rail"]["sweep"] = json!(original);
+        let locked: Composition = serde_json::from_value(plan)?;
+        let error = locked.select(seed, Some(0)).err().unwrap();
+        assert!(error.to_string().contains(&format!("south/{seat}: 47.")));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_shared_sweep_keeps_all_three_plates_visible() -> Result<()> {
+    // At either end of the full-size interval one plate falls below 48 px.
+    let input = json!({"split":{"tip":[-0.25,0.90125],"north":{"rail":{
+        "start":"insert","relay":"insert","end":"insert"
+    }}}});
+    let plan: Composition = serde_json::from_value(input)?;
+    let sample = plan.select(15, Some(0))?.winner;
+    let pose = sample.wire.initial_pose();
+    assert_eq!(pose.instances[0].1.instances.len(), 3);
+    assert_nested_visible(&pose, 0);
     Ok(())
 }
 

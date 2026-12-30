@@ -88,6 +88,7 @@ pub(super) const INK: f32 = 0.68;
 pub(crate) struct Mount<'a> {
     pub parent: &'a Formation,
     pub index: usize,
+    pub toward_camera: Vec2,
 }
 
 pub(crate) struct Shortfall<'a> {
@@ -113,6 +114,7 @@ pub(crate) fn readable(pose: &crate::Pose, camera: Camera) -> Result<(), Shortfa
             missing.path.push(Mount {
                 parent: &pose.formation,
                 index: *index,
+                toward_camera: -camera.w_gradient(),
             });
             return Err(missing);
         }

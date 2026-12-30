@@ -8,7 +8,7 @@ use crate::{
     Camera, Formation, POSTER_SIZE, Playback, geometry::spiral, mesh::MIN_INSTANCE_RADIUS_PX,
 };
 use anyhow::{Result, ensure};
-use bevy::math::Vec2;
+use bevy::math::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -40,6 +40,86 @@ pub enum Composition {
     },
 }
 
+impl Mount<'_> {
+    fn seat(&self) -> &rig::Child {
+        &self.parent.children()[self.index]
+    }
+
+    fn fit_sweep(&self, inner: &[Mount], needed: f32, adjusted: bool) -> Option<f32> {
+        let rig::Relation::OnArc { radius, sweep, .. } = self.parent.relations()[0] else {
+            unreachable!()
+        };
+        // Three equal steps and the remaining gap must each span a diameter.
+        let limit = (1. - radius) * RAIL_FILL;
+        let half_chord = needed.min(limit) / RAIL_FILL;
+        let step = 2. * (half_chord / radius).asin().to_degrees();
+        let (lo, hi) = (3. * step, 360. - step);
+        let mut fitted = sweep.clamp(lo, hi);
+        if needed >= limit {
+            // At full size allow one turn, then leave this interval fixed.
+            // Otherwise siblings could turn the same rail back and forth.
+            if adjusted && fitted == sweep {
+                return None;
+            }
+            // The whole branch turns around the hub. Express the deficient
+            // disc's center in this rail's frame at the full mount radius.
+            let local = inner.iter().fold(Vec2::ZERO, |p, m| {
+                Vec3::from(m.seat().offset).truncate() + m.seat().scale * p
+            });
+            let center = Vec3::from(self.seat().offset).truncate() + limit * local;
+            let rate = |i: usize| i as f32 / 3. - 0.5;
+            let phase = (center.to_angle() - self.toward_camera.to_angle()).to_degrees()
+                - sweep * rate(self.index);
+            // Directly mounted discs share the same radius and angular origin.
+            let rates: Vec<_> = self
+                .parent
+                .children()
+                .iter()
+                .enumerate()
+                .filter(|(i, seat)| {
+                    *i == self.index || (inner.is_empty() && seat.instance.is_some())
+                })
+                .map(|(i, _)| rate(i))
+                .collect();
+            fitted = shared_sweep(lo, hi, phase, &rates);
+        }
+        (fitted != sweep).then_some(fitted)
+    }
+}
+
+// At constant radius the smallest projection belongs to the plate nearest
+// the far side (180° from the camera). Maximize that angular clearance.
+fn shared_sweep(lo: f32, hi: f32, phase: f32, rates: &[f32]) -> f32 {
+    let clearance = |s: f32| {
+        rates
+            .iter()
+            .map(|r| ((phase + r * s).rem_euclid(360.) - 180.).abs())
+            .fold(180., f32::min)
+    };
+    let mut best = if clearance(lo) > clearance(hi) {
+        lo
+    } else {
+        hi
+    };
+    // Interior maxima occur at a stationary point or where two plates
+    // exchange depth order. In both cases their mean angle is k * 180°.
+    // Each seat turns by less than half a revolution across the interval.
+    for (i, a) in rates.iter().enumerate() {
+        for b in &rates[i..] {
+            let rate = (a + b) * 0.5;
+            if rate == 0. {
+                continue;
+            }
+            let mid = phase + rate * (lo + hi) * 0.5;
+            let s = ((mid / 180.).round() * 180. - phase) / rate;
+            if (lo..=hi).contains(&s) && clearance(s) > clearance(best) {
+                best = s;
+            }
+        }
+    }
+    best
+}
+
 impl Composition {
     fn child(&mut self, id: &str) -> &mut Option<Box<Self>> {
         match (self, id) {
@@ -54,7 +134,7 @@ impl Composition {
 
     fn expand(&mut self, original: &mut Self, path: &[Mount], factor: f32) -> Option<String> {
         let (mount, rest) = path.split_last()?;
-        let seat = &mount.parent.children()[mount.index];
+        let seat = mount.seat();
         let child = self.child(&seat.id).as_deref_mut().unwrap();
         let source = original.child(&seat.id).as_deref_mut().unwrap();
         if let Some(change) = child.expand(source, rest, factor) {
@@ -62,7 +142,7 @@ impl Composition {
         }
 
         // Locks come from the input. A second child may need to enlarge
-        // the same boundary again. Each step increases the local capacity.
+        // the same boundary again until it reaches its limit.
         let needed = seat.scale * factor;
         match (self, original) {
             (Self::Split { tip, .. }, Self::Split { tip: None, .. }) if seat.id == "north" => {
@@ -77,26 +157,7 @@ impl Composition {
                 Some(format!("tip=[0,{h}]"))
             }
             (Self::Rail { sweep, .. }, Self::Rail { sweep: None, .. }) => {
-                let rig::Relation::OnArc {
-                    radius,
-                    sweep: angle,
-                    ..
-                } = mount.parent.relations()[0]
-                else {
-                    unreachable!()
-                };
-                let limit = (1. - radius) * RAIL_FILL;
-                if seat.scale >= limit {
-                    return None;
-                }
-                // Each of three equal steps and the remaining gap must span
-                // at least one diameter. The original arc radius stays fixed.
-                let half_chord = needed.min(limit) / RAIL_FILL;
-                let step = 2. * (half_chord / radius).asin().to_degrees();
-                let fitted = angle.clamp(3. * step, 360. - step);
-                if fitted == angle {
-                    return None;
-                }
+                let fitted = mount.fit_sweep(rest, needed, sweep.is_some())?;
                 *sweep = Some(fitted);
                 Some(format!("sweep={fitted}"))
             }
@@ -114,10 +175,10 @@ impl Composition {
             .path
             .iter()
             .rev()
-            .map(|m| m.parent.children()[m.index].id.as_str())
+            .map(|m| m.seat().id.as_str())
             .collect();
         let reason = format!(
-            "{}: {:.2} px < {MIN_INSTANCE_RADIUS_PX} px",
+            "{}: {} px < {MIN_INSTANCE_RADIUS_PX} px",
             ids.join("/"),
             missing.pixels
         );
