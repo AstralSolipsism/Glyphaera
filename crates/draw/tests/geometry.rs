@@ -481,12 +481,14 @@ fn static_seeds_build_from_boundaries_paths_and_rims() -> anyhow::Result<()> {
         draw::inspect(&f).unwrap();
         assert_eq!(f.children().len(), count);
         assert_eq!(sample.wire.relations(), f.relations());
-        if count == 2 {
-            assert_eq!(f.children()[0].scale, f.children()[1].scale);
-            let mut defs = f.definitions();
-            assert_eq!(defs.next().unwrap(), defs.next().unwrap());
-        }
     }
+
+    // Equal seats can still repeat the same insert even with independent choices.
+    let pair = draw::select(84, draw::Playback::Static, Some(2))?.winner;
+    let f = draw::Formation::parse(&pair.config)?;
+    assert_eq!(f.children()[0].scale, f.children()[1].scale);
+    let mut defs = f.definitions();
+    assert_eq!(defs.next().unwrap(), defs.next().unwrap());
     Ok(())
 }
 
