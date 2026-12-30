@@ -399,7 +399,7 @@ impl Batch {
         let View { pose, base, .. } = view;
         let mut pen = self.pen(view, size);
         let origin = pen.bias;
-        let (vines, wire) = match pose.formation.motifs().next() {
+        let (vines, wire) = match pose.motifs().next() {
             Some(Motif::Drawing(d)) => (false, d.wireframe),
             _ => (true, false),
         };
@@ -416,7 +416,7 @@ impl Batch {
         if vines {
             pen.vine(pose, 0);
         }
-        for (i, (&d, motif)) in pose.rings.iter().zip(pose.formation.motifs()).enumerate() {
+        for (i, (&d, motif)) in pose.rings.iter().zip(pose.motifs()).enumerate() {
             pen.bias = pen.planes[base + i].bias;
             pen.ring_face(d, i, motif, pose);
             // Stay on the ring's plane before the vine switches to the rear dial.
@@ -469,7 +469,7 @@ impl Batch {
         }
         pen.bands(pose);
         pen.bias = origin;
-        if !matches!(pose.formation.motifs().last(), Some(Motif::Drawing(_))) {
+        if !matches!(pose.motifs().last(), Some(Motif::Drawing(_))) {
             let core = pose.core();
             pen.dial(
                 Disc {

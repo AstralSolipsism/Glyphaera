@@ -429,7 +429,7 @@ ex=apps/native/examples
 cargo run --locked -p native -- target/glyphaera --forms 30 "$ex/five.json" "$ex/spin.json"
 ```
 
-[五态配置](apps/native/examples/five.json) 的 `initial` 指定起点，`seconds` 是每次过渡的秒数。`forms` 以形态名为键。每个形态只写相对静态构图的 `offsets`，按直属子阵 ID 覆盖 `[x, y, z, fold_deg]`。位移以父盘半径为单位，附加角绕原铰轴翻折，未写的盘沿用静态姿态。`to` 列出单向出边，互相列出即可逆，省略表示无出边。添加形态只需增加一个条目和指向它的边。
+[五态配置](apps/native/examples/five.json) 的 `initial` 指定起点，`seconds` 是每次过渡的秒数。`forms` 以形态名为键。普通位移用相对静态构图的 `offsets`，按直属子阵 ID 覆盖 `[x, y, z, fold_deg]`。位移以父盘半径为单位，附加角绕原铰轴翻折，未写的盘沿用静态姿态。`to` 列出单向出边，互相列出即可逆，省略表示无出边。添加形态只需增加一个条目和指向它的边。
 
 - `redirect: "target"` 按当前目标判定。由 rest 前往 rise 途中可选 fan，不能选 lean。
 - `redirect: "settled"` 按上次抵达的形态判定。同一时刻可选 lean，不能选 fan。途中返回 rest 需要 rise 声明返回边。
@@ -490,6 +490,23 @@ show.tick(&mut scene, Duration::from_secs(2), None)?;
 ```sh
 cargo run --locked -p native --example show -- 30 apps/native/examples/cast.json | ffmpeg -f rawvideo -pix_fmt rgba -s 1344x960 -r 24 -i - -pix_fmt yuv420p -preset veryfast -crf 17 target/cast.mp4
 ```
+
+### 共弧与分舱共用施法事件
+
+沿用上面的 C 蓄力、R 释放、两秒后回落。两个形态文件都能直接接收保存的 `formation.json`。数字入口按动作和自转筛选种子的静态变体。要复核某一件成品，把数字换成该文件路径，挂载失败时不会改选构图。
+
+```sh
+ex=apps/native/examples
+cargo run --locked -p native -- target/glyphaera --show 1 "$ex/glide.json" "$ex/cast.json" "$ex/spin.json"
+cargo run --locked -p native -- target/glyphaera --show 15 "$ex/fold.json" "$ex/cast.json" "$ex/spin.json"
+# 固定时钟，末位为偏航角。改成 0 录正视。
+cargo run --locked -p native --example show -- 15 "$ex/cast.json" "$ex/fold.json" 38 | ffmpeg -f rawvideo -pix_fmt rgba -s 1344x960 -r 24 -i - -pix_fmt yuv420p target/fold-side.mp4
+```
+
+- [共弧](apps/native/examples/glide.json) 的 `along_arc` 写 `[行程, 折角]`。行程从盘心原位起算，乘以 `on_arc` 带符号的整段扫角。蓄力时小印沿弧后退，释放后继承速度再反向，盘面绕当地切线翻折。
+- [分舱](apps/native/examples/fold.json) 的 `cell_tip` 写 `[x, y, 折角]`。以 `cell` 前两条相邻舱壁的外端为直径，从 −X 到 +X，在上半单位圆内给出新顶点，要求 y 为正。对侧舱的坐标随直径反转。每帧用新舱壁求内切盘，带动盘上构件绕平行于直径的轴翻折。
+
+折角用度。两种动作只挂首环直属、无公转的对应结构，同一挂点在可达形态间只用一种动作。改向时额外检查开弧行程和舱高的曲线极值，防止越过缺口或翻过共弦。遮挡、穿插与细节仍按上文采样。普通位移走弦或越壁会被拒绝。没有直属盘的单带可保留静态或单态时钟，无法挂载需要 `node0`、`node1` 的五态。
 
 ### 潮冠 · 镶嵌套环
 

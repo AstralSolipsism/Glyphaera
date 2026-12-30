@@ -258,12 +258,7 @@ impl Composition {
                 let wall = [-axis, axis.rotate(top), axis, axis.rotate(bottom), -axis];
                 let mut layout = score(vec![], vec![line(&wall, 4.), line(&[-axis, axis], 3.)]);
                 for (id, point, plan) in [("north", top, north), ("south", bottom, south)] {
-                    // Compute the incircle before rotating so mirrored radii agree exactly.
-                    let x = Vec2::X.distance(point);
-                    let y = Vec2::NEG_X.distance(point);
-                    let perimeter = x + y + 2.;
-                    let center = (Vec2::X * (y - x) + point * 2.) / perimeter;
-                    let radius = 2. * point.y.abs() / perimeter;
+                    let (center, radius) = rig::incircle(point);
                     let heading = axis.rotate((point - center).normalize());
                     frame.place(
                         &mut layout,

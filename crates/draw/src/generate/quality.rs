@@ -179,7 +179,7 @@ fn screen(
     covers: &[[usize; 2]],
 ) -> Result<(), &'static str> {
     let half = Vec2::from(POSTER_SIZE.map(|v| v as f32)) * 0.5;
-    for (motif, &ring) in pose.formation.motifs().zip(&pose.rings) {
+    for (motif, &ring) in pose.motifs().zip(&pose.rings) {
         if let rig::Motif::Drawing(drawing) = motif {
             let projection = cam.mounted(ring);
             let scale = if drawing.border {
@@ -563,6 +563,12 @@ mod admission {
         "a":{"to":["b"]},"b":{"offsets":{"pin":[-0.8,0.8,0,0]}}}});
         let err = scene.set_forms(serde_json::from_value(forms)?).unwrap_err();
         assert!(err.to_string().contains("a -> b"));
+        assert_eq!(err.root_cause().to_string(), "off arc");
+        // A whole revolution would land on the same pin after crossing the gap.
+        let wrap = json!({"initial":"a","seconds":1,"redirect":"target","forms":{
+            "a":{"along_arc":{"pin":[4.,0.]}}
+        }});
+        let err = scene.set_forms(serde_json::from_value(wrap)?).unwrap_err();
         assert_eq!(err.root_cause().to_string(), "off arc");
         assert_eq!(scene.pose(), &base.initial_pose());
         layout["rings"][0]["motif"]["drawing"]["paths"][0]["shape"]["fold"] =

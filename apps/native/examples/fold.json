@@ -1,0 +1,9 @@
+{
+  "initial": "rest", "redirect": "target", "seconds": 1.5,
+  "forms": {
+    "rest": {"to": ["rise"]},
+    "rise": {"cell_tip": {"north": [0.04, 0.50, 30], "south": [0.04, 0.50, 30]}, "to": ["fan"]},
+    "fan": {"cell_tip": {"north": [-0.52, 0.85, -42], "south": [-0.52, 0.85, -42]}, "to": ["lean"]},
+    "lean": {}
+  }
+}

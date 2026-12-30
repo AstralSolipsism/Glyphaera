@@ -89,7 +89,7 @@ impl Ink {
 
     fn layer(&mut self, pose: &Pose, camera: Camera, parent: Option<Parent>, assembled: bool) {
         let size = Vec2::from(POSTER_SIZE.map(|n| n as f32));
-        for (disc, motif) in pose.rings.iter().zip(pose.formation.motifs()) {
+        for (disc, motif) in pose.rings.iter().zip(pose.motifs()) {
             let Motif::Drawing(drawing) = motif else {
                 continue;
             };
@@ -125,6 +125,7 @@ impl Ink {
     ) {
         let size = Vec2::from(POSTER_SIZE.map(|n| n as f32));
         let styled = pose.formation.style().is_some() && !drawing.wireframe;
+        let holes = super::hinges(pose, d);
         let scale = camera.mounted(d).pixel_radius(size);
         if drawing.border {
             if styled && assembled {
@@ -164,7 +165,7 @@ impl Ink {
                 // an envelope for an open arc or a free chain.
                 frame.extend(stroke.edges.iter().map(|&[a, _]| point(a)));
             }
-            let masks: Vec<_> = path.behind.iter().map(|&i| areas[i]).collect();
+            let masks = Area::masks(path, &areas, &holes);
             let width = stroke_width(path, pixels, styled);
             stroke.visible(&masks, |a, b| self.line(point(a), point(b), width));
         }

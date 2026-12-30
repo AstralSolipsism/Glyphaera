@@ -5,6 +5,88 @@ use serde_json::{Value, json};
 const ONE: &str = include_str!("../examples/one.json");
 const FIVE: &str = include_str!("../examples/five.json");
 const SPIN: &str = include_str!("../examples/spin.json");
+const GLIDE: &str = include_str!("../examples/glide.json");
+const FOLD: &str = include_str!("../examples/fold.json");
+
+fn layered(seed: u64, variant: usize, plan: Value) -> Result<Scene> {
+    let composition: draw::Composition = serde_json::from_value(plan)?;
+    let saved = composition.select(seed, Some(variant))?.winner.config;
+    Ok(Scene::from_formation(&Formation::parse(&saved)?))
+}
+
+#[test]
+fn release_turns_on_the_arc_without_cutting_a_chord() -> Result<()> {
+    use std::time::Duration;
+    for sweep in [197_f32, -197.] {
+        let mut scene = layered(1, 1, json!({"rail":{"sweep":sweep,"relay":{"split":{}}}}))?;
+        let original = scene.pose().clone();
+        let mut show: draw::Show = serde_json::from_str(include_str!("../examples/cast.json"))?;
+        scene.set_forms(serde_json::from_str(GLIDE)?)?;
+        show.tick(&mut scene, Duration::ZERO, Some("charge"))?;
+        show.tick(&mut scene, Duration::from_millis(750), None)?;
+        let release = scene.pose().clone();
+        show.tick(&mut scene, Duration::ZERO, Some("release"))?;
+        assert_eq!(&release, scene.pose());
+        let dot = original.satellites[1].center;
+        let signed = |p: &draw::Pose| dot.cross(p.satellites[1].center).z * sweep.signum();
+        assert!(signed(&release) < -0.05);
+        for i in 1..=70 {
+            show.tick(&mut scene, Duration::from_millis(50), None)?;
+            if i == 1 {
+                assert!(signed(scene.pose()) < signed(&release));
+            }
+            for seat in &scene.pose().satellites {
+                assert!((seat.center.length() - dot.length()).abs() < 1e-5);
+                assert_eq!(seat.center.z, 0.);
+            }
+            if i == 30 {
+                assert!(signed(scene.pose()) > 0.1);
+                let relay = scene.pose().satellites[2];
+                assert!(relay.center.distance(original.satellites[2].center) > 0.08);
+                assert!(relay.rotation.mul_vec3([0., 0., 1.].into()).z < 0.95);
+            }
+        }
+        assert_eq!(scene.form_target(), Some("lean"));
+        assert_eq!(scene.pose(), &original);
+    }
+    Ok(())
+}
+
+#[test]
+fn wrong_action_preserves_the_running_form_and_spin() -> Result<()> {
+    for (seed, graph, wrong, reason) in [
+        (1, GLIDE, FOLD, "requires a cell"),
+        (15, FOLD, GLIDE, "requires on_arc"),
+        (16, ONE, FIVE, "unknown seat node0 (0 direct seats)"),
+    ] {
+        let spin = Some(serde_json::from_str(SPIN)?);
+        let forms: draw::Forms = serde_json::from_str(graph)?;
+        let selected = forms.select(seed, spin, None)?.winner;
+        let saved = Formation::parse(&selected.config)?;
+        let mount = || -> Result<Scene> {
+            let mut scene = Scene::from_formation(&saved);
+            scene.set_forms(serde_json::from_str(graph)?)?;
+            scene.set_rotation(spin)?;
+            if graph != ONE {
+                scene.select_form("rise")?;
+            }
+            Ok(scene)
+        };
+        let mut scene = mount()?;
+        let mut control = mount()?;
+        scene.advance(0.5);
+        let before = scene.pose().clone();
+        let error = scene.set_forms(serde_json::from_str(wrong)?).unwrap_err();
+        assert!(format!("{error:#}").contains(reason), "{error:#}");
+        assert_eq!(scene.pose(), &before);
+        assert_eq!(scene.form_target(), control.form_target());
+        scene.advance(0.25);
+        control.advance(0.75);
+        assert_eq!(scene.pose(), control.pose());
+        assert!(scene.is_animating());
+    }
+    Ok(())
+}
 
 fn scene() -> Result<Scene> {
     Ok(Scene::from_formation(&Formation::parse(
