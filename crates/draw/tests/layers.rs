@@ -1121,21 +1121,33 @@ fn drawing(pose: &Pose) -> &rig::Drawing {
     d
 }
 
+fn engraving_count(d: &rig::Drawing) -> usize {
+    d.paths.iter().filter(|p| p.engrave).count()
+}
+
 #[test]
 fn a_frieze_reserves_only_its_own_arc_before_dressing() -> Result<()> {
-    let build = |request: Value| -> Result<draw::Sample> {
+    let select = |request: Value, emphasis| -> Result<draw::Sample> {
         let plan: Composition = serde_json::from_value(json!({"radial":{
             "hole":0.21, "rim":[1.,0.98,0.97,0.94,1.], "sectors":[
                 {"frieze":{"ornament":request,"seat":"insert"}},
                 {"pack":["blank",null]}, null, {"frieze":{"seat":"blank"}}, null
             ]
         }}))?;
-        Ok(plan
-            .select_with(15, Some(0), Some(draw::Emphasis::Echo))?
-            .winner)
+        Ok(plan.select_with(15, Some(0), Some(emphasis))?.winner)
     };
+    let build = |request| select(request, draw::Emphasis::Echo);
     let bare = build(Value::Null)?;
     let rest = bare.wire.initial_pose();
+    // Trace keeps the neighboring pack rim alongside the new script arc.
+    let rim = drawing(&rest).paths.iter().find(|p| p.engrave).unwrap();
+    let traced = select(json!("script"), draw::Emphasis::Trace)?;
+    let pose = Formation::parse(&traced.config)?.initial_pose();
+    let traced = drawing(&pose);
+    assert!(traced.edging.is_some());
+    assert!(traced.paths.contains(rim));
+    assert_eq!(engraving_count(traced), 2);
+
     let short = build(json!({"stars":40}))?;
     assert_eq!(short.config, bare.config);
     assert!(short.adjustments[0].contains("below detail budget"));
@@ -1152,6 +1164,10 @@ fn a_frieze_reserves_only_its_own_arc_before_dressing() -> Result<()> {
     }}))?;
     let strip = narrow.select(15, Some(0))?.winner;
     assert!(strip.adjustments[0].contains("too narrow"));
+    let plate = strip.wire.initial_pose().satellites[0];
+    let reach = plate.center.truncate().length();
+    assert!(reach - plate.radius >= 0.8);
+    assert!(reach + plate.radius <= 1.);
     assert!(
         drawing(&Formation::parse(&strip.config)?.initial_pose())
             .edging
@@ -1162,14 +1178,16 @@ fn a_frieze_reserves_only_its_own_arc_before_dressing() -> Result<()> {
         let sample = build(request.clone())?;
         let wire = sample.wire.initial_pose();
         let full = Formation::parse(&sample.config)?.initial_pose();
-        assert!(wire.satellites[0].radius < rest.satellites[0].radius);
-        assert!(wire.satellites[0].center.length() < rest.satellites[0].center.length());
+        let plate = wire.satellites[0];
+        assert!(plate.center.truncate().length() - plate.radius >= 0.21);
+        assert!(plate.radius < rest.satellites[0].radius);
+        assert!(plate.center.length() < rest.satellites[0].center.length());
         assert_eq!(wire.satellites[1..], rest.satellites[1..]);
         assert_eq!(wire.satellites, full.satellites);
         assert_eq!(drawing(&wire).paths.len(), drawing(&rest).paths.len());
         assert_eq!(drawing(&wire).regions, drawing(&rest).regions);
         let d = drawing(&full);
-        let engraved = d.paths.iter().filter(|p| p.engrave).count();
+        let engraved = engraving_count(d);
         if request == "script" {
             assert_eq!(engraved, 1);
             assert!(d.edging.is_some());
@@ -1181,8 +1199,8 @@ fn a_frieze_reserves_only_its_own_arc_before_dressing() -> Result<()> {
                     panic!()
                 };
                 assert!(
-                    Vec2::from(center).distance(wire.satellites[0].center.truncate())
-                        > wire.satellites[0].radius + p.scale[0]
+                    Vec2::from(center).distance(plate.center.truncate())
+                        > plate.radius + p.scale[0]
                 );
             }
         } else {
@@ -1197,7 +1215,12 @@ fn a_frieze_reserves_only_its_own_arc_before_dressing() -> Result<()> {
 
 #[test]
 fn ornament_led_draws_replay_at_the_root_and_on_a_nested_plate() -> Result<()> {
-    for (seed, variant, path) in [(20, 1, ""), (31, 1, ""), (35, 4, ""), (40, 5, "4")] {
+    for (seed, variant, path, engraved) in [
+        (20, 1, "", 5),
+        (31, 1, "", 9),
+        (35, 4, "", 0),
+        (40, 5, "4", 5),
+    ] {
         let sample = draw::select(seed, Playback::Static, Some(variant))?.winner;
         assert!(
             sample
@@ -1205,18 +1228,27 @@ fn ornament_led_draws_replay_at_the_root_and_on_a_nested_plate() -> Result<()> {
                 .iter()
                 .any(|r| r.path == path && r.selected == "frieze")
         );
-        if path.is_empty() {
+        let formation = Formation::parse(&sample.config)?;
+        let root = formation.initial_pose();
+        let local = if path.is_empty() {
             assert_eq!(
                 draw::sample_for(seed, Playback::Static)?.config,
                 sample.config
             );
-        }
+            &root
+        } else {
+            let seat = root.formation.seat_index(path).unwrap();
+            &root.instances.iter().find(|(i, _)| *i == seat).unwrap().1
+        };
+        let d = drawing(local);
+        assert_eq!(d.edging.is_some(), engraved > 0);
+        assert_eq!(engraving_count(d), engraved, "{seed}/{variant}");
         let plan: Composition = serde_json::from_value(json!(sample.composition))?;
         assert_eq!(
             plan.select(seed, Some(variant))?.winner.config,
             sample.config
         );
-        inspect(&Formation::parse(&sample.config)?).unwrap();
+        inspect(&formation).unwrap();
     }
     Ok(())
 }
