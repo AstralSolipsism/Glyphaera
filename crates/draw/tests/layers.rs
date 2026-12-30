@@ -195,6 +195,13 @@ fn mirrored_orbit_moves_only_the_selected_plate_and_its_two_bridge_ends() -> Res
     let i = full.formation.seat_index("4").unwrap();
     assert!(moved.satellites[i].center.length() < at("4").length());
     assert_eq!(full.instances, moved.instances);
+    // Two circles per seam, following the hub and seven plate outlines.
+    let gaps = &drawing(&full).regions[10..];
+    let shifted = &drawing(&moved).regions[10..];
+    assert_eq!(gaps.len(), 14);
+    assert_eq!(&gaps[..6], &shifted[..6]);
+    assert_ne!(&gaps[6..10], &shifted[6..10]);
+    assert_eq!(&gaps[10..], &shifted[10..]);
     let mut changes = 0;
     for (a, b) in full.links().zip(moved.links()) {
         if a != b {
@@ -209,6 +216,9 @@ fn mirrored_orbit_moves_only_the_selected_plate_and_its_two_bridge_ends() -> Res
     plan["orbit"]["seats"][4] = Value::Null;
     let open = build(&plan)?;
     assert_eq!(open.links().len(), full.links().len() - 4);
+    let kept = &drawing(&open).regions[9..];
+    assert_eq!(&kept[..6], &gaps[..6]);
+    assert_eq!(&kept[6..], &gaps[10..]);
     for (seat, disc) in full.formation.children().iter().zip(&full.satellites) {
         let index = open.formation.seat_index(&seat.id);
         if matches!(seat.id.as_str(), "4" | "left4" | "right4") {
@@ -892,5 +902,63 @@ fn mixed_sectors_grow_and_stop_at_their_own_projected_sizes() -> Result<()> {
     let locked: Composition = serde_json::from_value(plan)?;
     let err = locked.select(18, Some(0)).err().unwrap();
     assert!(err.to_string().contains("at 6: 45."));
+    Ok(())
+}
+
+fn drawing(pose: &Pose) -> &rig::Drawing {
+    let Some(rig::Motif::Drawing(d)) = pose.motifs().next() else {
+        panic!()
+    };
+    d
+}
+
+#[test]
+fn mixed_gap_follows_two_seats_and_reuses_the_tiled_wall() -> Result<()> {
+    let sample = draw::select(2077001, Playback::Static, Some(0))?.winner;
+    let mut input = json!(&sample.composition);
+    let build = |input: &Value| -> Result<Pose> {
+        let plan: Composition = serde_json::from_value(input.clone())?;
+        Ok(plan.select(2077001, Some(0))?.winner.wire.initial_pose())
+    };
+    let full = sample.wire.initial_pose();
+    assert_eq!(build(&input)?, full);
+    input["radial"]["gaps"] = false.into();
+    let bare = build(&input)?;
+    assert_eq!(full.satellites, bare.satellites);
+    assert_eq!(full.instances, bare.instances);
+    assert!(full.links().eq(bare.links()));
+    let old = drawing(&bare);
+    let new = drawing(&full);
+    assert!(new.paths.starts_with(&old.paths));
+    // Seam zero is the shared spoke of the last tile and the first arm.
+    // Its two incircles touch opposite sides of the very same segment.
+    let rig::Shape::Fold(spoke) = &old.paths[0].shape else {
+        panic!()
+    };
+    let rig::Shape::Fold(border) = &new.paths[old.paths.len() + 2].shape else {
+        panic!()
+    };
+    let regions = &new.regions[old.regions.len()..];
+    for (k, sign) in [(0, -1.), (1, 1.)] {
+        let rim = &regions[k].outer;
+        let p = Vec2::new(rim.x[0], rim.y[0]);
+        // Both circles lie on the outer side of the common tangent.
+        // Each contact must land on the segment, not its extension.
+        for (edge, side) in [(spoke, sign), (border, -1.)] {
+            let start = Vec2::from(edge[0]);
+            let span = Vec2::from(edge[1]) - start;
+            let axis = span.normalize();
+            let along = axis.dot(p - start);
+            assert!(along > 0. && along < span.length());
+            assert!((axis.perp_dot(p - start) - side * rim.radius[0]).abs() < 1e-6);
+        }
+    }
+    input["radial"]["gaps"] = true.into();
+    input["radial"]["rim"][1] = 0.45.into();
+    let edited = build(&input)?;
+    let after = &drawing(&edited).regions[old.regions.len()..];
+    assert_eq!(regions.len(), after.len() + 2);
+    assert_ne!(regions[0], after[0]);
+    assert!(after.ends_with(&regions[regions.len() - 4..]));
     Ok(())
 }

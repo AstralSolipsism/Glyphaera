@@ -182,6 +182,30 @@ fn radial(center: Vec2, start: f32, pairs: usize, radii: [f32; 2], width: f32) -
     line(&vertices, width)
 }
 
+pub(super) const MIN_RIM_PX: f32 = 3.;
+
+// Imprints and interstitial eyes share the same projected detail levels.
+pub(super) fn eye(
+    center: Vec2,
+    axis: Vec2,
+    radius: f32,
+    rim: f32,
+    reach: f32,
+    tips: u8,
+    inner: f32,
+) -> [Value; 2] {
+    let mut outline = offset_circle(center, rim);
+    outline["min_radius_px"] = (MIN_RIM_PX / radius).into();
+    let mut mark = path(
+        json!({"star":{"center":center.to_array(),"tips":tips,"inner":inner}}),
+        reach,
+        axis.to_angle().to_degrees(),
+        2.2,
+    );
+    mark["min_radius_px"] = (crate::mesh::MIN_SEAL_PX / radius).into();
+    [outline, mark]
+}
+
 // Expand in the drawing's unit disc. Only the resulting circles and strokes
 // survive export, so a branch never owns a plane, clock or bridge endpoint.
 pub(super) fn imprint(key: &[u8; 32], axis: Vec2, sectors: u8, gap: Option<u8>) -> Value {
@@ -204,14 +228,17 @@ pub(super) fn imprint(key: &[u8; 32], axis: Vec2, sectors: u8, gap: Option<u8>) 
             // At eight sectors the half chord is 0.68 sin(π/8) > 0.24.
             // Keep the central star inside the remaining radius (0.44).
             const SCALE: f32 = 0.24;
-            let mut rim = offset_circle(center, 0.94 * radius);
-            rim["min_radius_px"] = (3. / radius).into();
-            self.regions.push(rim);
             let reach = radius * if sectors > 0 { 0.37 } else { 0.79 };
-            let star = json!({"star":{"center":center.to_array(),"tips":4 + key[0] % 3,
-                "inner":0.38 + 0.001 * f32::from(key[1])}});
-            let mut star = path(star, reach, axis.to_angle().to_degrees(), 2.2);
-            star["min_radius_px"] = (crate::mesh::MIN_SEAL_PX / radius).into();
+            let [rim, star] = eye(
+                center,
+                axis,
+                radius,
+                0.94 * radius,
+                reach,
+                4 + key[0] % 3,
+                0.38 + 0.001 * f32::from(key[1]),
+            );
+            self.regions.push(rim);
             self.paths.push(star);
 
             for i in 0..sectors {

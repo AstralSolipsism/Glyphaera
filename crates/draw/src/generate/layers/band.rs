@@ -1,5 +1,5 @@
 //! Partition the strip between two star-shaped polygons in the same radial frame.
-use super::{Composition, Frame, connect_arm, hub_score, line, score};
+use super::{Composition, Flank, Frame, connect_arm, gaps, hub_score, line, score};
 use crate::geometry::COPLANAR;
 use anyhow::{Result, ensure};
 use bevy::math::Vec2;
@@ -47,6 +47,7 @@ impl Composition {
             })
             .collect();
         Self::Radial {
+            gaps: true,
             hole: 0.12 + 0.001 * f32::from(k[8]),
             rim: k[9..9 + n]
                 .iter()
@@ -84,7 +85,7 @@ impl Composition {
 }
 
 // Map a triangle's base to the diameter used by split, then invert the map.
-fn incircle(a: Vec2, b: Vec2, tip: Vec2) -> (Vec2, f32) {
+pub(super) fn incircle(a: Vec2, b: Vec2, tip: Vec2) -> (Vec2, f32) {
     let mid = (a + b) * 0.5;
     let half = (b - a) * 0.5;
     let local = Vec2::new(half.dot(tip - mid), half.perp_dot(tip - mid)) / half.length_squared();
@@ -134,7 +135,7 @@ impl Frame<'_> {
         hole: f32,
         rim: &[f32],
         seats: &mut [Option<Sector<T>>],
-        mixed: bool,
+        mixed_gaps: Option<bool>,
     ) -> Result<Value> {
         let n = rim.len();
         ensure!(
@@ -174,12 +175,13 @@ impl Frame<'_> {
             })
             .collect();
         let hub = hole * (step * 0.5).cos();
-        let mut layout = if mixed {
+        let mut layout = if mixed_gaps.is_some() {
             hub_score(n, hub, axis.to_angle().to_degrees())
         } else {
             score(vec![], vec![])
         };
         let mut relations = Vec::new();
+        let mut flanks = vec![[None; 2]; n];
         for (i, sector) in seats.iter_mut().enumerate() {
             let j = (i + 1) % n;
             let [a, b, c, d] = [
@@ -201,7 +203,9 @@ impl Frame<'_> {
                     [r; 2],
                     seat.borrow_mut(),
                 )?;
-                connect_arm(&mut layout, &id, dir, hub, elbow, elbow.y * 0.36, *mirror);
+                let joint = elbow.y * 0.36;
+                connect_arm(&mut layout, &id, dir, hub, elbow, joint, *mirror);
+                flanks[i] = [Some(Flank::new(dir * reach, r, hole.max(elbow.length() + joint))); 2];
                 continue;
             }
             let bisector = (rays[i] + rays[j]).normalize();
@@ -218,6 +222,18 @@ impl Frame<'_> {
             } else {
                 pack(bisector, a, b, d)
             };
+            // At the start of a tiled sector the diagonal leaves the inner
+            // disc against the spoke. At the far end it is the outer disc.
+            let [(p, r), (q, s)] = discs;
+            let outer = Flank::new(p, r, hole.max(q.length() + s));
+            flanks[i] = if matches!(sector, Sector::Tile(_)) {
+                [
+                    Some(Flank::new(q, s, hole).along(c)),
+                    Some(Flank::new(p, r, hole).along(a)),
+                ]
+            } else {
+                [Some(outer.along(b)), Some(outer.along(a))]
+            };
             for (k, (center, r)) in discs.into_iter().enumerate() {
                 self.place(
                     &mut layout,
@@ -232,6 +248,17 @@ impl Frame<'_> {
         let strokes = &mut layout["rings"][0]["motif"]["drawing"]["paths"];
         paths.append(strokes.as_array_mut().unwrap());
         *strokes = paths.into();
+        if mixed_gaps == Some(true) {
+            for i in 0..n {
+                gaps::corner(
+                    &mut layout,
+                    rays[i] * rim[i],
+                    flanks[(i + n - 1) % n][1],
+                    flanks[i][0],
+                    spokes[i].is_some(),
+                );
+            }
+        }
         layout["relations"] = relations.into();
         Ok(layout)
     }

@@ -514,6 +514,34 @@ target/debug/native "$dir" --samples 2072005 1 --static --composition "$dir/inpu
 - 不传构图时，静态种子流首字节在 `0xc0..=0xdf` 的组里，变体首字节也落在该范围才从混合分区开始，其余变体仍能出盘群。分舱、共弧等自动递进时，也按局部取数选择混合分区。自动取 4–8 向，外席可呼应同一阶盘内印纹，其余按挂点和空间选材或停止。各区独立选取，允许重复。`mixed` 只标记根操作，嵌套结果看 `composition.json`。
 - 用 `--samples 12 1 --static --variant 0` 看五向混合与桥端的共弧。18/0 同为五向，6 号席投影约 45.83 px，自动撤下该席印纹，保留 4 号席。29/1 在北舱继续分区。种子重算可能变化，旧版成品用原 `formation.json` 和配套图集重放。四态生成不变。
 
+### 用相邻盘沿构图
+
+在静态 `radial` 或 `orbit` 内写 `"gaps": true`。从种子自动生成这两类构图时已开启，旧构图省略该字段时关闭。下面从未指定构图的六向混合阵出发，固定变体和素材，分别关闭间隙构图、收缩上方顶点。各次输出使用独立目录。
+
+```sh
+dir=target/gaps
+for name in auto off short; do
+  mkdir -p "$dir/$name"
+  cp target/glyphaera/atlas.* "$dir/$name/"
+done
+target/debug/native "$dir/auto" --samples 2077001 1 --static --variant 0
+node -e '
+  const p = require("./target/gaps/auto/samples/2077001-0/composition.json")
+  const save = name => require("node:fs").writeFileSync("target/gaps/"+name+"/input.json", JSON.stringify(p))
+  p.radial.gaps = false
+  save("off")
+  p.radial.gaps = true
+  p.radial.rim[1] = 0.45
+  save("short")'
+for name in off short; do
+  target/debug/native "$dir/$name" --samples 2077001 1 --static --composition "$dir/$name/input.json" --variant 0
+done
+```
+
+- 对比 `wire.png` 和 `static.png`。自动样本在五处接缝形成十枚次级圆。两盘外公切线截出外角，碰到原有舱壁就沿用该壁。已有径向墙时，墙两侧分别取内切圆。没有墙时，内侧还能放一枚同时切两盘和共边的圆。若两盘半径为 a、b，切点相距 L，该圆半径为 L² / (4(√a + √b)²)。
+- 切点朝外、顶点退到切线以内、空席相邻或小舱过窄时，接缝留空。内侧圆会避开孔边、中继和内盘，空间不足时只留外舱。缩短后剩四处接缝、八枚次级圆，远端四枚不变。另用 2078008/0 看留出整区的混合阵，2078014/0 看三向镜像。
+- 新边和圆写入本层绘图，沿用印纹的投影分级，星线和圆沿分别在局部半径低于 8 px 和 3 px 时隐去。挂点、桥路和装配顺序不变。编辑 `composition.json` 后以同一变体重新生成。成品只存静态几何，直接编辑成品挂点或驱动动作不会重算接缝。跨版逐帧复现仍用 `formation.json` 和配套图集。
+
 ### 在同一骨架上换装
 
 沿用「分舱和共弧逐层构图」中的 `cells`、`arc` 目录和保存的构图。每个新建的 `dress/` 目录都含两份可直接加载的静态配置与十张同机位图。每组图有正面和 `-side` 侧面（38°），包括共用去饰图 `wire`、两案成品和各自关泛光的 `-ink` 图。
