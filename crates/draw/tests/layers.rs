@@ -58,7 +58,7 @@ fn invalid_cluster_links_fail_even_when_the_ring_is_absent() {
 
 #[test]
 fn seeded_layers_replay_from_the_saved_choices() -> Result<()> {
-    for seed in [15, 320, 227, 1, 19, 40, 44, 46, 58, 59, 79, 80, 163] {
+    for seed in [15, 320, 227, 1, 7, 19, 40, 44, 46, 58, 59, 79, 80, 163, 218] {
         let auto = draw::sample_for(seed, Playback::Static)?;
         let plan: Composition = serde_json::from_value(json!(auto.composition))?;
         let exact = draw::select(seed, Playback::Static, Some(auto.index))?.winner;
@@ -71,6 +71,98 @@ fn seeded_layers_replay_from_the_saved_choices() -> Result<()> {
         inspect(&saved).unwrap();
         assert_eq!(Scene::from_formation(&saved).pose(), &saved.initial_pose());
     }
+    Ok(())
+}
+
+#[test]
+fn packing_and_tiling_share_the_opening_and_local_boundary() -> Result<()> {
+    let auto = draw::sample_for(218, Playback::Static)?;
+    assert_eq!(auto.distribution, "packing");
+    let mut plan = json!(auto.composition);
+    let build = |plan: &Value| -> Result<Pose> {
+        let input: Composition = serde_json::from_value(plan.clone())?;
+        Ok(input
+            .select(218, Some(auto.index))?
+            .winner
+            .wire
+            .initial_pose())
+    };
+    for tiled in [false, true] {
+        plan["band"]["tiled"] = tiled.into();
+        let before = build(&plan)?;
+        let mut edit = plan.clone();
+        edit["band"]["rim"][0] = 0.71.into();
+        let after = build(&edit)?;
+        assert_eq!(before.instances, after.instances);
+        for pose in [&before, &after] {
+            assert_eq!(pose.satellites.len(), 14);
+            for id in ["12", "13"] {
+                assert!(pose.formation.seat_index(id).is_none());
+            }
+            if tiled {
+                let walls = |id: &str| {
+                    pose.formation
+                        .relations()
+                        .iter()
+                        .find_map(|r| match r {
+                            Relation::Cell { seat, walls } if seat == id => Some(*walls),
+                            _ => None,
+                        })
+                        .unwrap()
+                };
+                assert_eq!(walls("0")[2], walls("1")[2]); // diagonal
+                assert_eq!(walls("14")[1], walls("1")[1]); // seam
+            } else {
+                for [a, b] in pose.satellites.as_chunks::<2>().0 {
+                    assert!(a.radius > b.radius);
+                    assert!((a.center.distance(b.center) - a.radius - b.radius).abs() < 1e-6);
+                    let hole = 0.235 * (std::f32::consts::PI / 8.).cos();
+                    assert!((b.center.length() - b.radius - hole).abs() < 1e-6);
+                }
+            }
+        }
+        for (i, seat) in before.formation.children().iter().enumerate() {
+            let touches = matches!(seat.id.as_str(), "0" | "1" | "14") || !tiled && seat.id == "15";
+            assert_eq!(before.satellites[i] != after.satellites[i], touches);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_small_hole_leaves_the_radial_walls_in_control() -> Result<()> {
+    let mut band = json!({"band":{"tiled":false, "hole":0.08, "rim":vec![1.;12],
+        "seats":vec![[Value::Null,Value::Null];12]}});
+    let plan: Composition = serde_json::from_value(band.clone())?;
+    let pose = plan.select(218, Some(2))?.winner.wire.initial_pose();
+    let discs = &pose.satellites;
+    for (i, a) in discs.iter().enumerate() {
+        let b = discs[(i + 2) % discs.len()];
+        assert!((a.center.distance(b.center) - a.radius - b.radius).abs() < 1e-6);
+    }
+    band["band"]["rim"][0] = 0.08.into();
+    let pinched: Composition = serde_json::from_value(band)?;
+    assert!(pinched.select(218, Some(2)).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_tight_band_yields_only_automatic_seats() -> Result<()> {
+    let sample = draw::sample_for(7, Playback::Static)?;
+    assert_eq!(sample.distribution, "tiling");
+    let mut plan = json!(sample.composition);
+    let seats = &mut plan["band"]["seats"];
+    assert_eq!(seats[0][0], "local");
+    assert_eq!(seats[1][0], "blank");
+    assert!(seats[2].is_null());
+    assert!(sample.adjustments[0].starts_with("2:"));
+    seats[1][0] = json!("insert");
+    let requested: Composition = serde_json::from_value(plan)?;
+    let err = requested.select(7, Some(sample.index)).err().unwrap();
+    assert!(
+        err.to_string()
+            .contains("no room for requested layer at 2:")
+    );
     Ok(())
 }
 
