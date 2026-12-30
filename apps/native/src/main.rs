@@ -171,8 +171,18 @@ impl ApplicationHandler for Viewer {
     }
 }
 
+fn variant(
+    args: &mut std::iter::Peekable<impl Iterator<Item = std::ffi::OsString>>,
+) -> Result<Option<usize>> {
+    if args.next_if(|flag| flag == "--variant").is_some() {
+        let value = args.next().context("expected --variant INDEX")?;
+        return Ok(Some(value.to_string_lossy().parse()?));
+    }
+    Ok(None)
+}
+
 fn main() -> Result<()> {
-    let mut args = std::env::args_os().skip(1);
+    let mut args = std::env::args_os().skip(1).peekable();
     let root = PathBuf::from(args.next().unwrap_or_else(|| "target/glyphaera".into()));
     match args.next().as_deref().and_then(|arg| arg.to_str()) {
         Some("--export") => pollster::block_on(native::export(&root, false)),
@@ -188,19 +198,27 @@ fn main() -> Result<()> {
             };
             let first = number()?;
             let count = number()?;
-            let playback = match args.next().as_deref() {
-                None => Playback::Lunar,
-                Some(flag) if flag == "--static" => Playback::Static,
-                _ => anyhow::bail!("expected --samples FIRST COUNT [--static]"),
+            let playback = if args.next_if(|arg| arg == "--static").is_some() {
+                Playback::Static
+            } else {
+                Playback::Lunar
             };
+            let variant = variant(&mut args)?;
+            let diagnostics = args.next_if(|arg| arg == "--diagnostics").is_some();
             anyhow::ensure!(
                 count > 0 && args.next().is_none(),
-                "expected --samples FIRST COUNT [--static]"
+                "expected --samples FIRST COUNT [--static] [--variant INDEX] [--diagnostics]"
             );
             let last = first
                 .checked_add(count - 1)
                 .ok_or_else(|| anyhow::anyhow!("seed overflow"))?;
-            pollster::block_on(native::samples_for(&root, first..=last, playback))
+            pollster::block_on(native::sample_batch(
+                &root,
+                first..=last,
+                playback,
+                variant,
+                diagnostics,
+            ))
         }
         Some(mode @ ("--forms" | "--show")) => {
             let source = args.next().context("expected seed or formation file")?;
@@ -211,12 +229,15 @@ fn main() -> Result<()> {
             } else {
                 None
             };
-            let spin = args.next().map(PathBuf::from);
-            let (pack, scene) = native::forms(
+            let spin = args.next_if(|arg| arg != "--variant").map(PathBuf::from);
+            let variant = variant(&mut args)?;
+            anyhow::ensure!(args.next().is_none(), "expected [SPIN] [--variant INDEX]");
+            let (pack, scene) = native::forms_with_variant(
                 &root,
                 source.to_string_lossy(),
                 path.as_ref(),
                 spin.as_deref(),
+                variant,
             )?;
             view(pack, scene, show)
         }
@@ -226,7 +247,7 @@ fn main() -> Result<()> {
             view(pack, scene, None)
         }
         Some(_) => anyhow::bail!(
-            "native [pack-directory] [--show SEED|JSON FORMS SHOW [SPIN] | --forms SEED|JSON FILE [SPIN] | --export | --frames | --replay | --wireframes | --samples FIRST COUNT [--static]]"
+            "native [pack-directory] [--show SEED|JSON FORMS SHOW [SPIN] [--variant INDEX] | --forms SEED|JSON FILE [SPIN] [--variant INDEX] | --export | --frames | --replay | --wireframes | --samples FIRST COUNT [--static] [--variant INDEX] [--diagnostics]]"
         ),
     }
 }

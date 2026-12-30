@@ -217,40 +217,60 @@ impl Player {
 }
 
 impl Forms {
-    /// The same graph and spin must fit every candidate before comparing its
-    /// reachable poses. The show can trigger any of these edges at runtime.
-    pub fn compare(&self, seed: u64, spin: Option<Rotation>) -> Result<crate::Selection> {
-        crate::generate::choose(seed, Playback::Static, |formation| {
-            let player = Player::bind(self, &formation.initial_pose())?;
-            let rig = Rig::with_formation(crate::Phase::New, formation.clone());
-            player.validate(&rig, None)?;
-            if let Some(r) = spin {
-                player.validate(&rig, Some((r, 0.)))?;
-            }
-            // Mount validation uses the scene camera. Check each scoring
-            // pose after moving to the front view, including the turned pose.
-            let front = |name: &str, mut pose: Pose| -> Result<Pose> {
-                pose.yaw = 0.;
-                player
-                    .check(&pose)
-                    .with_context(|| format!("front {name}"))?;
-                Ok(pose)
-            };
-            let first = front(&self.initial, player.pose(&rig))?;
-            let mut others = Vec::with_capacity(player.nodes.len());
-            for (name, node) in &player.nodes {
-                if name != &self.initial {
-                    let pose = rig.pose_with_offsets(rig::STATIC_TIME, &node.offsets);
-                    others.push(front(name, pose)?);
-                }
-            }
-            if let Some(r) = spin {
-                let mut pose = first.clone();
-                r.apply(&mut pose, 0.25);
-                others.push(front("quarter turn", pose)?);
-            }
-            Ok(crate::Rating::measure(&first, others))
+    /// Screen the static stream for this graph and spin, or check one exact variant.
+    pub fn select(
+        &self,
+        seed: u64,
+        spin: Option<Rotation>,
+        variant: Option<usize>,
+    ) -> Result<crate::Selection<()>> {
+        crate::generate::choose(seed, Playback::Static, variant, |formation| {
+            self.screen(formation, spin).map(drop)
         })
+    }
+
+    /// Also measure the checked front views after selection.
+    pub fn compare(&self, seed: u64, spin: Option<Rotation>) -> Result<crate::Selection> {
+        let selected = crate::generate::choose(seed, Playback::Static, None, |formation| {
+            self.screen(formation, spin)
+        })?;
+        Ok(selected.diagnose(|(first, others)| crate::Rating::measure(&first, others)))
+    }
+
+    fn screen(
+        &self,
+        formation: crate::Formation,
+        spin: Option<Rotation>,
+    ) -> Result<(Pose, Vec<Pose>)> {
+        let player = Player::bind(self, &formation.initial_pose())?;
+        let rig = Rig::with_formation(crate::Phase::New, formation);
+        player.validate(&rig, None)?;
+        if let Some(r) = spin {
+            player.validate(&rig, Some((r, 0.)))?;
+        }
+        // Mount validation uses the scene camera. The front views are
+        // required even if the caller never measures their ink.
+        let front = |name: &str, mut pose: Pose| -> Result<Pose> {
+            pose.yaw = 0.;
+            player
+                .check(&pose)
+                .with_context(|| format!("front {name}"))?;
+            Ok(pose)
+        };
+        let first = front(&self.initial, player.pose(&rig))?;
+        let mut others = Vec::with_capacity(player.nodes.len());
+        for (name, node) in &player.nodes {
+            if name != &self.initial {
+                let pose = rig.pose_with_offsets(rig::STATIC_TIME, &node.offsets);
+                others.push(front(name, pose)?);
+            }
+        }
+        if let Some(r) = spin {
+            let mut pose = first.clone();
+            r.apply(&mut pose, 0.25);
+            others.push(front("quarter turn", pose)?);
+        }
+        Ok((first, others))
     }
 }
 

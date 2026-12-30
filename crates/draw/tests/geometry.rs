@@ -447,39 +447,21 @@ fn screening_and_near_matches_do_not_rewrite_seeds() -> anyhow::Result<()> {
 #[test]
 fn accepted_candidates_replay_independently_of_request_order() -> anyhow::Result<()> {
     use draw::Playback;
-    for (playback, expected) in [(Playback::Static, 7), (Playback::Lunar, 4)] {
-        let selection = draw::compare(30, playback)?;
-        let mut stream = draw::candidates(30, playback);
-        let a = stream.next().unwrap()?;
-        let _ = draw::sample_for(7, playback)?;
-        assert_eq!(
-            selection.winner.config,
-            draw::sample_for(30, playback)?.config
-        );
-        let trials = &selection.trials;
-        assert_eq!(trials[0].as_ref().unwrap_err(), "bridge through center");
-        for rating in trials.iter().flatten() {
-            assert_eq!(rating.change.is_some(), playback == Playback::Lunar);
+    for playback in [Playback::Static, Playback::Lunar] {
+        let ordered = [30, 16].map(|seed| draw::sample_for(seed, playback).unwrap());
+        for (seed, original) in [16, 30].into_iter().zip(ordered.iter().rev()) {
+            let selection = draw::compare(seed, playback)?;
+            assert_eq!(original.config, selection.winner.config);
+            assert_eq!(original.config, draw::sample_for(seed, playback)?.config);
+            for rating in selection.trials.iter().flatten() {
+                assert_eq!(rating.change.is_some(), playback == Playback::Lunar);
+            }
         }
-        assert_eq!(selection.winner.index, expected);
-        let eligible: Vec<_> = trials
-            .iter()
-            .enumerate()
-            .filter_map(|(i, t)| t.as_ref().ok().map(|r| (i, r.points)))
-            .collect();
-        assert_eq!(eligible.len(), 3);
-        assert_eq!(eligible[0].0, a.index);
-        let highest = eligible.iter().map(|(_, p)| *p).max().unwrap();
+        // Independent variant key chooses slot 0 for 30 and slot 1 for 16.
+        assert_eq!(ordered[0].index, 2);
         assert_eq!(
-            selection.winner.index,
-            eligible.iter().find(|(_, p)| *p == highest).unwrap().0
-        );
-        let b = stream.next().unwrap()?;
-        assert!(b.index > a.index);
-        assert_ne!(a.config, b.config);
-        assert_eq!(
-            b.config,
-            draw::candidates(30, playback).nth(1).unwrap()?.config
+            ordered[1].config,
+            draw::candidates(16, playback).nth(1).unwrap()?.config
         );
     }
     Ok(())
@@ -509,34 +491,58 @@ fn static_seeds_build_from_boundaries_paths_and_rims() -> anyhow::Result<()> {
 }
 
 #[test]
-fn assembly_reverses_the_order_of_the_same_admitted_layouts() -> anyhow::Result<()> {
-    use draw::{Formation, Playback, Rating};
-    let selected = draw::compare(30, Playback::Static)?;
-    let mut off = Vec::new();
-    for entry in draw::candidates(30, Playback::Static).take(3) {
-        let candidate = entry?;
-        let mut config: serde_json::Value = serde_json::from_slice(&candidate.config)?;
-        config["assembled"] = false.into();
-        let plain: Formation = serde_json::from_value(config)?;
-        let pose = plain.initial_pose();
-        assert_eq!(pose.satellites, candidate.wire.initial_pose().satellites);
-        off.push((candidate.index, Rating::measure(&pose, []).points));
-        if candidate.index == selected.winner.index {
-            assert_eq!(candidate.config, selected.winner.config);
+fn decoration_and_tied_ratings_leave_every_variant_reachable() -> anyhow::Result<()> {
+    use draw::{Formation, Rating};
+    use rig::Playback::Static;
+    for (seed, indices, selected) in [(30, [2, 4, 7], 2), (16, [0, 1, 2], 1)] {
+        let original = draw::select(seed, Static, None)?;
+        let report = draw::compare(seed, Static)?;
+        assert_eq!(original.winner.index, selected);
+        assert_eq!(original.winner.config, report.winner.config);
+        assert_eq!(original.trials.len(), report.trials.len());
+        for (trial, measured) in original.trials.iter().zip(&report.trials) {
+            assert_eq!(trial.as_ref().err(), measured.as_ref().err());
+        }
+        let mut plain = Vec::new();
+        for (entry, index) in draw::candidates(seed, Static).zip(indices) {
+            let candidate = entry?;
+            assert_eq!(candidate.index, index);
+            let exact = draw::select(seed, Static, Some(index))?;
+            assert_eq!(exact.trials, [Ok(())]);
+            assert_eq!(exact.winner.index, index);
+            if index != selected {
+                assert_ne!(exact.winner.config, original.winner.config);
+            }
+            assert_eq!(exact.winner.config, candidate.config);
+            let mut config: serde_json::Value = serde_json::from_slice(&candidate.config)?;
+            config["assembled"] = false.into();
+            let pose = serde_json::from_value::<Formation>(config)?.initial_pose();
+            assert_eq!(pose.satellites, candidate.wire.initial_pose().satellites);
+            plain.push(Rating::measure(&pose, []).points);
+        }
+        let points = indices.map(|i| report.trials[i].as_ref().unwrap().points);
+        if seed == 30 {
+            assert_ne!(points[0].cmp(&points[2]), plain[0].cmp(&plain[2]));
+        } else {
+            assert_eq!(points, [points[0]; 3]);
         }
     }
-    assert_eq!(off.iter().map(|&(i, _)| i).collect::<Vec<_>>(), [2, 4, 7]);
-    assert!(off[0].1 > off[1].1 && off[0].1 > off[2].1);
-    assert_eq!(selected.winner.index, 7);
-    let tie = draw::compare(16, Playback::Static)?;
-    assert_eq!(tie.winner.index, 0);
-    let points = tie.trials[0].as_ref().unwrap().points;
-    assert!(points > 0);
-    assert!(
-        tie.trials
-            .iter()
-            .all(|t| t.as_ref().unwrap().points == points)
+    Ok(())
+}
+
+#[test]
+fn an_explicit_variant_never_substitutes_a_neighbor() -> anyhow::Result<()> {
+    use rig::Playback::Static;
+    // Direct access extends beyond the default three.
+    let later = draw::select(30, Static, Some(8))?;
+    assert_eq!(
+        later.winner.config,
+        draw::candidates(30, Static).nth(3).unwrap()?.config
     );
+    for (index, reason) in [(0, "bridge through center"), (128, "out of range")] {
+        let error = draw::select(30, Static, Some(index)).err().unwrap();
+        assert!(format!("{error:#}").contains(reason), "{error:#}");
+    }
     Ok(())
 }
 

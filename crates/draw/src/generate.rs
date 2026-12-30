@@ -1,15 +1,14 @@
 mod composition;
+mod diagnostics;
 mod outline;
 pub(crate) mod quality;
-mod rank;
 mod relations;
 use composition::{
     chain, circle, dial, dress_from, knot, mount, offset_circle, path, plane, polygon, score,
 };
 pub use composition::{dress, motions, studies, wireframes};
+pub use diagnostics::{Rating, compare};
 pub use quality::inspect;
-pub(crate) use rank::choose;
-pub use rank::{Rating, Selection, compare};
 
 use crate::{Camera, Formation, POSTER_SIZE, Phase, Playback, Style, geometry::spiral, mesh};
 use anyhow::Result;
@@ -38,21 +37,94 @@ pub fn sample(seed: u64) -> Result<Sample> {
 }
 
 pub fn sample_for(seed: u64, playback: Playback) -> Result<Sample> {
-    Ok(compare(seed, playback)?.winner)
+    Ok(select(seed, playback, None)?.winner)
+}
+
+const BUDGET: usize = 128;
+
+/// Resolve a seed or replay one exact raw index, without visual diagnostics.
+/// A rejected index is an error, never a request to find a replacement.
+pub fn select(seed: u64, playback: Playback, variant: Option<usize>) -> Result<Selection<()>> {
+    choose(seed, playback, variant, |_| Ok(()))
+}
+
+pub struct Selection<T = Rating> {
+    pub winner: Sample,
+    /// One result per attempt, in stream order. Only explicit comparisons carry ratings.
+    pub trials: Vec<Result<T, String>>,
+}
+
+// The payload of a successful check is opaque to the selector.
+pub(crate) fn choose<T>(
+    seed: u64,
+    playback: Playback,
+    variant: Option<usize>,
+    admit: impl Fn(Formation) -> Result<T>,
+) -> Result<Selection<T>> {
+    let indices = match variant {
+        Some(index) => {
+            anyhow::ensure!(index < BUDGET, "variant {index} out of range 0..{BUDGET}");
+            index..index + 1
+        }
+        None => 0..BUDGET,
+    };
+    let mut trials = Vec::new();
+    let mut pool = Vec::new();
+    let mut next = search(seed, playback, indices);
+    let mut tail = Vec::new();
+    while let Some(sample) = next(&mut tail)? {
+        trials.extend(
+            sample
+                .rejected
+                .iter()
+                .map(|reason| Err((*reason).to_owned())),
+        );
+        let result = admit(Formation::parse(&sample.config)?);
+        if result.is_ok() {
+            pool.push(sample);
+        }
+        trials.push(result.map_err(|error| format!("{error:#}")));
+        if pool.len() == 3 {
+            break;
+        }
+    }
+    trials.extend(tail.into_iter().map(|reason| Err(reason.to_owned())));
+    if pool.is_empty() {
+        let first = trials[0].as_ref().err().unwrap();
+        if let Some(index) = variant {
+            anyhow::bail!("seed {seed} variant {index} rejected: {first}")
+        }
+        anyhow::bail!(
+            "seed {seed} has no compatible candidate in {} attempts, first failure: {first}",
+            trials.len()
+        )
+    }
+
+    // A separate seed draw leaves the layout and decoration bytes untouched.
+    let key = blake3::Hasher::new()
+        .update(b"variant")
+        .update(&seed.to_le_bytes())
+        .finalize();
+    let slot = u32::from_le_bytes(key.as_bytes()[..4].try_into().unwrap()) as usize % pool.len();
+    Ok(Selection {
+        winner: pool.swap_remove(slot),
+        trials,
+    })
 }
 
 /// Yield admitted, assembled candidates in stream order. Each carries the
 /// rejection history since the previous success. A caller can stop at any time.
 pub fn candidates(seed: u64, playback: Playback) -> impl Iterator<Item = Result<Sample>> {
-    let mut next = search(seed, playback);
+    let mut next = search(seed, playback, 0..BUDGET);
     std::iter::from_fn(move || next(&mut Vec::new()).transpose())
 }
 
-// Keep the final run of failures available to the comparison even when
+// Keep the final run of failures available to the caller even when
 // fewer than three compatible candidates exist in the entire budget.
 fn search(
     seed: u64,
     playback: Playback,
+    mut indices: std::ops::Range<usize>,
 ) -> impl FnMut(&mut Vec<&'static str>) -> Result<Option<Sample>> {
     let mut stream = blake3::Hasher::new()
         .update(&seed.to_le_bytes())
@@ -60,8 +132,7 @@ fn search(
     // Keep the construction rule fixed across alternatives of a static seed.
     let mut choice = [0];
     stream.clone().fill(&mut choice);
-    const BUDGET: usize = 128;
-    let mut indices = 0..BUDGET;
+    stream.set_position(indices.start as u64 * 32);
     move |rejected| {
         let mut first_rejected = None;
         for index in indices.by_ref() {
