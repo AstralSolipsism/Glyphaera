@@ -1,18 +1,18 @@
 use crate::{Frame, Playback, Pose, Rotation, Scene, generate::relations, rotation::check};
 use anyhow::{Context, Result, ensure};
 use bevy::math::{Vec2, Vec4};
-use rig::{Joint, Rig, Track};
-use serde::Deserialize;
+use rig::{Joint, Relation, Rig, Track};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Redirect {
     Target,
     Settled,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Form {
     #[serde(default)]
@@ -24,11 +24,13 @@ struct Form {
     #[serde(default)]
     cell_tip: BTreeMap<String, [f32; 3]>,
     #[serde(default)]
+    arrive: BTreeMap<String, f64>,
+    #[serde(default)]
     to: Vec<String>,
 }
 
 /// Each named form overrides only the seats that differ from the static frame.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Forms {
     initial: String,
@@ -41,6 +43,7 @@ pub struct Forms {
 
 struct Node {
     offsets: Vec<Vec4>,
+    durations: Vec<f64>,
     to: Vec<String>,
 }
 
@@ -163,11 +166,20 @@ impl Player {
                 );
                 bind(seat, joint, (target - tip).extend(0.).extend(fold))?;
             }
+            let mut durations = vec![duration; children.len()];
+            for (seat, &seconds) in &form.arrive {
+                ensure!(
+                    (seconds as f32).is_normal() && seconds > 0. && seconds <= duration,
+                    "form {name}: invalid arrival time for {seat}"
+                );
+                durations[seat_index(seat)?] = seconds;
+            }
             pending.extend(form.to.iter().cloned());
             nodes.insert(
                 name,
                 Node {
                     offsets,
+                    durations,
                     to: form.to.clone(),
                 },
             );
@@ -188,14 +200,21 @@ impl Player {
     }
 
     fn sample(&self, f: &Flight, t: f64) -> Vec<Track> {
-        let end = &self.nodes[&f.target].offsets;
+        let node = &self.nodes[&f.target];
         if t >= self.duration {
-            return end.iter().copied().map(Track::at).collect();
+            return node.offsets.iter().copied().map(Track::at).collect();
         }
         f.from
             .iter()
-            .zip(end)
-            .map(|(track, &to)| track.towards(to, t, self.duration))
+            .zip(&node.offsets)
+            .zip(&node.durations)
+            .map(|((track, &to), &duration)| {
+                if t >= duration {
+                    Track::at(to)
+                } else {
+                    track.towards(to, t, duration)
+                }
+            })
             .collect()
     }
 
@@ -243,15 +262,15 @@ impl Player {
 
     fn check_path(&self, rig: &Rig, f: &Flight, rotation: Option<(Rotation, f64)>) -> Result<()> {
         // A redirect inherits velocity. Screen that exact curve before committing.
-        let end = &self.nodes[&f.target].offsets;
-        for ((&joint, from), &to) in self.joints.iter().zip(&f.from).zip(end) {
+        let node = &self.nodes[&f.target];
+        for (i, (&joint, from)) in self.joints.iter().zip(&f.from).enumerate() {
             let Some(joint) = joint else { continue };
             let channel = match joint {
                 Joint::Cell { .. } => 1,
                 Joint::Arc { .. } => 0,
                 _ => continue,
             };
-            if let Some(point) = from.turning_point(to, self.duration, channel) {
+            if let Some(point) = from.turning_point(node.offsets[i], node.durations[i], channel) {
                 check_joint(joint, point)
                     .with_context(|| format!("{} -> {} at reversal", f.settled, f.target))?;
             }
@@ -300,7 +319,134 @@ impl Player {
     }
 }
 
+// Contact only changes the counter-fold. It never creates a bridge.
+fn touches_outer(disc: rig::Disc, base: rig::Disc, seats: &[rig::Disc]) -> bool {
+    let tolerance = crate::geometry::COPLANAR * base.radius;
+    let distance = disc.center.distance(base.center);
+    seats.iter().any(|outer| {
+        outer.center.distance(base.center) > distance + tolerance
+            && (disc.center.distance(outer.center) - disc.radius - outer.radius).abs() <= tolerance
+    })
+}
+
 impl Forms {
+    /// Build editable targets for the charge / release / return cues.
+    /// Derive from the resolved asset so archives and live draws use the same pins.
+    pub fn cast(formation: &crate::Formation) -> Result<Self> {
+        ensure!(
+            formation.playback() == Playback::Static,
+            "cast requires static playback"
+        );
+        let mut pose = formation.initial_pose();
+        pose.yaw = 38_f32.to_radians();
+        let next = |name: &str| Form {
+            to: vec![name.into()],
+            ..Form::default()
+        };
+        let mut rise = next("fan");
+        let mut fan = next("lean");
+        let first = formation.chains().count();
+        let seats = &pose.satellites[first..];
+        let base = pose.rings[0];
+        let camera = crate::Camera::new(&pose, crate::POSTER_SIZE);
+        let mut links = vec![(0usize, false); pose.satellites.len()];
+        for ([from, to], branches) in formation.link_anchors() {
+            if let Some(src) = from {
+                links[src].1 = true;
+            }
+            for dst in to.into_iter().chain(branches.flatten()) {
+                links[dst].0 += 1;
+            }
+        }
+        for (i, child) in formation.children().iter().enumerate() {
+            let id = &child.id;
+            if formation.ring_index(&child.parent) != Some(0)
+                || child.orbit_speed != 0.
+                || formation
+                    .relations()
+                    .iter()
+                    .any(|r| matches!(r, Relation::Cover(pair) if pair.contains(id)))
+            {
+                continue;
+            }
+            let disc = seats[i];
+            let distance = disc.center.distance(base.center);
+            let mut beat = (distance / base.radius).min(1.);
+            // Budget a degree per spare pixel at the far side of the oblique
+            // view. Equal mounts at equal radii keep the same amplitude.
+            let mut angle = if child.instance.is_some() {
+                let px = camera
+                    .swept_mount(disc)
+                    .pixel_radius(Vec2::from(crate::POSTER_SIZE.map(|n| n as f32)));
+                (px - crate::mesh::MIN_INSTANCE_RADIUS_PX).clamp(1., 22.)
+            } else {
+                34.
+            };
+            if let Ok(Joint::Arc { origin, .. }) = relations::arc(&pose, id) {
+                beat = origin;
+                let travel = if child.face == rig::Face::Dot {
+                    0.12 * origin.min(1. - origin)
+                } else {
+                    0.
+                };
+                rise.along_arc.insert(id.clone(), [travel, angle]);
+                fan.along_arc.insert(id.clone(), [-travel, -angle]);
+            } else if let Ok((_, tip)) = relations::cell(&pose, id) {
+                // Pull the two walls toward the perpendicular bisector, then open.
+                let target = tip.lerp(Vec2::Y, 0.3);
+                rise.cell_tip
+                    .insert(id.clone(), [target.x, target.y, angle]);
+                fan.cell_tip.insert(id.clone(), [tip.x, tip.y, -angle]);
+            } else {
+                let (feeds, relay) = links[first + i];
+                if relay {
+                    beat *= 0.5;
+                } else if feeds > 0 {
+                    // A mirrored pair pulls together. A single arm counter-folds.
+                    if feeds == 1 {
+                        angle = -angle;
+                    }
+                    beat = 1. - (1. - beat) / feeds as f32;
+                }
+                if relations::tangent(&pose, id).is_ok() {
+                    if formation
+                        .relations()
+                        .iter()
+                        .any(|r| matches!(r, Relation::Cell {seat, ..} if seat == id))
+                    {
+                        // Fixed walls: close from outside in, without moving the incircle.
+                        beat = 1. - beat;
+                    } else if touches_outer(disc, base, seats) {
+                        angle = -angle;
+                    }
+                    rise.tangent_fold.insert(id.clone(), angle);
+                    fan.tangent_fold.insert(id.clone(), -angle);
+                } else if relay || feeds > 0 {
+                    let lift = child.scale * 0.35;
+                    rise.offsets.insert(id.clone(), [0., 0., lift, angle]);
+                    fan.offsets.insert(id.clone(), [0., 0., -lift, -angle]);
+                } else {
+                    continue;
+                }
+            }
+            rise.arrive.insert(id.clone(), 0.8 + 0.7 * f64::from(beat));
+            fan.arrive.insert(id.clone(), 1.5 - 0.7 * f64::from(beat));
+        }
+        ensure!(!rise.arrive.is_empty(), "no compatible cast mounts");
+        Ok(Self {
+            initial: "rest".into(),
+            redirect: Redirect::Target,
+            seconds: 1.5,
+            forms: BTreeMap::from([
+                ("rest".into(), next("rise")),
+                ("rise".into(), rise),
+                ("fan".into(), fan),
+                ("lean".into(), Form::default()),
+            ]),
+            front_of: vec![],
+        })
+    }
+
     /// Screen the static stream for this graph and spin, or check one exact variant.
     pub fn select(
         &self,
@@ -365,6 +511,12 @@ impl Scene {
         self.0.world_mut().resource_mut::<Frame>().forms = Some(player);
         self.0.update();
         Ok(())
+    }
+
+    /// Detach the graph immediately. Independent rotation keeps its own clock.
+    pub fn clear_forms(&mut self) {
+        self.0.world_mut().resource_mut::<Frame>().forms = None;
+        self.0.update();
     }
 
     pub fn form_target(&self) -> Option<&str> {

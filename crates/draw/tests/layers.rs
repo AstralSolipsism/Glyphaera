@@ -568,6 +568,137 @@ fn reject_binding(layout: Value, forms: Value, reason: &str) -> Result<()> {
 }
 
 #[test]
+fn cast_follows_the_resolved_sector_instead_of_the_seat_number() -> Result<()> {
+    let sample = draw::select(12, Playback::Static, Some(0))?.winner;
+    let cast = |score: &Formation| -> Result<Value> {
+        Ok(json!(draw::Forms::cast(score)?)["forms"].take())
+    };
+    let graph = cast(&Formation::parse(&sample.config)?)?;
+    let rise = &graph["rise"];
+    let time = |form: &Value, id: &str| form["arrive"][id].as_f64().unwrap();
+    // Tiled pair closes from outside in. The tangent pair folds in opposition.
+    assert!(time(rise, "0") < time(rise, "1"));
+    assert!(time(rise, "2") > time(rise, "3"));
+    assert!(time(&graph["fan"], "2") < time(&graph["fan"], "3"));
+    let fold = |id: &str| rise["tangent_fold"][id].as_f64().unwrap();
+    assert!(fold("0") > 0. && fold("0") < fold("1"));
+    assert!(fold("2") > 0. && fold("3") < 0.);
+    assert!(time(rise, "left4") < time(rise, "4"));
+    let mut input = json!(sample.composition);
+    input["radial"]["sectors"][2]["arm"]["mirror"] = false.into();
+    let plan: Composition = serde_json::from_value(input)?;
+    let single = cast(&plan.select(12, Some(0))?.winner.wire)?;
+    assert!(fold("4") > 0. && single["rise"]["tangent_fold"]["4"].as_f64().unwrap() < 0.);
+    assert!(time(&single["rise"], "4") < time(rise, "4"));
+    for state in ["rise", "fan"] {
+        for field in ["tangent_fold", "arrive"] {
+            assert_eq!(single[state][field]["6"], graph[state][field]["6"]);
+        }
+    }
+
+    let inverted = draw::select(2072005, Playback::Static, Some(2))?.winner;
+    let reversed = cast(&inverted.wire)?;
+    assert!(reversed["rise"]["tangent_fold"]["0"].as_f64().unwrap() < 0.);
+    assert!(reversed["rise"]["tangent_fold"]["1"].as_f64().unwrap() > 0.);
+    Ok(())
+}
+
+#[test]
+fn cast_replays_early_release_and_stops_on_the_original_frame() -> Result<()> {
+    for (seed, variant) in [(1, 1), (15, 0)] {
+        let sample = draw::select(seed, Playback::Static, Some(variant))?.winner;
+        let score = Formation::parse(&sample.config)?;
+        let start = score.initial_pose();
+        let graph = draw::Forms::cast(&score)?;
+        let saved = serde_json::to_vec(&graph)?;
+        let mut live = Scene::from_formation(&score);
+        let mut replay = Scene::from_formation(&score);
+        live.set_forms(graph)?;
+        replay.set_forms(serde_json::from_slice(&saved)?)?;
+        for scene in [&mut live, &mut replay] {
+            scene.select_form("rise")?;
+            scene.advance(0.75);
+            let pose = scene.pose().clone();
+            if seed == 1 {
+                assert_ne!(pose.satellites[1].center, start.satellites[1].center);
+            } else {
+                assert!(pose.boundary.is_some());
+                assert_ne!(pose.satellites[0].radius, start.satellites[0].radius);
+            }
+            scene.select_form("fan")?;
+            assert_eq!(*scene.pose(), pose);
+        }
+        for dt in [0.01, 0.79, 0.12] {
+            live.advance(dt);
+            replay.advance(dt);
+            assert_eq!(live.pose(), replay.pose());
+        }
+        live.clear_forms();
+        assert_eq!(*live.pose(), start);
+        assert!(!live.is_animating());
+        assert!(live.form_target().is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn early_arrival_holds_the_target_and_changes_the_reversal_extremum() -> Result<()> {
+    let plan: Composition = serde_json::from_value(json!({"rail":{"sweep":197}}))?;
+    let score = plan.select(1, Some(1))?.winner.wire;
+    // With the full second this reversal would leave the arc (see regression below).
+    let mut graph = json!({"initial":"a","seconds":1,"redirect":"target","forms":{
+        "a":{"along_arc":{"start":[0.1,0]},"to":["b"]},
+        "b":{"to":["c"]},
+        "c":{"along_arc":{"start":[0.07,0]},"arrive":{"start":0.5}}
+    }});
+    let mut scene = Scene::from_formation(&score);
+    scene.set_forms(serde_json::from_value(graph.clone())?)?;
+    scene.select_form("b")?;
+    scene.advance(0.98);
+    scene.select_form("c")?;
+    scene.advance(0.5);
+    let done = scene.pose().clone();
+    scene.advance(0.5);
+    assert_eq!(*scene.pose(), done);
+    for invalid in [0., 1.1] {
+        graph["forms"]["c"]["arrive"]["start"] = invalid.into();
+        assert!(
+            scene
+                .set_forms(serde_json::from_value(graph.clone())?)
+                .is_err()
+        );
+        assert_eq!(scene.form_target(), Some("c"));
+    }
+    Ok(())
+}
+
+#[test]
+fn cast_preserves_declared_cover_while_the_other_cell_moves() -> Result<()> {
+    let plan: Composition = serde_json::from_value(json!({"split":{}}))?;
+    let mut layout: Value = serde_json::from_slice(&plan.select(15, Some(0))?.winner.config)?;
+    let mut inset = layout["children"][0].clone();
+    inset["id"] = "inset".into();
+    inset["offset"][2] = 0.1.into();
+    inset["scale"] = 0.1.into();
+    layout["children"].as_array_mut().unwrap().push(inset);
+    layout["relations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"cover":["inset","north"]}));
+    let score: Formation = serde_json::from_value(layout)?;
+    let mut scene = Scene::from_formation(&score);
+    let start = scene.pose().satellites.clone();
+    scene.set_forms(draw::Forms::cast(&score)?)?;
+    scene.select_form("rise")?;
+    scene.advance(0.75);
+    let current = &scene.pose().satellites;
+    assert_eq!(current[0], start[0]);
+    assert_eq!(current[2], start[2]);
+    assert_ne!(current[1], start[1]);
+    Ok(())
+}
+
+#[test]
 fn tiled_seat_folds_about_its_own_tangent_without_moving_the_shared_wall() -> Result<()> {
     let sample = draw::sample_for(7, Playback::Static)?;
     let score = Formation::parse(&sample.config)?;
