@@ -18,6 +18,8 @@ struct Form {
     #[serde(default)]
     offsets: BTreeMap<String, [f32; 4]>,
     #[serde(default)]
+    tangent_fold: BTreeMap<String, f32>,
+    #[serde(default)]
     along_arc: BTreeMap<String, [f32; 2]>,
     #[serde(default)]
     cell_tip: BTreeMap<String, [f32; 3]>,
@@ -137,6 +139,12 @@ impl Player {
             };
             for (seat, delta) in &form.offsets {
                 bind(seat, Joint::Offset, Vec4::from_array(*delta))?;
+            }
+            for (seat, &fold) in &form.tangent_fold {
+                let joint = relations::tangent(base, seat)
+                    .map_err(anyhow::Error::msg)
+                    .with_context(|| format!("form {name}: {seat}"))?;
+                bind(seat, joint, Vec4::new(0., 0., 0., fold))?;
             }
             for (seat, &[travel, fold]) in &form.along_arc {
                 let joint = relations::arc(base, seat)

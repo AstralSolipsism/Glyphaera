@@ -35,6 +35,9 @@ const INSTANCE_PLANES: usize = 48;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Joint {
     Offset,
+    Tangent {
+        axis: Vec2,
+    },
     Arc {
         hub: Vec2,
         sweep: f32,
@@ -442,6 +445,9 @@ impl Formation {
             let joint = joints.get(i).copied().flatten().unwrap_or(Joint::Offset);
             match joint {
                 Joint::Offset => local += extra.truncate(),
+                Joint::Tangent { axis: tangent } => {
+                    axis = Vec2::from_angle(bearing).rotate(tangent)
+                }
                 Joint::Arc { hub, sweep, .. } => {
                     let radial = Vec2::from_angle((extra.x * sweep).to_radians())
                         .rotate(local.truncate() - hub);

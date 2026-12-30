@@ -558,6 +558,40 @@ fn reject_binding(layout: Value, forms: Value, reason: &str) -> Result<()> {
 }
 
 #[test]
+fn tiled_seat_folds_about_its_own_tangent_without_moving_the_shared_wall() -> Result<()> {
+    let sample = draw::sample_for(7, Playback::Static)?;
+    let score = Formation::parse(&sample.config)?;
+    let mut scene = Scene::from_formation(&score);
+    let base = scene.pose().clone();
+    let graph = json!({"initial":"a","seconds":1,"redirect":"target","forms":{
+        "a":{"to":["b"]},"b":{"tangent_fold":{"0":14}}
+    }});
+    scene.set_forms(serde_json::from_value(graph)?)?;
+    scene.select_form("b")?;
+    scene.advance(1.);
+    let pose = scene.pose();
+    assert_eq!(pose.hinges, [0]);
+    assert_eq!(pose.satellites[1..], base.satellites[1..]);
+    assert_eq!(pose.instances, base.instances);
+    assert_eq!(pose.boundary, None);
+    let seat = pose.satellites[0];
+    assert_eq!(seat.center, base.satellites[0].center);
+    let radial = seat.center.truncate().normalize();
+    let rim = seat.point(radial * seat.radius);
+    assert!((rim.z + seat.radius * 14_f32.to_radians().sin()).abs() < 1e-6);
+    assert!(seat.point(radial.perp()).z.abs() < 1e-6);
+
+    let mut layout: Value = serde_json::from_slice(&sample.config)?;
+    layout["children"][0]["offset"] = json!([0, 0, 0]);
+    layout["relations"] = json!([]);
+    reject_binding(
+        layout,
+        json!({"a":{"tangent_fold":{"0":14}}}),
+        "radial direction",
+    )
+}
+
+#[test]
 fn cell_motion_requires_an_incircle_and_a_diameter() -> Result<()> {
     let plan: Composition = serde_json::from_value(json!({"split":{}}))?;
     let layout: Value = serde_json::from_slice(&plan.select(15, Some(0))?.winner.config)?;
