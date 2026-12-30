@@ -1,7 +1,7 @@
 mod ink;
 pub(crate) use ink::Ink;
 
-use super::{Parent, Pen, polar};
+use super::{Parent, Pen, detail_weight, fade_in, polar};
 use bevy::math::{Vec2, Vec4, Vec4Swizzles};
 use rig::{Circle, Disc, Drawing, Path, Pose, Shape};
 use std::f32::consts::{PI, TAU};
@@ -178,6 +178,7 @@ type Baseline<'a> = dyn Fn(f32) -> (Vec2, Vec2, Vec2) + 'a;
 
 #[derive(Default)]
 struct Stroke {
+    weight: f32,
     edges: Vec<[Vec2; 2]>,
     anchors: Vec<Disk>,
     gaps: Vec<(f32, f32)>,
@@ -189,17 +190,23 @@ impl Stroke {
             .paths
             .iter()
             .map(|p| {
-                if pixels < p.min_radius_px {
+                let weight = detail_weight(pixels, p.min_radius_px);
+                if weight == 0. {
                     Self::default()
                 } else {
-                    Self::sample(p, pose)
+                    Self {
+                        weight,
+                        ..Self::sample(p, pose)
+                    }
                 }
             })
             .collect();
         for (i, path) in drawing.paths.iter().enumerate() {
             if let Some(w) = &path.weave {
                 let (before, rest) = strokes.split_at_mut(i);
-                rest[0].weave(&mut before[w.with], w.gap);
+                // Close the underpass as its crossing disappears.
+                let gap = w.gap * rest[0].weight.min(before[w.with].weight);
+                rest[0].weave(&mut before[w.with], gap);
             }
         }
         strokes
@@ -382,6 +389,7 @@ impl Stroke {
             }
         }
         let mut stroke = Self {
+            weight: 1.,
             edges,
             anchors,
             gaps: Vec::new(),
@@ -786,7 +794,7 @@ impl Pen<'_> {
             {
                 let p = Vec2::from(center);
                 let r = p.distance(valley);
-                let alpha = clear(p, r);
+                let alpha = clear(p, r) * stroke.weight;
                 let size = r * d.radius;
                 let ink = legibility(r * pixels * 1.3);
                 if ink > 0. {
@@ -808,8 +816,8 @@ impl Pen<'_> {
             }
         }
         // The frame gives the baseline, direction of travel and outer lip.
-        let mut band = |rim: bool, length: f32, height: f32, at: &Baseline<'_>| {
-            let ink = legibility(height * pixels);
+        let mut band = |rim: bool, weight: f32, length: f32, height: f32, at: &Baseline<'_>| {
+            let ink = legibility(height * pixels) * weight;
             if height * pixels < 2. || length < 3. * height {
                 return;
             }
@@ -835,7 +843,7 @@ impl Pen<'_> {
             for n in 0..=steps {
                 let (p, _, lip) = at(n as f32 / steps as f32);
                 if let Some(prev) = last {
-                    mark(prev, lip, 0.72);
+                    mark(prev, lip, 0.72 * weight * fade_in(height * pixels, 2., 4.));
                 }
                 if ink > 0. && n % 2 == 0 && lip != p {
                     let h = if n % 10 == 0 { 0.32 } else { 0.16 };
@@ -885,7 +893,7 @@ impl Pen<'_> {
         };
         for (path, stroke) in drawing.paths.iter().zip(strokes) {
             if path.engrave && matches!(path.shape, Shape::Fold(_)) {
-                stroke.rim(|length, height, at| band(true, length, height, at));
+                stroke.rim(|length, height, at| band(true, stroke.weight, length, height, at));
             }
         }
         for rule in pose.formation.relations() {
@@ -900,7 +908,7 @@ impl Pen<'_> {
                     let height = 0.14 * radius;
                     let orbit = radius + height;
                     let span = sweep.to_radians().abs() * orbit;
-                    band(false, span, height, &|t| {
+                    band(false, 1., span, height, &|t| {
                         let up = Vec2::from_angle((start + sweep * t).to_radians());
                         // Draw the lip back to the seats at both open ends.
                         let taper = (t.min(1. - t) * span / (2. * height)).min(1.);
@@ -933,11 +941,17 @@ impl Pen<'_> {
                         // divided by the vertex distance is sin(half-angle).
                         let [left, right] = edge.map(|v| INSET * v.distance(center));
                         let length = a.distance(b) - left - right;
-                        band(false, length, INSET * disc.radius / d.radius, &|t| {
-                            let p = a + tangent * (left + length * t);
-                            let lip = edge[0].lerp(edge[1], t).lerp(center, 2. * INSET);
-                            (p, tangent, lip)
-                        });
+                        band(
+                            false,
+                            strokes[path].weight,
+                            length,
+                            INSET * disc.radius / d.radius,
+                            &|t| {
+                                let p = a + tangent * (left + length * t);
+                                let lip = edge[0].lerp(edge[1], t).lerp(center, 2. * INSET);
+                                (p, tangent, lip)
+                            },
+                        );
                     }
                 }
                 _ => {}
@@ -1056,12 +1070,25 @@ impl Pen<'_> {
         if drawing.border {
             if assemble {
                 self.channel(d, pose, 0.99, 0.055, BORDER_SLOT, &sockets);
-            } else if !drawing.wireframe && pixels >= 80. {
+            } else if !drawing.wireframe && pixels > 80. {
+                let border = detail_weight(pixels, 80.);
                 match self.style {
                     Some(rig::Style::Frost) => {
-                        self.inscription(d, super::RUNES, if pixels < 160. { 8 } else { 12 })
+                        let dense = detail_weight(pixels, 160.);
+                        for (count, weight) in [(8, 1. - dense), (12, dense)] {
+                            if weight > 0. {
+                                self.inscription(
+                                    Disc {
+                                        opacity: d.opacity * border * weight,
+                                        ..d
+                                    },
+                                    super::RUNES,
+                                    count,
+                                );
+                            }
+                        }
                     }
-                    Some(rig::Style::Amber) => self.lace(d, &self.sprites["scroll"], 1., 0.),
+                    Some(rig::Style::Amber) => self.lace(d, &self.sprites["scroll"], border, 0.),
                     None => (),
                 }
             }
@@ -1082,7 +1109,9 @@ impl Pen<'_> {
             self.edging(d, pose, &strokes, drawing, pixels, &holes);
         }
         let point = |xy: Vec2| d.point(xy * d.radius);
+        let visibility = self.visibility;
         for (stroke, path) in strokes.iter().zip(&drawing.paths) {
+            self.visibility = visibility.scaled(stroke.weight);
             let masks = Area::masks(path, &areas, &holes);
             let width = stroke_width(path, pixels, self.style.is_some() && !drawing.wireframe);
             stroke.visible(&masks, |a, b| {
@@ -1152,7 +1181,8 @@ impl Pen<'_> {
             }
         }
         for (&area, region) in areas.iter().zip(&drawing.regions) {
-            if pixels < region.min_radius_px {
+            self.visibility = visibility.scaled(detail_weight(pixels, region.min_radius_px));
+            if self.visibility.structure == 0. {
                 continue;
             }
             self.area(
@@ -1193,14 +1223,18 @@ impl Pen<'_> {
             }
             for (seat, key) in seats.into_iter().zip(&region.seals) {
                 self.area(d, seat, None, 0., false);
-                if drawing.wireframe || (self.style.is_some() && pixels * seat.radius < MIN_SEAL_PX)
-                {
+                let weight = if self.style.is_some() {
+                    detail_weight(pixels * seat.radius, MIN_SEAL_PX)
+                } else {
+                    1.
+                };
+                if drawing.wireframe || weight == 0. {
                     continue;
                 }
                 let center = seat.center * d.radius;
                 let angle = (seat.center - area.outer.center).to_angle();
                 let radius = seat.radius * d.radius * 0.7;
-                let alpha = opacity(seat.center, seat.radius);
+                let alpha = opacity(seat.center, seat.radius) * weight;
                 if region.reverse {
                     self.intaglio(
                         Disc {
@@ -1217,6 +1251,7 @@ impl Pen<'_> {
                 }
             }
         }
+        self.visibility = visibility;
         // A coplanar backing cuts all host ink, including the track and light.
         for socket in sockets {
             self.dial(socket, [super::PLATE, 0., 0., 0.]);
@@ -1384,7 +1419,7 @@ mod tests {
             let px = cam.pixel_radius(Vec2::from(size.map(|v| v as f32)));
             for path in &d.paths {
                 if let Shape::Star { center, .. } = path.shape
-                    && px >= path.min_radius_px
+                    && px > path.min_radius_px
                 {
                     let clip = cam.clip(Vec2::from(center).extend(0.));
                     let index = lights
@@ -1403,6 +1438,48 @@ mod tests {
                 sealed
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn projected_star_fades_with_its_light_before_the_cut_rim() -> anyhow::Result<()> {
+        let mut config = window();
+        config["style"] = "amber".into();
+        config["assembled"] = true.into();
+        config["rings"][0]["motif"]["drawing"] = json!({
+            "edging":"gate",
+            "regions":[{"outer":{"radius":0.9},"cut":{"radius":0.25},"min_radius_px":40}],
+            "paths":[{"shape":{"star":{"tips":5,"inner":0.5}}, "scale":0.6,
+                      "angle_deg":0,"width":2,"engrave":true,"min_radius_px":80}]
+        });
+        let mut pose = load(&serde_json::to_vec(&config)?)?
+            .formation
+            .initial_pose();
+        pose.yaw = 0.;
+        let mut batch = fixture_batch();
+        let mut sample = |height| {
+            let vertices = batch.build(&pose, [height, height]);
+            let weight = |kind| {
+                vertices
+                    .iter()
+                    .find(|v| v.params[0] == kind)
+                    .map_or(0., |v| v.visibility * v.ink[3])
+            };
+            let rim = vertices
+                .iter()
+                .find(|v| v.params[0] == REGION)
+                .map_or(0., |v| {
+                    assert!((v.params[3] - 0.25 / 0.9).abs() < 1e-6);
+                    v.visibility
+                });
+            (weight(0.), weight(super::super::FLARE), rim)
+        };
+        let (line, light, rim) = sample(222); // 89.91 px
+        assert!((0.48..0.51).contains(&line) && (line - light).abs() < 1e-5);
+        assert_eq!(rim, 1.);
+        assert_eq!(sample(180), (0., 0., 1.));
+        assert!((0.48..0.51).contains(&sample(111).2));
+        assert_eq!(sample(90), (0., 0., 0.));
         Ok(())
     }
 
@@ -2094,6 +2171,7 @@ mod tests {
 
     fn stroke(points: &[[f32; 2]]) -> Stroke {
         Stroke {
+            weight: 1.,
             edges: points
                 .windows(2)
                 .map(|p| [p[0].into(), p[1].into()])

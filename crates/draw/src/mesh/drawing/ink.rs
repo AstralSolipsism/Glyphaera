@@ -1,10 +1,10 @@
 //! Project the dressed drawing at poster scale without requiring an atlas or GPU.
 //! Tile values estimate ink area before depth sorting, texture sampling and bloom.
 use super::{
-    Area, BORDER_SCALE, BORDER_SLOT, Disk, MIN_SEAL_PX, Parent, Stroke, clearance, legibility,
-    polar, rail_channel, stroke_width,
+    Area, BORDER_SCALE, BORDER_SLOT, Disk, MIN_SEAL_PX, Stroke, clearance, detail_weight,
+    legibility, polar, rail_channel, stroke_width,
 };
-use crate::{Camera, POSTER_SIZE, mesh::MIN_INSTANCE_RADIUS_PX};
+use crate::{Camera, POSTER_SIZE, mesh::View};
 use bevy::math::Vec2;
 use rig::{Disc, Drawing, Motif, Pose, Shape};
 use std::f32::consts::TAU;
@@ -66,12 +66,7 @@ impl Ink {
             engraving: 0.,
             detached: 0.,
         };
-        ink.layer(
-            pose,
-            Camera::new(pose, POSTER_SIZE),
-            None,
-            pose.formation.assembled(),
-        );
+        ink.layer(View::root(pose, POSTER_SIZE));
         ink
     }
 
@@ -93,13 +88,19 @@ impl Ink {
         }
     }
 
-    fn layer(&mut self, pose: &Pose, camera: Camera, parent: Option<Parent>, assembled: bool) {
+    fn layer(&mut self, view: View) {
+        let View {
+            pose,
+            camera,
+            visibility,
+            ..
+        } = view;
         let size = Vec2::from(POSTER_SIZE.map(|n| n as f32));
         for (disc, motif) in pose.rings.iter().zip(pose.motifs()) {
             let Motif::Drawing(drawing) = motif else {
                 continue;
             };
-            self.drawing(pose, camera, *disc, drawing, parent, assembled);
+            self.drawing(view, *disc, drawing);
         }
         let seats = &pose.satellites[pose.formation.chains().count()..];
         for (child, &disc) in pose.formation.children().iter().zip(seats) {
@@ -108,34 +109,31 @@ impl Ink {
                 self.accent(
                     screen(mounted, Vec2::ZERO),
                     mounted.pixel_radius(size),
-                    disc.opacity,
+                    disc.opacity * visibility.detail,
                 );
             }
         }
-        for &(index, ref child) in &pose.instances {
-            let mounted = camera.mounted(pose.satellites[index]);
-            if mounted.pixel_radius(size) >= MIN_INSTANCE_RADIUS_PX {
-                self.layer(child, mounted, Some((pose, camera, index)), assembled);
-            }
+        for child in view.children(size) {
+            self.layer(child);
         }
     }
 
-    fn drawing(
-        &mut self,
-        pose: &Pose,
-        camera: Camera,
-        mut d: Disc,
-        drawing: &Drawing,
-        parent: Option<Parent>,
-        assembled: bool,
-    ) {
+    fn drawing(&mut self, view: View, mut d: Disc, drawing: &Drawing) {
+        let View {
+            pose,
+            camera,
+            parent,
+            assembled,
+            visibility,
+            ..
+        } = view;
         let size = Vec2::from(POSTER_SIZE.map(|n| n as f32));
         let styled = pose.formation.style().is_some() && !drawing.wireframe;
         let holes = super::hinges(pose, d);
         let scale = camera.mounted(d).pixel_radius(size);
         if drawing.border {
             if styled && assembled {
-                self.engraving += scale * legibility(scale * BORDER_SLOT);
+                self.engraving += scale * legibility(scale * BORDER_SLOT) * visibility.detail;
             }
             d.radius *= BORDER_SCALE;
         }
@@ -152,7 +150,7 @@ impl Ink {
             && assembled
             && let Some([outer, _, slot]) = rail_channel(drawing, &areas)
         {
-            self.engraving += pixels * outer * legibility(pixels * slot);
+            self.engraving += pixels * outer * legibility(pixels * slot) * visibility.detail;
         }
         let mut frame = Vec::new();
         for (stroke, path) in Stroke::trace(drawing, pose, pixels)
@@ -175,14 +173,15 @@ impl Ink {
                 frame.extend(stroke.edges.iter().map(|&[a, _]| point(a)));
             }
             let masks = Area::masks(path, &areas, &holes);
-            let width = stroke_width(path, pixels, styled);
+            let width = stroke_width(path, pixels, styled) * stroke.weight * visibility.structure;
             stroke.visible(&masks, |a, b| self.line(point(a), point(b), width));
         }
         if !frame.is_empty() {
             self.detached = self.detached.max(detachment(pose, camera, &frame));
         }
         for (area, region) in areas.iter().zip(&drawing.regions) {
-            if pixels < region.min_radius_px {
+            let weight = visibility.scaled(detail_weight(pixels, region.min_radius_px));
+            if weight.structure == 0. {
                 continue;
             }
             // Sample the two visible arcs of a circle difference, never the
@@ -197,7 +196,10 @@ impl Ink {
                             .is_none_or(|hole| p.distance(hole.center) >= hole.radius)
                     };
                     if visible {
-                        self.mark(point(p), TAU * pixels * disc.radius / 64.);
+                        self.mark(
+                            point(p),
+                            TAU * pixels * disc.radius * weight.structure / 64.,
+                        );
                     }
                 }
             };
@@ -211,9 +213,10 @@ impl Ink {
             let clear = assembled.then(|| clearance(camera, size, pose, d, false, parent));
             for seat in area.seats(region.seals.len()) {
                 let radius = pixels * seat.radius;
-                if radius >= MIN_SEAL_PX {
+                let seal = weight.detail * detail_weight(radius, MIN_SEAL_PX);
+                if seal > 0. {
                     let alpha = clear.as_ref().map_or(1., |f| f(seat.center, seat.radius));
-                    self.accent(point(seat.center), radius, alpha);
+                    self.accent(point(seat.center), radius, alpha * seal);
                 }
             }
         }

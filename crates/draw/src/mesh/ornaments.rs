@@ -543,9 +543,11 @@ impl Pen<'_> {
             self.tile(d, tile);
         }
         if let Some(seal) = &child.seal {
-            let rim = concentric(d, 0.88, 1.);
+            let mut rim = concentric(d, 0.88, 1.);
             if let Some(style) = self.style {
-                if self.camera.mounted(d).pixel_radius(self.size) >= 58. {
+                rim.opacity *=
+                    super::detail_weight(self.camera.mounted(d).pixel_radius(self.size), 58.);
+                if rim.opacity > 0. {
                     match style {
                         rig::Style::Amber => self.inscription(rim, LETTERS, 3),
                         rig::Style::Frost => self.inscription(rim, RUNES, 5),

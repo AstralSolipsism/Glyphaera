@@ -58,7 +58,7 @@ impl Renderer {
             label: Some("silver"),
             source: gpu::ShaderSource::Wgsl(SHADER.into()),
         });
-        let attributes = gpu::vertex_attr_array![0 => Float32x4, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4, 4 => Float32x2];
+        let attributes = gpu::vertex_attr_array![0 => Float32x4, 1 => Float32x2, 2 => Float32x4, 3 => Float32x4, 4 => Float32x2, 5 => Float32];
         let pipeline = device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
             label: None,
             layout: None,

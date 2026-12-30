@@ -5,6 +5,7 @@ struct Fragment {
     @location(2) @interpolate(flat) params: vec4f,
     @location(3) depth: f32,
     @location(4) local: vec2f,
+    @location(5) @interpolate(flat) visibility: f32,
 }
 
 @group(0) @binding(0) var page: texture_2d<f32>;
@@ -12,8 +13,9 @@ struct Fragment {
 
 @vertex
 fn vertex(@location(0) clip: vec4f, @location(1) uv: vec2f,
-          @location(2) ink: vec4f, @location(3) params: vec4f, @location(4) local: vec2f) -> Fragment {
-    return Fragment(clip,uv,ink,params,(1.-clip.w)*5.,local);
+          @location(2) ink: vec4f, @location(3) params: vec4f, @location(4) local: vec2f,
+          @location(5) visibility: f32) -> Fragment {
+    return Fragment(clip,uv,ink,params,(1.-clip.w)*5.,local,visibility);
 }
 
 const DARK = vec3f(4.,6.,11.) / 255.;
@@ -116,7 +118,10 @@ struct Paint {
 
 @fragment
 fn fragment(in:Fragment) -> Paint {
-    let ink = shade(in);
+    // Material alpha can encode wash or lunar phase. Fade only the final
+    // coverage, shared by both source-alpha blends.
+    var ink = shade(in);
+    ink.a *= in.visibility;
     return Paint(ink,vec4f(emission,ink.a));
 }
 

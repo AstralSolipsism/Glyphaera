@@ -40,8 +40,53 @@ pub(super) const SEALS: [&str; 10] = [
     "gate",
 ];
 const CRESTS: [&str; 4] = ["hound", "owl", "nest", "sphere"];
-// Below a 96 px diameter, retain the seat and its incident links.
+// Full-detail budget for generation, clearance and motion planning.
 pub(crate) const MIN_INSTANCE_RADIUS_PX: f32 = 48.;
+
+// Fade the existing engraving before its supporting lines. At zero the
+// parent still draws the original seat and routes, including any openings.
+fn fade_in(px: f32, start: f32, end: f32) -> f32 {
+    let t = ((px - start) / (end - start)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+#[derive(Clone, Copy)]
+struct Visibility {
+    structure: f32,
+    detail: f32,
+}
+
+impl Visibility {
+    const FULL: Self = Self {
+        structure: 1.,
+        detail: 1.,
+    };
+
+    fn scaled(self, weight: f32) -> Self {
+        Self {
+            structure: self.structure * weight,
+            detail: self.detail * weight,
+        }
+    }
+
+    fn mounted(self, px: f32) -> Self {
+        let skeleton = MIN_INSTANCE_RADIUS_PX * 0.5;
+        Self {
+            structure: self.structure * fade_in(px, MIN_SEAL_PX, skeleton),
+            detail: self.detail * fade_in(px, skeleton, MIN_INSTANCE_RADIUS_PX),
+        }
+    }
+}
+
+// Authored minima remain lower bounds. A zero minimum is unconditional.
+fn detail_weight(px: f32, minimum: f32) -> f32 {
+    if minimum == 0. {
+        1.
+    } else {
+        fade_in(px, minimum, minimum * 1.25)
+    }
+}
+
 const FLARE: f32 = 6.;
 const WATCH: f32 = 9.;
 const LUNATION: f32 = 10.;
@@ -158,6 +203,7 @@ pub struct Vertex {
     ink: [f32; 4],
     params: [f32; 4],
     local: [f32; 2],
+    visibility: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -221,6 +267,7 @@ fn partition(
     layers: &mut [Vec<Vertex>],
     ink: [f32; 4],
     params: [f32; 4],
+    visibility: f32,
 ) {
     let mut rank = 0;
     while let Some((splitter, rest)) = planes.split_first_mut() {
@@ -234,8 +281,22 @@ fn partition(
         match (near, far) {
             (true, true) => {
                 splitter.split(face);
-                partition(&splitter.back, rest, &mut layers[rank..], ink, params);
-                partition(&splitter.front, rest, &mut layers[rank + 2..], ink, params);
+                partition(
+                    &splitter.back,
+                    rest,
+                    &mut layers[rank..],
+                    ink,
+                    params,
+                    visibility,
+                );
+                partition(
+                    &splitter.front,
+                    rest,
+                    &mut layers[rank + 2..],
+                    ink,
+                    params,
+                    visibility,
+                );
                 return;
             }
             (true, false) => rank += 2,
@@ -251,6 +312,7 @@ fn partition(
             local: v.local.into(),
             ink,
             params,
+            visibility,
         }));
     }
 }
@@ -272,6 +334,34 @@ struct View<'a> {
     base: usize,
     assembled: bool,
     parent: Option<Parent<'a>>,
+    visibility: Visibility,
+}
+
+impl<'a> View<'a> {
+    fn root(pose: &'a Pose, size: [u32; 2]) -> Self {
+        Self {
+            pose,
+            camera: Camera::new(pose, size),
+            base: 0,
+            assembled: pose.formation.assembled(),
+            parent: None,
+            visibility: Visibility::FULL,
+        }
+    }
+
+    fn children(self, size: Vec2) -> impl Iterator<Item = Self> {
+        self.pose.instances.iter().filter_map(move |(seat, local)| {
+            let camera = self.camera.mounted(self.pose.satellites[*seat]);
+            let visibility = self.visibility.mounted(camera.pixel_radius(size));
+            (visibility.structure > 0.).then_some(Self {
+                pose: local,
+                camera,
+                visibility,
+                parent: Some((self.pose, self.camera, *seat)),
+                ..self
+            })
+        })
+    }
 }
 
 impl Batch {
@@ -289,13 +379,8 @@ impl Batch {
     // Collect all visible planes before emitting any faces. A foreground
     // sub-ring can cut a parent bridge or pass behind a sibling's plate.
     fn views<'a>(&mut self, pose: &'a Pose, size: [u32; 2]) -> Vec<View<'a>> {
-        let root = View {
-            pose,
-            camera: Camera::new(pose, size),
-            base: 0,
-            assembled: pose.formation.assembled() ^ self.assembled,
-            parent: None,
-        };
+        let mut root = View::root(pose, size);
+        root.assembled ^= self.assembled;
         let mut views = Vec::new();
         let count = self.collect(
             root,
@@ -339,20 +424,11 @@ impl Batch {
             plane.w += plane.z * splitter.bias;
             splitter.plane = plane;
         }
-        for (seat, local) in &pose.instances {
-            let mounted = camera.mounted(pose.satellites[*seat]);
-            if mounted.pixel_radius(size) >= MIN_INSTANCE_RADIUS_PX {
-                // The back ring rests on the seat when the score goes flat.
-                let seat_layer = first_layer + pose.rings.len() as isize;
-                let child = View {
-                    pose: local,
-                    camera: mounted,
-                    base: count,
-                    parent: view.assembled.then_some((pose, camera, *seat)),
-                    ..view
-                };
-                count = self.collect(child, views, size, seat_layer);
-            }
+        // The back ring rests on the seat when the score goes flat.
+        let seat_layer = first_layer + pose.rings.len() as isize;
+        for mut child in view.children(size) {
+            child.base = count;
+            count = self.collect(child, views, size, seat_layer);
         }
         count
     }
@@ -363,7 +439,8 @@ impl Batch {
         } = view;
         Pen {
             assembled: view.assembled,
-            parent: view.parent,
+            parent: view.parent.filter(|_| view.assembled),
+            visibility: view.visibility,
             ink_only: self.ink_only,
             base,
             camera,
@@ -496,6 +573,7 @@ impl Batch {
 
 struct Pen<'a> {
     parent: Option<Parent<'a>>,
+    visibility: Visibility,
     assembled: bool,
     ink_only: bool,
     base: usize,
@@ -809,6 +887,13 @@ impl Pen<'_> {
         alpha: f32,
         mut params: [f32; 4],
     ) {
+        let visibility = match params[0] {
+            5. | FLARE | 7. | 8. | INTAGLIO | CORONA => self.visibility.detail,
+            _ => self.visibility.structure,
+        };
+        if visibility == 0. {
+            return;
+        }
         // Light only the surviving strokes and MSDF coverage. The same
         // depth partition therefore masks the ink and its bloom source.
         if let Some(style) = self.style
@@ -839,6 +924,7 @@ impl Pen<'_> {
             self.layers,
             ink.extend(alpha).into(),
             params,
+            visibility,
         );
     }
 
