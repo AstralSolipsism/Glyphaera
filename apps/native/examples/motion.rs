@@ -1,6 +1,6 @@
 //! Export matching camera pairs, or record the loaded formation at 24 fps.
 use anyhow::{Context, Result};
-use draw::{Formation, POSTER_SIZE, Phase, Renderer, Scene};
+use draw::{Composition, Emphasis, Formation, POSTER_SIZE, Phase, Renderer, Scene};
 use std::{
     env, fs,
     io::{self, Write},
@@ -13,6 +13,43 @@ fn views(renderer: &mut Renderer, scene: &Scene) -> Result<[image::RgbaImage; 2]
     let front = native::capture(renderer, &pose, POSTER_SIZE)?;
     pose.yaw = 38_f32.to_radians();
     Ok([front, native::capture(renderer, &pose, POSTER_SIZE)?])
+}
+
+fn dress(
+    renderer: &mut Renderer,
+    dir: PathBuf,
+    mut args: impl Iterator<Item = String>,
+) -> Result<()> {
+    let seed = args.next().context("expected seed")?.parse()?;
+    let index = args.next().context("expected variant")?.parse()?;
+    let plan: Composition = serde_json::from_slice(&fs::read(
+        args.next().context("expected composition file")?,
+    )?)?;
+    anyhow::ensure!(args.next().is_none(), "expected --dress SEED VARIANT FILE");
+    let build = |mode| {
+        plan.select_with(seed, Some(index), Some(mode))
+            .map(|s| s.winner)
+    };
+    let trace = build(Emphasis::Trace)?;
+    let echo = build(Emphasis::Echo)?;
+    fs::create_dir(&dir)?;
+    let save = |renderer: &mut Renderer, name: &str, scene: &Scene| -> Result<()> {
+        let [front, side] = views(renderer, scene)?;
+        front.save(dir.join(format!("{name}.png")))?;
+        side.save(dir.join(format!("{name}-side.png")))?;
+        Ok(())
+    };
+    let trace_scene = Scene::from_formation(&Formation::parse(&trace.config)?);
+    let echo_scene = Scene::from_formation(&Formation::parse(&echo.config)?);
+    fs::write(dir.join("trace.json"), trace.config)?;
+    fs::write(dir.join("echo.json"), echo.config)?;
+    save(renderer, "trace", &trace_scene)?;
+    save(renderer, "echo", &echo_scene)?;
+    renderer.ink_only();
+    save(renderer, "wire", &Scene::from_formation(&trace.wire))?;
+    save(renderer, "trace-ink", &trace_scene)?;
+    save(renderer, "echo-ink", &echo_scene)?;
+    Ok(())
 }
 
 fn comparison(renderer: &mut Renderer, scene: &Scene) -> Result<[image::RgbaImage; 2]> {
@@ -66,6 +103,7 @@ fn main() -> Result<()> {
     match args.next().as_deref() {
         Some("--record") => return record(&mut renderer, &formation, false),
         Some("--compare") => return record(&mut renderer, &formation, true),
+        Some("--dress") => return dress(&mut renderer, root.join("dress"), args),
         Some("--ink") => {
             renderer.ink_only();
             let scene = native::still_with(Phase::New, &formation);
@@ -75,7 +113,9 @@ fn main() -> Result<()> {
             return Ok(());
         }
         None => (),
-        _ => anyhow::bail!("motion <pack-directory> [--record | --compare | --ink]"),
+        _ => anyhow::bail!(
+            "motion <pack-directory> [--record | --compare | --ink | --dress SEED VARIANT FILE]"
+        ),
     }
     let out = root.join("motions");
     fs::create_dir(&out)?;

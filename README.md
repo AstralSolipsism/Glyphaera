@@ -364,6 +364,22 @@ let scene = draw::Scene::from_formation(&formation);
 
 运行时编辑与预生成调用同一入口。改上顶点可将第一份输入改为 `{"split":{"tip":[0.36,0.85],"north":{"rail":{}}}}`，北舱内心、半径和局部开口随之重算。每次构建完整配置，成功后再替换静态场景。手改成品只改变写入的字段，提交前用 `draw::inspect` 检查旧挂点是否越壁或脱轨。连续演出沿用独立的形态接口。
 
+### 在同一骨架上换装
+
+沿用上节的两个目录和保存的构图。每个新建的 `dress/` 目录都含两份可直接加载的静态配置与十张同机位图。每组图有正面和 `-side` 侧面（38°），包括共用去饰图 `wire`、两案成品和各自关泛光的 `-ink` 图。
+
+```sh
+cargo build --locked -p native --example motion
+for name in cells arc; do
+  target/debug/examples/motion target/"$name" --dress 15 0 target/"$name"/samples/15-0/composition.json
+done
+```
+
+- 循线（`trace.json`）让同一枚印带着短铭文沿舱壁、弧外缘重复，弧末以盘印收尾。尖角向内退让，空舱盘留白。可用弧段变短时先收掉字带。
+- 对印（`echo.json`）压低舱壁和弧线的亮度，用同一枚印呼应两舱或弧首尾。两案都不在游标、中继空盘和已有子阵的盘上加印。定帧时盘印投影半径不足 8 px 就留空。
+
+`plan.select_with(15, Some(0), Some(draw::Emphasis::Trace))?` 可换成 `Emphasis::Echo`。省略指定方案时用原有的 `plan.select(15, Some(0))?`，由种子和变体决定。两案共用候选和图集，装饰不参与选案。成品保存实际盘印、槽缘用印（可选的 `drawing.edging`）和亮度，按原有的 `formation.json` 方式复用。旧档无此字段时沿用原貌。
+
 ### 单形态持续自转
 
 静态包可单独挂载 `draw::Rotation`。运动种子只决定周期和方向，不参与构图筛选。第一直属盘带动整组子阵，其他直属盘共用另一档速度。盘心、相机、桥端和局部构型保持原值。

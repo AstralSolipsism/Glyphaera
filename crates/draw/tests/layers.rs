@@ -115,3 +115,38 @@ fn rejected_edits_keep_the_current_scene() -> Result<()> {
     assert!(error.to_string().contains("below detail threshold"));
     Ok(())
 }
+
+#[test]
+fn a_short_arc_releases_its_seals_without_changing_the_other_cell() -> Result<()> {
+    let build = |sweep| -> Result<Value> {
+        let plan: Composition = serde_json::from_value(json!({
+            "split":{"north":{"rail":{"sweep":sweep}},"south":{"rail":{"sweep":-245}}}
+        }))?;
+        let sample = plan
+            .select_with(15, Some(0), Some(draw::Emphasis::Echo))?
+            .winner;
+        Ok(serde_json::from_slice(&sample.config)?)
+    };
+    let wide = build(240)?;
+    // The first plate still clears 0.06 locally, but the projected
+    // engraving would be smaller than 8 px inside this cell.
+    let short = build(55)?;
+    assert!(
+        short["formations"]["north"]["children"][0]["scale"]
+            .as_f64()
+            .unwrap()
+            > 0.06
+    );
+    let north = |v: &Value| {
+        v["formations"]["north"]["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|s| s.get("seal").is_some())
+            .count()
+    };
+    assert_eq!(north(&wide), 2);
+    assert_eq!(north(&short), 0);
+    assert_eq!(wide["formations"]["south"], short["formations"]["south"]);
+    Ok(())
+}
