@@ -156,14 +156,29 @@ mod tests {
             assert!((center.x + eye.radius[0] - 0.75).abs() < 1e-6);
             assert!((outer.outer.x[0] - outer.outer.radius[0] - 0.75).abs() < 1e-6);
             let narrow = build(half, 0.755, 0.3);
-            assert_eq!(narrow, build(half, 0.74, 0.3));
             assert!(narrow["paths"].as_array().unwrap().is_empty());
             assert!(narrow["regions"].as_array().unwrap().is_empty());
+            // Cross x = 0.75 from either side, far enough that a reversed
+            // cap would still clear the minimum drawing size.
+            assert_eq!(narrow, build(half, 0.65, 0.3));
+            assert_eq!(narrow, build(half, 1., 0.76));
             let reserved = build(half, 1., 0.72);
             assert_eq!(
                 &reserved["regions"].as_array().unwrap()[..],
                 &drawing["regions"].as_array().unwrap()[..1]
             );
+        }
+    }
+
+    #[test]
+    fn a_divided_cap_needs_two_distinct_rims_and_room_on_both_sides() {
+        let flank = |y| Some(Flank::new(Vec2::new(0.55, y), 0.2, 0.3));
+        let empty = score(vec![], vec![]);
+        // Coincident rims, then a narrow left half beside a roomy right half.
+        for left in [0.2, -0.005] {
+            let mut layout = empty.clone();
+            corner(&mut layout, Vec2::X, flank(left), flank(0.2), true);
+            assert_eq!(layout, empty);
         }
     }
 }

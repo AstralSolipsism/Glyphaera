@@ -935,12 +935,23 @@ fn mixed_gap_follows_two_seats_and_reuses_the_tiled_wall() -> Result<()> {
     let rig::Shape::Fold(spoke) = &old.paths[0].shape else {
         panic!()
     };
-    let axis = (Vec2::from(spoke[1]) - Vec2::from(spoke[0])).normalize();
+    let rig::Shape::Fold(border) = &new.paths[old.paths.len() + 2].shape else {
+        panic!()
+    };
     let regions = &new.regions[old.regions.len()..];
     for (k, sign) in [(0, -1.), (1, 1.)] {
         let rim = &regions[k].outer;
         let p = Vec2::new(rim.x[0], rim.y[0]);
-        assert!((axis.perp_dot(p) - sign * rim.radius[0]).abs() < 1e-6);
+        // Both circles lie on the outer side of the common tangent.
+        // Each contact must land on the segment, not its extension.
+        for (edge, side) in [(spoke, sign), (border, -1.)] {
+            let start = Vec2::from(edge[0]);
+            let span = Vec2::from(edge[1]) - start;
+            let axis = span.normalize();
+            let along = axis.dot(p - start);
+            assert!(along > 0. && along < span.length());
+            assert!((axis.perp_dot(p - start) - side * rim.radius[0]).abs() < 1e-6);
+        }
     }
     input["radial"]["gaps"] = true.into();
     input["radial"]["rim"][1] = 0.45.into();
