@@ -1,5 +1,7 @@
 //! Each operator owns its boundary and passes an inscribed unit frame to
 //! the requested seats. Only ordinary local drawings and relations are saved.
+mod band;
+
 use super::{
     composition::{circle, insert, insert_at, line, mount, offset_circle, path, polygon, score},
     quality::{self, Mount, Shortfall},
@@ -14,6 +16,8 @@ use serde_json::{Value, json};
 
 // Keep the clearance used by ordinary rail construction when refitting.
 const RAIL_FILL: f32 = 0.94;
+
+type Pair = [Option<Box<Composition>>; 2];
 
 /// Static construction input. Omitted children leave a seat for the dresser.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -33,6 +37,13 @@ pub enum Composition {
         mirror: bool,
         inset: Option<usize>,
         seats: Vec<Option<Box<Self>>>,
+    },
+    /// Two mounts per sector, from rim to hole. None opens the whole sector.
+    Band {
+        tiled: bool,
+        hole: f32,
+        rim: Vec<f32>,
+        seats: Vec<Option<Pair>>,
     },
     /// Repeat the parent split in the incircle's own directed frame.
     Inherit {
@@ -202,6 +213,10 @@ fn shared_sweep(lo: f32, hi: f32, phase: f32, rates: &[f32]) -> f32 {
 impl Composition {
     fn child(&mut self, id: &str) -> &mut Option<Box<Self>> {
         match (self, id) {
+            (Self::Band { seats, .. }, index) => {
+                let i = index.parse::<usize>().unwrap();
+                &mut seats[i / 2].as_mut().unwrap()[i % 2]
+            }
             (Self::Orbit { seats, .. }, index) => &mut seats[index.parse::<usize>().unwrap()],
             (Self::Split { north, .. } | Self::Inherit { north, .. }, "north") => north,
             (Self::Split { south, .. } | Self::Inherit { south, .. }, "south") => south,
@@ -304,7 +319,7 @@ impl Composition {
         }
     }
 
-    fn fractal(k: &[u8; 32]) -> Self {
+    pub(super) fn fractal(k: &[u8; 32]) -> Self {
         // Even the largest incircle contracts by sqrt(2)-1. A third
         // generation is below 48 px even at the poster's full half-height.
         fn repeat(depth: u8) -> Option<Box<Composition>> {
@@ -381,6 +396,15 @@ impl Composition {
             } => {
                 let layout = frame.orbit(axis, *mirror, *inset, seats)?;
                 Ok(("orbit", layout))
+            }
+            Self::Band {
+                tiled,
+                hole,
+                rim,
+                seats,
+            } => {
+                let layout = frame.band(axis, *tiled, *hole, rim, seats)?;
+                Ok((if *tiled { "tiling" } else { "packing" }, layout))
             }
             Self::Split { tip, north, south } => {
                 let top = Vec2::new((f32::from(k[5]) / 255. - 0.5) * 1.1, 0.8);
@@ -471,16 +495,10 @@ struct Frame<'a> {
 // may draw occupants. The original tree records locks and survives retries.
 pub(super) fn fit(
     key: &[u8; 32],
-    fractal: bool,
+    automatic: bool,
     plan: &mut Option<Composition>,
     log: &mut Vec<String>,
 ) -> Result<(&'static str, Value, Formation, Option<String>)> {
-    // A seed can supply a whole tree before fitting. Unlike a caller's
-    // explicit tree, its under-sized branches may still yield their seats.
-    let automatic = plan.is_none();
-    if automatic && fractal {
-        *plan = Some(Composition::fractal(key));
-    }
     let mut original = None;
     loop {
         let (name, mut layout) = build(key, plan)?;
