@@ -173,6 +173,7 @@ pub(crate) fn edges(path: &Path, pose: &Pose) -> Vec<[Vec2; 2]> {
     Stroke::sample(path, pose).edges
 }
 
+#[derive(Default)]
 struct Stroke {
     edges: Vec<[Vec2; 2]>,
     anchors: Vec<Disk>,
@@ -180,11 +181,17 @@ struct Stroke {
 }
 
 impl Stroke {
-    fn trace(drawing: &Drawing, pose: &Pose) -> Vec<Self> {
+    fn trace(drawing: &Drawing, pose: &Pose, pixels: f32) -> Vec<Self> {
         let mut strokes: Vec<_> = drawing
             .paths
             .iter()
-            .map(|p| Self::sample(p, pose))
+            .map(|p| {
+                if pixels < p.min_radius_px {
+                    Self::default()
+                } else {
+                    Self::sample(p, pose)
+                }
+            })
             .collect();
         for (i, path) in drawing.paths.iter().enumerate() {
             if let Some(w) = &path.weave {
@@ -296,13 +303,18 @@ impl Stroke {
                 let at = |p: [f32; 2]| axis.rotate(p.into());
                 edges.extend(points.windows(2).map(|p| [at(p[0]), at(p[1])]));
             }
-            Shape::Star { tips, inner } => {
+            Shape::Star {
+                center,
+                tips,
+                inner,
+            } => {
                 let n = *tips as usize * 2;
                 closed(n, &|i| {
-                    polar(
-                        angle + TAU * i as f32 / n as f32,
-                        if i % 2 == 0 { scale } else { scale * inner },
-                    )
+                    Vec2::from(*center)
+                        + polar(
+                            angle + TAU * i as f32 / n as f32,
+                            if i % 2 == 0 { scale } else { scale * inner },
+                        )
                 });
             }
             Shape::Rose { frequency } => {
@@ -973,7 +985,7 @@ impl Pen<'_> {
         if assemble && let Some([outer, ticks, slot]) = rail_channel(drawing, &areas) {
             self.channel(Disc { spin: 0., ..d }, pose, outer, ticks, slot, &sockets);
         }
-        let strokes = Stroke::trace(drawing, pose);
+        let strokes = Stroke::trace(drawing, pose, pixels);
         if assemble && let Some(key) = &drawing.edging {
             self.edging(d, pose, &strokes, key, pixels, &holes);
         }
@@ -1048,6 +1060,9 @@ impl Pen<'_> {
             }
         }
         for (&area, region) in areas.iter().zip(&drawing.regions) {
+            if pixels < region.min_radius_px {
+                continue;
+            }
             self.area(
                 d,
                 area.outer,
@@ -1253,7 +1268,7 @@ mod tests {
             .filter(|&(_, _, alpha)| alpha > 0.5)
             .collect();
         assert!(marks.len() >= 2);
-        let paths = Stroke::trace(drawing, &pose);
+        let paths = Stroke::trace(drawing, &pose, f32::INFINITY);
         for (i, &(p, r, _)) in marks.iter().enumerate() {
             let fits = pose.formation.relations().iter().any(|rule| {
                 let rig::Relation::Cell { seat, walls } = rule else {
@@ -1926,6 +1941,7 @@ mod tests {
 
     fn sample_scaled(scale: f32, shape: Shape) -> Stroke {
         let path = Path {
+            min_radius_px: 0.,
             shape,
             scale: [scale; 4],
             angle_deg: [0.; 4],
@@ -2001,6 +2017,7 @@ mod tests {
     fn changing_tooth_counts_keeps_pitch_contact_and_opposite_rotation() {
         for (driver, follower) in [(18, 30), (24, 19)] {
             let path = Path {
+                min_radius_px: 0.,
                 shape: Shape::Gears {
                     driver,
                     follower,
@@ -2213,7 +2230,7 @@ mod tests {
                 panic!()
             };
             let mut cuts = Vec::new();
-            for (i, stroke) in Stroke::trace(d, &pose).iter().enumerate() {
+            for (i, stroke) in Stroke::trace(d, &pose, f32::INFINITY).iter().enumerate() {
                 for (lo, hi) in &stroke.gaps {
                     let mid = (lo + hi) * 0.5;
                     let p = stroke

@@ -763,3 +763,44 @@ fn rerouting_one_socket_preserves_the_track_and_both_subarrays() -> Result<()> {
     assert_eq!(redirected.satellites, sample.wire.initial_pose().satellites);
     Ok(())
 }
+
+#[test]
+fn imprints_share_the_drawing_but_nested_orbits_still_need_space() -> Result<()> {
+    let orbit = |seat: Value| json!({"orbit":{"mirror":true,"seats":vec![seat;5]}});
+    let select =
+        |plan: Value| serde_json::from_value::<Composition>(plan)?.select(2072005, Some(2));
+    let base = orbit(json!("insert"));
+    let error = select(orbit(base.clone())).err().unwrap();
+    let reason = error.to_string();
+    assert!(reason.contains("at 0/0: 12.") && reason.ends_with(" < 48 px"));
+    let before = select(base)?.winner.wire.initial_pose();
+    let mut plan = orbit(json!({"imprint":{"sectors":5}}));
+    let sample = select(plan.clone())?.winner;
+    let pose = Formation::parse(&sample.config)?.initial_pose();
+    assert_eq!(pose.satellites, before.satellites);
+    assert!(pose.links().eq(before.links()));
+    assert_eq!(pose.instances.len(), 5);
+    for (_, child) in &pose.instances {
+        assert!(child.satellites.is_empty());
+        let Some(rig::Motif::Drawing(d)) = child.motifs().next() else {
+            unreachable!()
+        };
+        // The five largest off-centre circles contain smaller marks.
+        let mut rims: Vec<_> = d
+            .regions
+            .iter()
+            .map(|r| &r.outer)
+            .filter(|r| r.x[0] != 0. || r.y[0] != 0.)
+            .map(|r| r.radius[0])
+            .collect();
+        rims.sort_by(|a, b| b.total_cmp(a));
+        assert_eq!(rims.iter().take_while(|&&r| r == rims[0]).count(), 5);
+        assert!(rims.len() > 5);
+    }
+    plan["orbit"]["seats"][0]["imprint"]["gap"] = 2.into();
+    let edit = select(plan)?.winner.wire.initial_pose();
+    let wire = sample.wire.initial_pose();
+    assert_ne!(edit.instances[0], wire.instances[0]);
+    assert_eq!(edit.instances[1..], wire.instances[1..]);
+    Ok(())
+}

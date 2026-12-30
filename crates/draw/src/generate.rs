@@ -674,9 +674,16 @@ fn compose(k: &[u8; 32], playback: Playback, cluster: bool) -> Result<(&'static 
         } else {
             0.16 + f32::from(c % 23) * 0.01
         };
-        let child = (i != count - 1)
-            .then(|| subtree(i == 0, radius, [a, b, c]))
-            .transpose()?;
+        // Only an ordinary static leaf can trade its local star or knot
+        // for an imprint. Keep the focal group and seats with a core.
+        let child = if i == count - 1 {
+            None
+        } else if playback == Playback::Static && i > 0 && a & 1 == 0 && b % 4 == 1 {
+            let key = blake3::keyed_hash(k, &[i as u8]);
+            Some(composition::imprint(key.as_bytes(), axis, 3 + c % 6, None))
+        } else {
+            Some(subtree(i == 0, radius, [a, b, c])?)
+        };
         let seat = mount(&mut base, &node_id(i), at, radius, 0.06, child);
         let sign = if a & 2 == 0 { 1. } else { -1. };
         seat["speed"] = (sign * (0.08 + f32::from(c) * 0.001)).into();

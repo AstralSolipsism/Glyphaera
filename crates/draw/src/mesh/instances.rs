@@ -261,3 +261,70 @@ fn projection_keeps_the_minimum_size_but_culls_edge_on_and_rear_seats() {
         assert!(std::ptr::eq(views[1].pose, &pose.instances[1].1));
     }
 }
+
+#[test]
+fn automatic_imprints_replay_stars_on_their_off_center_rims() -> Result<()> {
+    // Rail occupant, radial material and a leaf of the zigzag cluster.
+    for (seed, seat) in [(1, "end"), (2076020, "0"), (2076022, "node2")] {
+        let sample = crate::sample_for(seed, crate::Playback::Static)?;
+        let pose = Formation::parse(&sample.config)?.initial_pose();
+        let index = pose.formation.seat_index(seat).unwrap();
+        let (_, local) = pose.instances.iter().find(|(i, _)| *i == index).unwrap();
+        let Some(Motif::Drawing(d)) = local.motifs().next() else {
+            panic!("expected an imprint at {seed}/{seat}");
+        };
+        let mut radii = Vec::new();
+        for rim in d.regions.iter().map(|r| &r.outer) {
+            let at = [rim.x[0], rim.y[0]];
+            if at == [0.; 2] {
+                continue;
+            }
+            radii.push(rim.radius[0]);
+            let star = d
+                .paths
+                .iter()
+                .find(|p| matches!(p.shape, rig::Shape::Star { center, .. } if center == at))
+                .unwrap();
+            let lines = edges(star, local);
+            let mean = lines.iter().map(|[a, _]| *a).sum::<Vec2>() / lines.len() as f32;
+            let tip = Vec2::from(at) + polar(star.angle_deg[0].to_radians(), star.scale[0]);
+            assert!(mean.abs_diff_eq(at.into(), 1e-6), "seed {seed}");
+            assert!(lines[0][0].abs_diff_eq(tip, 1e-6), "seed {seed}");
+        }
+        assert!(
+            radii.windows(2).any(|r| r[0] != r[1]),
+            "no nested marks for {seed}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn imprints_drop_fine_lines_then_rims_without_adding_planes() -> Result<()> {
+    let sample = crate::Composition::Imprint {
+        sectors: 6,
+        gap: None,
+    }
+    .select(15, Some(0))?
+    .winner;
+    let pose = sample.wire.initial_pose();
+    let mut batch = fixture_batch();
+    let mut counts = |size| {
+        let vertices = batch.build(&pose, size);
+        let rims = vertices
+            .iter()
+            .filter(|v| v.params[0] == drawing::REGION)
+            .count();
+        let lines = vertices.len() - rims;
+        assert_eq!(batch.planes.len(), 1);
+        (rims, lines)
+    };
+    let full = counts(POSTER_SIZE);
+    let medium = counts([336, 240]);
+    let small = counts([168, 120]);
+    assert_eq!(full.0, medium.0);
+    assert!(full.1 > medium.1 && medium.0 > small.0);
+    assert_eq!(medium.1, small.1);
+    assert_eq!(full, counts(POSTER_SIZE));
+    Ok(())
+}

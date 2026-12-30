@@ -155,7 +155,10 @@ impl Ink {
             self.engraving += pixels * outer * legibility(pixels * slot);
         }
         let mut frame = Vec::new();
-        for (stroke, path) in Stroke::trace(drawing, pose).iter().zip(&drawing.paths) {
+        for (stroke, path) in Stroke::trace(drawing, pose, pixels)
+            .iter()
+            .zip(&drawing.paths)
+        {
             if parent.is_none()
                 && styled
                 && matches!(
@@ -179,6 +182,9 @@ impl Ink {
             self.detached = self.detached.max(detachment(pose, camera, &frame));
         }
         for (area, region) in areas.iter().zip(&drawing.regions) {
+            if pixels < region.min_radius_px {
+                continue;
+            }
             // Sample the two visible arcs of a circle difference, never the
             // whole cutting circle (which can extend far beyond the frame).
             let mut rim = |disc: Disk, inside: bool| {
