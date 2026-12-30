@@ -161,6 +161,9 @@ pub async fn sample_batch_with(
             "variant":variant, "attempts":selection.trials.len(), "trials":selection.trials, "rejected":sample.rejected
         });
         if let Some(plan) = &sample.composition {
+            if !sample.adjustments.is_empty() {
+                report["adjustments"] = sample.adjustments.into();
+            }
             fs::write(
                 dir.join("composition.json"),
                 serde_json::to_vec_pretty(plan)?,

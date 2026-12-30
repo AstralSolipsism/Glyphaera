@@ -1,11 +1,19 @@
 //! Each operator owns its boundary and passes an inscribed unit frame to
 //! the requested seats. Only ordinary local drawings and relations are saved.
-use super::composition::{insert, line, mount, score};
-use crate::{POSTER_SIZE, geometry::spiral, mesh::MIN_INSTANCE_RADIUS_PX};
+use super::{
+    composition::{insert, line, mount, score},
+    quality::{self, Mount, Shortfall},
+};
+use crate::{
+    Camera, Formation, POSTER_SIZE, Playback, geometry::spiral, mesh::MIN_INSTANCE_RADIUS_PX,
+};
 use anyhow::{Result, ensure};
-use bevy::math::Vec2;
+use bevy::math::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+// Keep the clearance used by ordinary rail construction when refitting.
+const RAIL_FILL: f32 = 0.94;
 
 /// Static construction input. Omitted children leave a seat for the dresser.
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -32,7 +40,172 @@ pub enum Composition {
     },
 }
 
+impl Mount<'_> {
+    fn seat(&self) -> &rig::Child {
+        &self.parent.children()[self.index]
+    }
+
+    fn fit_sweep(&self, inner: &[Mount], needed: f32, adjusted: bool) -> Option<f32> {
+        let rig::Relation::OnArc { radius, sweep, .. } = self.parent.relations()[0] else {
+            unreachable!()
+        };
+        // Three equal steps and the remaining gap must each span a diameter.
+        let limit = (1. - radius) * RAIL_FILL;
+        let half_chord = needed.min(limit) / RAIL_FILL;
+        let step = 2. * (half_chord / radius).asin().to_degrees();
+        let (lo, hi) = (3. * step, 360. - step);
+        let mut fitted = sweep.clamp(lo, hi);
+        if needed >= limit {
+            // At full size allow one turn, then leave this interval fixed.
+            // Otherwise siblings could turn the same rail back and forth.
+            if adjusted && fitted == sweep {
+                return None;
+            }
+            // The whole branch turns around the hub. Express the deficient
+            // disc's center in this rail's frame at the full mount radius.
+            let local = inner.iter().fold(Vec2::ZERO, |p, m| {
+                Vec3::from(m.seat().offset).truncate() + m.seat().scale * p
+            });
+            let center = Vec3::from(self.seat().offset).truncate() + limit * local;
+            let rate = |i: usize| i as f32 / 3. - 0.5;
+            let phase = (center.to_angle() - self.toward_camera.to_angle()).to_degrees()
+                - sweep * rate(self.index);
+            // Directly mounted discs share the same radius and angular origin.
+            let rates: Vec<_> = self
+                .parent
+                .children()
+                .iter()
+                .enumerate()
+                .filter(|(i, seat)| {
+                    *i == self.index || (inner.is_empty() && seat.instance.is_some())
+                })
+                .map(|(i, _)| rate(i))
+                .collect();
+            fitted = shared_sweep(lo, hi, phase, &rates);
+        }
+        (fitted != sweep).then_some(fitted)
+    }
+}
+
+// At constant radius the smallest projection belongs to the plate nearest
+// the far side (180° from the camera). Maximize that angular clearance.
+fn shared_sweep(lo: f32, hi: f32, phase: f32, rates: &[f32]) -> f32 {
+    let clearance = |s: f32| {
+        rates
+            .iter()
+            .map(|r| ((phase + r * s).rem_euclid(360.) - 180.).abs())
+            .fold(180., f32::min)
+    };
+    let mut best = if clearance(lo) > clearance(hi) {
+        lo
+    } else {
+        hi
+    };
+    // Interior maxima occur at a stationary point or where two plates
+    // exchange depth order. In both cases their mean angle is k * 180°.
+    // Each seat turns by less than half a revolution across the interval.
+    for (i, a) in rates.iter().enumerate() {
+        for b in &rates[i..] {
+            let rate = (a + b) * 0.5;
+            if rate == 0. {
+                continue;
+            }
+            let mid = phase + rate * (lo + hi) * 0.5;
+            let s = ((mid / 180.).round() * 180. - phase) / rate;
+            if (lo..=hi).contains(&s) && clearance(s) > clearance(best) {
+                best = s;
+            }
+        }
+    }
+    best
+}
+
 impl Composition {
+    fn child(&mut self, id: &str) -> &mut Option<Box<Self>> {
+        match (self, id) {
+            (Self::Split { north, .. }, "north") => north,
+            (Self::Split { south, .. }, "south") => south,
+            (Self::Rail { start, .. }, "start") => start,
+            (Self::Rail { relay, .. }, "relay") => relay,
+            (Self::Rail { end, .. }, "end") => end,
+            _ => unreachable!("only mounted seats can request space"),
+        }
+    }
+
+    fn expand(&mut self, original: &mut Self, path: &[Mount], factor: f32) -> Option<String> {
+        let (mount, rest) = path.split_last()?;
+        let seat = mount.seat();
+        let child = self.child(&seat.id).as_deref_mut().unwrap();
+        let source = original.child(&seat.id).as_deref_mut().unwrap();
+        if let Some(change) = child.expand(source, rest, factor) {
+            return Some(format!("{}/{}", seat.id, change));
+        }
+
+        // Locks come from the input. A second child may need to enlarge
+        // the same boundary again until it reaches its limit.
+        let needed = seat.scale * factor;
+        match (self, original) {
+            (Self::Split { tip, .. }, Self::Split { tip: None, .. }) if seat.id == "north" => {
+                // A centered vertex yields the greatest inradius for a given
+                // height. Invert r = h / (1 + sqrt(1 + h²)) inside the unit disc.
+                let r = needed.min(std::f32::consts::SQRT_2 - 1.);
+                let h = 2. * r / (1. - r * r);
+                if *tip == Some([0., h]) {
+                    return None;
+                }
+                *tip = Some([0., h]);
+                Some(format!("tip=[0,{h}]"))
+            }
+            (Self::Rail { sweep, .. }, Self::Rail { sweep: None, .. }) => {
+                let fitted = mount.fit_sweep(rest, needed, sweep.is_some())?;
+                *sweep = Some(fitted);
+                Some(format!("sweep={fitted}"))
+            }
+            _ => None,
+        }
+    }
+
+    fn adjust(
+        &mut self,
+        original: &mut Self,
+        missing: Shortfall<'_>,
+        automatic: bool,
+    ) -> Result<String, String> {
+        let ids: Vec<_> = missing
+            .path
+            .iter()
+            .rev()
+            .map(|m| m.seat().id.as_str())
+            .collect();
+        let reason = format!(
+            "{}: {} px < {MIN_INSTANCE_RADIUS_PX} px",
+            ids.join("/"),
+            missing.pixels
+        );
+        // Leave one pixel for the perspective shift of the moving center.
+        // Reproject after each adjustment, even at the geometric limit.
+        let growth = (MIN_INSTANCE_RADIUS_PX + 1.) / missing.pixels;
+        if let Some(change) = self.expand(original, &missing.path, growth) {
+            return Ok(format!("{reason}, try {change}"));
+        }
+        if !automatic {
+            return Err(reason);
+        }
+        // Discard unsuccessful geometry changes, retain every other seed draw.
+        // A blank plate consumes no seal from the dressing stream.
+        let (last, parents) = ids.split_last().unwrap();
+        let mut parent = &mut *original;
+        for id in parents {
+            parent = parent.child(id).as_deref_mut().unwrap();
+        }
+        let removed = parent.child(last).replace(Box::new(Self::Blank)).unwrap();
+        self.clone_from(original);
+        Ok(format!(
+            "{reason}, no room, reset geometry and replace {} with blank",
+            json!(removed)
+        ))
+    }
+
     fn seeded(k: &[u8; 32]) -> Self {
         if k[0] & 16 == 0 {
             Self::Split {
@@ -140,7 +313,7 @@ impl Composition {
                             seats[i],
                             point,
                             -point.normalize().perp(),
-                            [room * 0.94, bare],
+                            [room * RAIL_FILL, bare],
                             plan,
                         )?;
                     } else {
@@ -159,6 +332,32 @@ struct Frame<'a> {
     key: &'a [u8; 32],
     // None when replaying an explicit tree, including all stops.
     pixels: Option<f32>,
+}
+
+// Rebuild from the same choices after each change. Only the initial build
+// may draw occupants. The original tree records locks and survives retries.
+pub(super) fn fit(
+    key: &[u8; 32],
+    plan: &mut Option<Composition>,
+    log: &mut Vec<String>,
+) -> Result<(&'static str, Value, Formation, Option<String>)> {
+    let automatic = plan.is_none();
+    let mut original = None;
+    loop {
+        let (name, mut layout) = build(key, plan)?;
+        layout["playback"] = json!(Playback::Static);
+        let wire = Formation::deserialize(&layout)?;
+        let pose = wire.initial_pose();
+        let Err(missing) = quality::readable(&pose, Camera::new(&pose, POSTER_SIZE)) else {
+            return Ok((name, layout, wire, None));
+        };
+        let current = plan.as_mut().unwrap();
+        let source = original.get_or_insert_with(|| current.clone());
+        match current.adjust(source, missing, automatic) {
+            Ok(record) => log.push(record),
+            Err(reason) => return Ok((name, layout, wire, Some(reason))),
+        }
+    }
 }
 
 pub(super) fn build(

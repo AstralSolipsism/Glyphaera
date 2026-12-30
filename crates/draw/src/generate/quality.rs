@@ -85,17 +85,38 @@ fn lunar_views(
 
 pub(super) const INK: f32 = 0.68;
 
-// Return the first seat that the renderer would collapse at poster size.
+pub(crate) struct Mount<'a> {
+    pub parent: &'a Formation,
+    pub index: usize,
+    pub toward_camera: Vec2,
+}
+
+pub(crate) struct Shortfall<'a> {
+    pub pixels: f32,
+    // Innermost first, so the nearest adjustable boundary gets first choice.
+    pub path: Vec<Mount<'a>>,
+}
+
 // Rotation and requested layers both require every mounted instance.
-pub(crate) fn readable(pose: &crate::Pose, camera: Camera) -> Result<(), usize> {
+pub(crate) fn readable(pose: &crate::Pose, camera: Camera) -> Result<(), Shortfall<'_>> {
     for (index, local) in &pose.instances {
         let mounted = camera.mounted(pose.satellites[*index]);
-        if mounted.pixel_radius(Vec2::from(POSTER_SIZE.map(|n| n as f32)))
-            >= crate::mesh::MIN_INSTANCE_RADIUS_PX
-        {
-            readable(local, mounted)?;
+        let pixels = mounted.pixel_radius(Vec2::from(POSTER_SIZE.map(|n| n as f32)));
+        let result = if pixels >= crate::mesh::MIN_INSTANCE_RADIUS_PX {
+            readable(local, mounted)
         } else {
-            return Err(*index);
+            Err(Shortfall {
+                pixels,
+                path: Vec::new(),
+            })
+        };
+        if let Err(mut missing) = result {
+            missing.path.push(Mount {
+                parent: &pose.formation,
+                index: *index,
+                toward_camera: -camera.w_gradient(),
+            });
+            return Err(missing);
         }
     }
     Ok(())
