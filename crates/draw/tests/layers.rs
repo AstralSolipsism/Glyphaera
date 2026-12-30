@@ -58,7 +58,7 @@ fn invalid_cluster_links_fail_even_when_the_ring_is_absent() {
 
 #[test]
 fn seeded_layers_replay_from_the_saved_choices() -> Result<()> {
-    for seed in [15, 320, 227, 1, 19, 40, 44, 58, 59, 80, 163] {
+    for seed in [15, 320, 227, 1, 7, 19, 40, 44, 46, 58, 59, 79, 80, 163, 218] {
         let auto = draw::sample_for(seed, Playback::Static)?;
         let plan: Composition = serde_json::from_value(json!(auto.composition))?;
         let exact = draw::select(seed, Playback::Static, Some(auto.index))?.winner;
@@ -71,6 +71,98 @@ fn seeded_layers_replay_from_the_saved_choices() -> Result<()> {
         inspect(&saved).unwrap();
         assert_eq!(Scene::from_formation(&saved).pose(), &saved.initial_pose());
     }
+    Ok(())
+}
+
+#[test]
+fn packing_and_tiling_share_the_opening_and_local_boundary() -> Result<()> {
+    let auto = draw::sample_for(218, Playback::Static)?;
+    assert_eq!(auto.distribution, "packing");
+    let mut plan = json!(auto.composition);
+    let build = |plan: &Value| -> Result<Pose> {
+        let input: Composition = serde_json::from_value(plan.clone())?;
+        Ok(input
+            .select(218, Some(auto.index))?
+            .winner
+            .wire
+            .initial_pose())
+    };
+    for tiled in [false, true] {
+        plan["band"]["tiled"] = tiled.into();
+        let before = build(&plan)?;
+        let mut edit = plan.clone();
+        edit["band"]["rim"][0] = 0.71.into();
+        let after = build(&edit)?;
+        assert_eq!(before.instances, after.instances);
+        for pose in [&before, &after] {
+            assert_eq!(pose.satellites.len(), 14);
+            for id in ["12", "13"] {
+                assert!(pose.formation.seat_index(id).is_none());
+            }
+            if tiled {
+                let walls = |id: &str| {
+                    pose.formation
+                        .relations()
+                        .iter()
+                        .find_map(|r| match r {
+                            Relation::Cell { seat, walls } if seat == id => Some(*walls),
+                            _ => None,
+                        })
+                        .unwrap()
+                };
+                assert_eq!(walls("0")[2], walls("1")[2]); // diagonal
+                assert_eq!(walls("14")[1], walls("1")[1]); // seam
+            } else {
+                for [a, b] in pose.satellites.as_chunks::<2>().0 {
+                    assert!(a.radius > b.radius);
+                    assert!((a.center.distance(b.center) - a.radius - b.radius).abs() < 1e-6);
+                    let hole = 0.235 * (std::f32::consts::PI / 8.).cos();
+                    assert!((b.center.length() - b.radius - hole).abs() < 1e-6);
+                }
+            }
+        }
+        for (i, seat) in before.formation.children().iter().enumerate() {
+            let touches = matches!(seat.id.as_str(), "0" | "1" | "14") || !tiled && seat.id == "15";
+            assert_eq!(before.satellites[i] != after.satellites[i], touches);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_small_hole_leaves_the_radial_walls_in_control() -> Result<()> {
+    let mut band = json!({"band":{"tiled":false, "hole":0.08, "rim":vec![1.;12],
+        "seats":vec![[Value::Null,Value::Null];12]}});
+    let plan: Composition = serde_json::from_value(band.clone())?;
+    let pose = plan.select(218, Some(2))?.winner.wire.initial_pose();
+    let discs = &pose.satellites;
+    for (i, a) in discs.iter().enumerate() {
+        let b = discs[(i + 2) % discs.len()];
+        assert!((a.center.distance(b.center) - a.radius - b.radius).abs() < 1e-6);
+    }
+    band["band"]["rim"][0] = 0.08.into();
+    let pinched: Composition = serde_json::from_value(band)?;
+    assert!(pinched.select(218, Some(2)).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_tight_band_yields_only_automatic_seats() -> Result<()> {
+    let sample = draw::sample_for(7, Playback::Static)?;
+    assert_eq!(sample.distribution, "tiling");
+    let mut plan = json!(sample.composition);
+    let seats = &mut plan["band"]["seats"];
+    assert_eq!(seats[0][0], "local");
+    assert_eq!(seats[1][0], "blank");
+    assert!(seats[2].is_null());
+    assert!(sample.adjustments[0].starts_with("2:"));
+    seats[1][0] = json!("insert");
+    let requested: Composition = serde_json::from_value(plan)?;
+    let err = requested.select(7, Some(sample.index)).err().unwrap();
+    assert!(
+        err.to_string()
+            .contains("no room for requested layer at 2:")
+    );
     Ok(())
 }
 
@@ -185,6 +277,74 @@ fn assert_nested_visible(pose: &Pose, branch: usize) {
         let diameter = |axis: Vec2| rim(axis) - rim(-axis);
         assert!(diameter(Vec2::X).perp_dot(diameter(Vec2::Y)).abs() >= 96. * 96.);
     }
+}
+
+#[test]
+fn inherited_cells_repeat_the_parent_maps_until_a_mount_is_too_small() -> Result<()> {
+    let sample = draw::sample_for(46, Playback::Static)?;
+    let root = sample.wire.initial_pose();
+    let north = &root.instances[0].1;
+    let south = &root.instances[1].1;
+    assert_eq!(north.instances.len(), 2);
+    assert_eq!(south.instances.len(), 1);
+    assert_nested_visible(&root, 0);
+    assert_nested_visible(&root, 1);
+    // Compare both similarities, including the turn from incenter to vertex.
+    let wall = |p: &Pose| {
+        let Some(rig::Motif::Drawing(d)) = p.motifs().next() else {
+            panic!()
+        };
+        let rig::Shape::Fold(points) = &d.paths[0].shape else {
+            panic!()
+        };
+        (Vec2::from(points[1]), Vec2::from(points[2]))
+    };
+    for (parent, child) in [(&root, north), (north, &north.instances[0].1)] {
+        let center = parent.satellites[0].center.truncate();
+        let (tip, chord) = wall(parent);
+        let axis = (tip - center).normalize();
+        assert!(axis.distance(wall(child).1) < 1e-6);
+        let turn = Vec2::from_angle(axis.to_angle() - chord.to_angle());
+        for (a, b) in parent.satellites.iter().zip(&child.satellites) {
+            assert_eq!(a.radius, b.radius);
+            assert!(
+                turn.rotate(a.center.truncate())
+                    .distance(b.center.truncate())
+                    < 1e-6
+            );
+        }
+    }
+    let mut plan = json!(sample.composition);
+    let stop = &mut plan["split"]["south"]["inherit"]["south"];
+    assert_eq!(stop, "blank");
+    assert!(sample.adjustments[0].contains("south/south"));
+    *stop = json!({"inherit":{}});
+    let locked: Composition = serde_json::from_value(plan)?;
+    let err = locked.select(46, Some(sample.index)).err().unwrap();
+    assert!(err.to_string().contains("south/south"));
+    Ok(())
+}
+
+#[test]
+fn refitting_an_inherited_mount_preserves_the_other_branch() -> Result<()> {
+    let base = draw::select(46, Playback::Static, Some(0))?.winner;
+    let mut plan = json!(base.composition);
+    plan["split"]["south"] = json!({"split":{"north":{"inherit":{}},"south":"blank"}});
+    let free: Composition = serde_json::from_value(plan.clone())?;
+    let fitted = free.select(46, Some(0))?.winner;
+    assert!(fitted.adjustments[0].contains("south/tip"));
+    let config = |data: &[u8]| serde_json::from_slice::<Value>(data).unwrap();
+    assert_eq!(
+        config(&base.config)["formations"]["north"],
+        config(&fitted.config)["formations"]["north"]
+    );
+    assert_nested_visible(&fitted.wire.initial_pose(), 1);
+
+    plan["split"]["south"] = json!({"rail":{"relay":{"inherit":{}}}});
+    let orphan: Composition = serde_json::from_value(plan)?;
+    let err = orphan.select(46, Some(0)).err().unwrap();
+    assert!(err.to_string().contains("parent split"));
+    Ok(())
 }
 
 #[test]

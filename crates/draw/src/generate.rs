@@ -173,12 +173,17 @@ fn search(
     let mut choice = [0];
     stream.clone().fill(&mut choice);
     let kind = choice[0] >> 4;
-    let orbit = kind == 5;
+    let preset: Option<fn(&[u8; 32]) -> Composition> = match choice[0] {
+        0x40..=0x47 => Some(Composition::fractal),
+        0x50..=0x5f => Some(Composition::orbit),
+        0x68..=0x6f => Some(Composition::band),
+        _ => None,
+    };
     let (layered, cluster) = match (playback, requested) {
         (Playback::Lunar, _) => (false, false),
         (_, Some(Composition::Cluster { .. })) => (false, true),
         (_, Some(_)) => (true, false),
-        (_, None) => (kind < 2 || orbit, (8..=10).contains(&kind)),
+        (_, None) => (kind < 2 || preset.is_some(), (8..=10).contains(&kind)),
     };
     let exact = indices.len() == 1;
     stream.set_position(indices.start as u64 * 32);
@@ -200,10 +205,15 @@ fn search(
             let mut composition = requested.cloned();
             let mut adjustments = Vec::new();
             let (distribution, mut layout, wire, shortage) = if layered {
-                if requested.is_none() && orbit {
-                    composition = Some(Composition::orbit(&key));
+                if let Some(make) = preset {
+                    composition.get_or_insert_with(|| make(&key));
                 }
-                layers::fit(&key, &mut composition, &mut adjustments)?
+                layers::fit(
+                    &key,
+                    requested.is_none(),
+                    &mut composition,
+                    &mut adjustments,
+                )?
             } else if playback == Playback::Static
                 && !cluster
                 && let Some((name, mut layout)) = composition::structure(kind, &key)
