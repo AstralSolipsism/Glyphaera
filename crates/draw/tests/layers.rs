@@ -1032,7 +1032,8 @@ fn a_plate_can_inherit_the_cell_below_instance_size_or_ask_for_more_room() -> Re
     let region = |path| sample.regions.iter().find(|r| r.path == path).unwrap();
     assert_eq!(region(north).selected, "inherit");
     assert!(region(north).budget_px < 48.);
-    assert_eq!(region("node1/north/ink/1").selected, "star");
+    let star = region("node1/north/ink/1");
+    assert_eq!(star.selected, "star");
     let tiny = region("node1/south/ink/0/0");
     assert!(tiny.budget_px < 8. && tiny.budget_strokes.unwrap() > 0);
     assert_eq!(tiny.available, ["stop"]);
@@ -1042,6 +1043,11 @@ fn a_plate_can_inherit_the_cell_below_instance_size_or_ask_for_more_room() -> Re
     let ink = &cell["children"][0]["etch"];
     assert_eq!(ink.as_array().unwrap().len(), 2);
     assert!(ink[0]["shape"]["fold"].is_array() && ink[1]["shape"]["star"].is_object());
+    // Each stroke disappears at 8 px in its own region, measured on the same plate.
+    assert_eq!(ink[0]["min_radius_px"], 8.0);
+    let star_scale = f64::from(star.budget_px / region(north).budget_px);
+    let cutoff = ink[1]["min_radius_px"].as_f64().unwrap();
+    assert!((cutoff * star_scale - 8.).abs() < 1e-5);
 
     let mut plan = json!(sample.composition);
     let mut edit = |value| -> Result<draw::Sample> {
@@ -1104,6 +1110,9 @@ fn etch_budgets_are_local_and_never_fill_an_open_plate() -> Result<()> {
             assert_eq!(rebuilt.config, sample.config);
         }
     }
+    let root: Composition = serde_json::from_value(json!({"etch":{"budget":12}}))?;
+    let error = root.select(80, Some(2)).err().unwrap();
+    assert_eq!(error.to_string(), "etch requires a parent seat");
     let mut invalid = original;
     invalid["children"][0]["face"] = json!({"annulus":{"inner":0.3}});
     assert!(serde_json::from_value::<Formation>(invalid).is_err());
