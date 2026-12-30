@@ -176,11 +176,15 @@ impl Frame<'_> {
             inv.check(&hole_vertices)?;
         }
         let mut paths = Vec::new();
-        let mut edge = |a, b| -> Result<_> {
-            paths.push(match inversion {
+        let mut edge = |a, b, rim: bool| -> Result<_> {
+            let mut path = match inversion {
                 Some(inv) => inv.edge(a, b)?,
                 None => line(&[a, b], 3.),
-            });
+            };
+            if rim {
+                path["engrave"] = true.into();
+            }
+            paths.push(path);
             Ok([paths.len() - 1, 0])
         };
         // One physical wall for both neighbors, including the wraparound seam.
@@ -193,7 +197,7 @@ impl Frame<'_> {
                         .into_iter()
                         .flatten()
                         .any(|s| matches!(s, Sector::Tile(_)));
-                wall.then(|| edge(hole_vertices[i], rays[i] * rim[i]))
+                wall.then(|| edge(hole_vertices[i], rays[i] * rim[i], false))
                     .transpose()
             })
             .collect::<Result<Vec<_>>>()?;
@@ -212,7 +216,8 @@ impl Frame<'_> {
                 hole_vertices[j],
                 hole_vertices[i],
             ];
-            let inner = edge(c, d)?;
+            // Inversion exchanges the two boundaries. Never dress the opening.
+            let inner = edge(c, d, inversion.is_some() && sector.is_some())?;
             let Some(sector) = sector else { continue };
             if let Sector::Arm { mirror, seat } = sector {
                 let (dir, reach, r, elbow) = arm(a, b, [rays[i], rays[j]], hub);
@@ -231,9 +236,9 @@ impl Frame<'_> {
                 continue;
             }
             let bisector = (rays[i] + rays[j]).normalize();
-            let outer = edge(a, b)?;
+            let outer = edge(a, b, inversion.is_none())?;
             let discs = if matches!(sector, Sector::Tile(_)) {
-                let diagonal = edge(a, c)?;
+                let diagonal = edge(a, c, false)?;
                 // Cell is a straight triangle contract, never bind it to arc chords.
                 if inversion.is_none() {
                     for (seat, walls) in [

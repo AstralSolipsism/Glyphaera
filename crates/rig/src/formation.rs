@@ -126,7 +126,7 @@ pub struct Drawing {
     pub wireframe: bool,
     /// Scale pigment and emission together without weakening an opaque mask.
     pub intensity: Option<f32>,
-    /// Positive seal repeated along the declared cell walls or open arc.
+    /// Positive seal for walls, open arcs, outer rims and star centres.
     pub edging: Option<String>,
     /// Reserve the outer fifth for a border, leaving the interior paths intact.
     #[serde(default)]
@@ -170,6 +170,9 @@ pub struct Region {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Path {
+    /// Use the drawing's edging seal on this outer fold or star centre.
+    #[serde(default)]
+    pub engrave: bool,
     /// Minimum projected radius of the containing drawing for this detail.
     #[serde(default)]
     pub min_radius_px: f32,
@@ -343,6 +346,7 @@ impl Drawing {
             };
             ensure!(
                 valid
+                    && (!path.engrave || matches!(path.shape, Shape::Fold(_) | Shape::Star { .. }))
                     && path.min_radius_px >= 0.
                     && path.width > 0.
                     && path.scale.iter().all(|&s| s > 0.)
