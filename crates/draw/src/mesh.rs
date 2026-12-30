@@ -170,6 +170,7 @@ fn validate_roles(formation: &rig::Formation) -> Result<()> {
             for key in drawing
                 .edging
                 .iter()
+                .chain(drawing.paths.iter().flat_map(|p| &p.seal))
                 .chain(drawing.regions.iter().flat_map(|r| &r.seals))
             {
                 ensure!(SEALS.contains(&key.as_str()), "not a seal: {key}");

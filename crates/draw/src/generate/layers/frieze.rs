@@ -19,7 +19,24 @@ pub enum Ornament {
 const MARK_RADIUS: f32 = 0.12;
 const FILL: f32 = 0.8;
 
+fn budget(depth: f32, pixels: f32) -> Result<(), f32> {
+    let half = depth * 0.5 * pixels;
+    (half >= mesh::MIN_SEAL_PX).then_some(()).ok_or(half)
+}
+
+fn rim(v: u8) -> f32 {
+    1. - 0.0005 * f32::from(v)
+}
+
 impl Ornament {
+    fn motif(v: u8) -> Self {
+        match v % 3 {
+            0 => Self::Script,
+            1 => Self::Braid(2 + v / 3 % 5),
+            _ => Self::Stars(2 + v / 3 % 4),
+        }
+    }
+
     fn depth(self, step: f32, outer: f32) -> f32 {
         match self {
             Self::Script => mesh::RIM_DEPTH,
@@ -34,16 +51,15 @@ impl Ornament {
     }
 }
 
-impl Composition {
-    pub(super) fn frieze(k: &[u8; 32], pixels: f32) -> Self {
-        // The lead motif sets the pitch before the number of mounts is known.
-        let motif = |v: u8| match v % 3 {
-            0 => Ornament::Script,
-            1 => Ornament::Braid(2 + v / 3 % 5),
-            _ => Ornament::Stars(2 + v / 3 % 4),
-        };
-        let lead = motif(k[5]);
-        let rim = |v: u8| 1. - 0.0005 * f32::from(v);
+// The lead motif sets the pitch before the number of mounts is known.
+pub(super) struct Lead {
+    ornament: Ornament,
+    count: usize,
+}
+
+impl Lead {
+    pub(super) fn new(k: &[u8; 32], pixels: f32) -> Result<Self, f32> {
+        let lead = Ornament::motif(k[5]);
         let outer = rim(k[9].max(k[10]));
         let pitch = match lead {
             Ornament::Script => mesh::RIM_LENGTH / (outer - mesh::RIM_DEPTH),
@@ -52,10 +68,15 @@ impl Composition {
             }
         };
         let n = ((TAU / pitch).floor() as usize).clamp(3, 8);
-        // A small mount can still take an ordinary radial partition.
-        if pixels * lead.depth(TAU / n as f32, outer) < 2. * mesh::MIN_SEAL_PX {
-            return Self::mixed(k);
-        }
+        budget(lead.depth(TAU / n as f32, outer), pixels)?;
+        Ok(Self {
+            ornament: lead,
+            count: n,
+        })
+    }
+
+    pub(super) fn compose(self, k: &[u8; 32]) -> Composition {
+        let n = self.count;
         let sectors = k[18..18 + n]
             .iter()
             .enumerate()
@@ -67,14 +88,18 @@ impl Composition {
                         _ => {}
                     }
                 }
-                let ornament = if i == 0 || v & 1 == 0 { lead } else { motif(v) };
+                let ornament = if i == 0 || v & 1 == 0 {
+                    self.ornament
+                } else {
+                    Ornament::motif(v)
+                };
                 Some(Sector::Frieze {
                     ornament: Some(ornament),
                     seat: None,
                 })
             })
             .collect();
-        Self::Radial {
+        Composition::Radial {
             gaps: false,
             hole: 0.18 + 0.0006 * f32::from(k[8]),
             rim: k[9..9 + n].iter().map(|&v| rim(v)).collect(),
@@ -116,7 +141,7 @@ impl Frame<'_> {
             // Leave half a strip for the rotating plate and its clearance.
             let reason = if depth > (outer - hole) * 0.5 {
                 Some("too narrow for plate clearance")
-            } else if self.pixels * depth < 2. * mesh::MIN_SEAL_PX {
+            } else if budget(depth, self.pixels).is_err() {
                 Some("below detail budget")
             } else {
                 None
@@ -173,20 +198,21 @@ impl Reservation {
         let radius = self.depth * 0.5;
         let orbit = self.outer - radius;
         let dir = |t| radial(self.axis, self.step, t);
-        if !matches!(self.ornament, Ornament::Braid(_)) && drawing["edging"].is_null() {
-            // Edging belongs to the whole drawing. Keep dormant rims dormant
-            // when a single panel asks for a seal under Echo.
-            for path in drawing["paths"].as_array_mut().unwrap() {
-                path.as_object_mut().unwrap().remove("engrave");
+        // Only Trace owns the walls. Otherwise bind the seal to this mark.
+        let local = drawing["edging"].is_null();
+        let engrave = |path: &mut Value| {
+            if local {
+                path["seal"] = seal.into();
+            } else {
+                path["engrave"] = true.into();
             }
-            drawing["edging"] = seal.into();
-        }
+        };
         match self.ornament {
-            Ornament::Script => drawing["paths"][self.arc]["engrave"] = true.into(),
+            Ornament::Script => engrave(&mut drawing["paths"][self.arc]),
             Ornament::Stars(n) => {
                 for i in 0..n {
                     let up = dir((f32::from(i) + 0.5) / f32::from(n));
-                    let [rim, star] = eye(
+                    let [rim, mut star] = eye(
                         up * orbit,
                         up,
                         radius,
@@ -195,6 +221,7 @@ impl Reservation {
                         5,
                         0.55,
                     );
+                    engrave(&mut star);
                     drawing["regions"].as_array_mut().unwrap().push(rim);
                     drawing["paths"].as_array_mut().unwrap().push(star);
                 }

@@ -792,10 +792,12 @@ impl Pen<'_> {
         pixels: f32,
         holes: &[Area],
     ) {
-        let Some(key) = &drawing.edging else { return };
+        if drawing.edging.is_none() && !drawing.paths.iter().any(|p| p.seal.is_some()) {
+            return;
+        }
         let clear = clearance(self.camera, self.size, pose, d, false, self.parent);
         for (path, stroke) in drawing.paths.iter().zip(strokes) {
-            if path.engrave
+            if let Some(key) = drawing.engraving(path)
                 && let Shape::Star { center, .. } = path.shape
                 && let Some(&[tip, valley]) = stroke.edges.first()
             {
@@ -823,7 +825,7 @@ impl Pen<'_> {
             }
         }
         // The frame gives the baseline, direction of travel and outer lip.
-        let mut band = |rim: bool, weight: f32, length: f32, height: f32, at: &Baseline<'_>| {
+        let mut band = |key: &str, rim, weight, length: f32, height: f32, at: &Baseline<'_>| {
             let ink = legibility(height * pixels) * weight;
             if height * pixels < 2. || length < 3. * height {
                 return;
@@ -899,10 +901,13 @@ impl Pen<'_> {
             }
         };
         for (path, stroke) in drawing.paths.iter().zip(strokes) {
-            if path.engrave && matches!(path.shape, Shape::Fold(_)) {
-                stroke.rim(|length, height, at| band(true, stroke.weight, length, height, at));
+            if let Some(key) = drawing.engraving(path)
+                && matches!(path.shape, Shape::Fold(_))
+            {
+                stroke.rim(|length, height, at| band(key, true, stroke.weight, length, height, at));
             }
         }
+        let Some(key) = &drawing.edging else { return };
         for rule in pose.formation.relations() {
             match rule {
                 rig::Relation::OnArc {
@@ -915,7 +920,7 @@ impl Pen<'_> {
                     let height = 0.14 * radius;
                     let orbit = radius + height;
                     let span = sweep.to_radians().abs() * orbit;
-                    band(false, 1., span, height, &|t| {
+                    band(key, false, 1., span, height, &|t| {
                         let up = Vec2::from_angle((start + sweep * t).to_radians());
                         // Draw the lip back to the seats at both open ends.
                         let taper = (t.min(1. - t) * span / (2. * height)).min(1.);
@@ -949,6 +954,7 @@ impl Pen<'_> {
                         let [left, right] = edge.map(|v| INSET * v.distance(center));
                         let length = a.distance(b) - left - right;
                         band(
+                            key,
                             false,
                             strokes[path].weight,
                             length,
@@ -1337,6 +1343,36 @@ mod tests {
         assert_eq!(seats.len(), 5);
         assert!(seats[..2].iter().all(|s| s.seal.is_some()));
         assert!(seats[2..].iter().all(|s| s.seal.is_none()));
+        Ok(())
+    }
+
+    #[test]
+    fn frieze_ink_leaves_the_opposite_cells_alone() -> anyhow::Result<()> {
+        let mut batch = fixture_batch();
+        for mode in [Emphasis::Echo, Emphasis::Trace] {
+            let mut render = |ornament: Value| -> anyhow::Result<_> {
+                let pose = dressed(
+                    json!({"radial":{"hole":0.21,"rim":vec![1.;5],"sectors":[
+                        {"frieze":{"ornament":ornament,"seat":"blank"}},
+                        null,{"tile":["blank","blank"]},null,null
+                    ]}}),
+                    mode,
+                )?;
+                batch.build(&pose, POSTER_SIZE);
+                let left = stamps(&batch, &pose, RUNES[0])
+                    .filter(|(p, _, alpha)| p.x < 0. && *alpha > 0.)
+                    .collect::<Vec<_>>();
+                let right = flares(&batch).iter().filter(|p| p.x > 0.).count();
+                Ok((left, right))
+            };
+            let (cells, bare) = render(Value::Null)?;
+            assert_eq!(cells.is_empty(), mode == Emphasis::Echo);
+            for ornament in [json!("script"), json!({"stars":3})] {
+                let (left, right) = render(ornament)?;
+                assert_eq!(left, cells, "{mode:?}");
+                assert!(right > bare);
+            }
+        }
         Ok(())
     }
 
@@ -2100,9 +2136,15 @@ mod tests {
         assert!(error.to_string().contains("not a seal: wing"));
 
         let fold = include_bytes!("../../../rig/drawings/fold.json").as_slice();
-        let mut polygon: Value = serde_json::from_slice(fold).unwrap();
-        polygon["rings"][0]["motif"]["drawing"]["paths"][0]["engrave"] = true.into();
-        assert!(load(&serde_json::to_vec(&polygon).unwrap()).is_err());
+        let mut drawing: Value = serde_json::from_slice(fold).unwrap();
+        drawing["rings"][0]["motif"]["drawing"]["paths"][3]["seal"] = "wing".into();
+        let error = load(&serde_json::to_vec(&drawing).unwrap()).err().unwrap();
+        assert!(error.to_string().contains("not a seal: wing"));
+        for (field, value) in [("engrave", json!(true)), ("seal", json!("gate"))] {
+            let mut polygon: Value = serde_json::from_slice(fold).unwrap();
+            polygon["rings"][0]["motif"]["drawing"]["paths"][0][field] = value;
+            assert!(load(&serde_json::to_vec(&polygon).unwrap()).is_err());
+        }
         let weave = include_bytes!("../../../rig/drawings/weave.json").as_slice();
         for (source, field, value) in [
             (fold, "", json!({})),
@@ -2281,6 +2323,7 @@ mod tests {
     fn sample_scaled(scale: f32, shape: Shape) -> Stroke {
         let path = Path {
             engrave: false,
+            seal: None,
             min_radius_px: 0.,
             shape,
             scale: [scale; 4],
@@ -2358,6 +2401,7 @@ mod tests {
         for (driver, follower) in [(18, 30), (24, 19)] {
             let path = Path {
                 engrave: false,
+                seal: None,
                 min_radius_px: 0.,
                 shape: Shape::Gears {
                     driver,

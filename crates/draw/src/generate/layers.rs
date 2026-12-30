@@ -388,7 +388,13 @@ impl Composition {
 
     // The same draw is available on any free disc. Only the root can
     // distribute an unbounded group, and only a cell can repeat its walls.
-    fn seeded(k: &[u8; 32], scope: Scope, pixels: f32) -> Option<Self> {
+    fn seeded(
+        k: &[u8; 32],
+        scope: Scope,
+        lead: Result<frieze::Lead, f32>,
+        path: &str,
+        log: &mut Vec<String>,
+    ) -> Option<Self> {
         Some(match (k[0], scope) {
             (0x40..=0x47, Scope::Root) => Self::fractal(k),
             (0x40..=0x47, Scope::Cell(_)) => Self::Inherit {
@@ -403,7 +409,16 @@ impl Composition {
             (0x68..=0x6f, _) => Self::band(k),
             // Share the radial draw. Keep non-radial candidate streams intact.
             (0xc0..=0xd7, _) => Self::mixed(k),
-            (0xd8..=0xdf, _) => Self::frieze(k, pixels),
+            (0xd8..=0xdf, _) => match lead {
+                Ok(lead) => lead.compose(k),
+                Err(half) => {
+                    log.push(format!(
+                        "{path}: frieze half-width {half:.2} px below detail budget ({} px), use mixed",
+                        crate::mesh::MIN_SEAL_PX
+                    ));
+                    Self::mixed(k)
+                }
+            },
             (0x20.., Scope::Root) => return None,
             (byte, _) if byte & 16 == 0 => Self::Split {
                 tip: None,
@@ -420,8 +435,9 @@ impl Composition {
         })
     }
 
-    pub(super) fn root(k: &[u8; 32]) -> Option<Self> {
-        Self::seeded(k, Scope::Root, POSTER_SIZE[1] as f32 * 0.5)
+    pub(super) fn root(k: &[u8; 32], log: &mut Vec<String>) -> Option<Self> {
+        let lead = frieze::Lead::new(k, POSTER_SIZE[1] as f32 * 0.5);
+        Self::seeded(k, Scope::Root, lead, "root", log)
     }
 
     fn imprint(draw: u8) -> Self {
@@ -429,21 +445,6 @@ impl Composition {
             sectors: 3 + draw % 6,
             gap: None,
         }
-    }
-
-    fn occupant(k: &[u8; 32], pixels: f32, scope: Scope) -> Option<Box<Self>> {
-        // Draw within the available radius. Tight seats stop more often,
-        // and below the renderer's minimum they can only be bare or sealed.
-        if pixels * f32::from(k[1]) / 256. < MIN_INSTANCE_RADIUS_PX {
-            // A missing orbit sector removes the arm and invalidates an inset.
-            return (matches!(scope, Scope::Arm) || k[0] & 1 != 0).then(|| Box::new(Self::Blank));
-        }
-        Some(Box::new(match k[0] & 3 {
-            0 => Self::Insert,
-            1 if k[2] & 1 != 0 => Self::imprint(k[3]),
-            1 => Self::Local,
-            _ => Self::seeded(k, scope, pixels)?,
-        }))
     }
 
     fn layer(&mut self, mut frame: Frame, axis: Vec2) -> Result<(&'static str, Value)> {
@@ -639,23 +640,29 @@ enum Scope {
 }
 
 impl Scope {
-    fn operations(self, pixels: f32, free: bool) -> &'static [&'static str] {
+    fn operations(self, pixels: f32, frieze: bool) -> &'static [&'static str] {
         const OPS: &[&str] = &[
-            "stop", "blank", "insert", "local", "imprint", "split", "rail", "orbit", "packing",
-            "tiling", "mixed", "frieze", "inherit",
+            "inherit", "stop", "blank", "insert", "local", "imprint", "split", "rail", "orbit",
+            "packing", "tiling", "mixed", "frieze",
         ];
-        // Shared material is already bound. Small mounts can only stop.
-        let first = usize::from(matches!(self, Self::Arm));
+        // Only a split cell can inherit. An arm must retain its plate.
+        let first = match self {
+            Self::Cell(_) => 0,
+            Self::Arm => 2,
+            _ => 1,
+        };
         if pixels < MIN_INSTANCE_RADIUS_PX {
-            &OPS[first..2]
-        } else if !free {
-            &[]
-        } else if matches!(self, Self::Cell(_)) {
-            OPS
+            &OPS[first.max(1)..3]
         } else {
-            &OPS[first..OPS.len() - 1]
+            &OPS[first..OPS.len() - usize::from(!frieze)]
         }
     }
+}
+
+#[derive(Default)]
+pub(super) struct Trace {
+    pub(super) regions: Vec<Region>,
+    pub(super) adjustments: Vec<String>,
 }
 
 pub(super) struct Frame<'a> {
@@ -663,7 +670,7 @@ pub(super) struct Frame<'a> {
     pixels: f32,
     path: &'a str,
     // Only the first automatic pass can make new choices.
-    trace: Option<&'a mut Vec<Region>>,
+    trace: Option<&'a mut Trace>,
     scope: Scope,
     reservations: &'a mut Vec<Reservation>,
 }
@@ -671,7 +678,7 @@ pub(super) struct Frame<'a> {
 fn static_layout(
     key: &[u8; 32],
     plan: &mut Composition,
-    trace: Option<&mut Vec<Region>>,
+    trace: Option<&mut Trace>,
     reservations: &mut Vec<Reservation>,
 ) -> Result<(&'static str, Value, Formation)> {
     let axis = Vec2::from_angle((f32::from(key[2]) / 255. - 0.5) * 1.2);
@@ -700,13 +707,13 @@ pub(super) fn fit(
     key: &[u8; 32],
     automatic: bool,
     current: &mut Composition,
-    log: &mut Vec<String>,
-    regions: &mut Vec<Region>,
+    trace: &mut Trace,
     reservations: &mut Vec<Reservation>,
 ) -> Result<(&'static str, Value, Formation, Option<String>)> {
     let mut original = None;
     let (name, mut layout, mut wire) =
-        static_layout(key, current, automatic.then_some(regions), reservations)?;
+        static_layout(key, current, automatic.then_some(trace), reservations)?;
+    let log = &mut trace.adjustments;
     'fit: loop {
         let mut pose = wire.initial_pose();
         if let Err(missing) = quality::readable(&pose, Camera::new(&pose, POSTER_SIZE)) {
@@ -919,6 +926,33 @@ impl Frame<'_> {
         Ok(layout)
     }
 
+    // Only the first automatic pass can fill a free seat or release a
+    // binding too small to render. Report the same budget used for the draw.
+    fn choose(&mut self, plan: &mut Option<Box<Composition>>) -> &'static [&'static str] {
+        let Some(trace) = &mut self.trace else {
+            return &[];
+        };
+        if plan.is_some() && self.pixels >= MIN_INSTANCE_RADIUS_PX {
+            return &[];
+        }
+        let k = self.key;
+        let lead = frieze::Lead::new(k, self.pixels);
+        let available = self.scope.operations(self.pixels, lead.is_ok());
+        let choice = if self.pixels * f32::from(k[1]) / 256. < MIN_INSTANCE_RADIUS_PX {
+            // A missing orbit sector removes the arm and invalidates an inset.
+            (matches!(self.scope, Scope::Arm) || k[0] & 1 != 0).then_some(Composition::Blank)
+        } else {
+            match k[0] & 3 {
+                0 => Some(Composition::Insert),
+                1 if k[2] & 1 != 0 => Some(Composition::imprint(k[3])),
+                1 => Some(Composition::Local),
+                _ => Composition::seeded(k, self.scope, lead, self.path, &mut trace.adjustments),
+            }
+        };
+        *plan = choice.map(Box::new);
+        available
+    }
+
     pub(super) fn place(
         &mut self,
         layout: &mut Value,
@@ -939,10 +973,15 @@ impl Frame<'_> {
         } else {
             format!("{}/{id}", self.path)
         };
-        let free = plan.is_none();
-        if self.trace.is_some() && (free || pixels < MIN_INSTANCE_RADIUS_PX) {
-            *plan = Composition::occupant(key.as_bytes(), pixels, self.scope);
-        }
+        let mut child = Frame {
+            key: key.as_bytes(),
+            pixels,
+            path: &path,
+            trace: self.trace.as_deref_mut(),
+            scope: self.scope,
+            reservations: self.reservations,
+        };
+        let available = child.choose(plan);
         let (selected, local) = match plan.as_deref_mut() {
             None => ("stop", None),
             Some(Composition::Blank) => ("blank", None),
@@ -955,21 +994,12 @@ impl Frame<'_> {
                 ("insert", Some(insert_at(self.key, angle)))
             }
             Some(node) => {
-                let child = Frame {
-                    key: key.as_bytes(),
-                    pixels,
-                    path: &path,
-                    trace: self.trace.as_deref_mut(),
-                    scope: self.scope,
-                    reservations: self.reservations,
-                };
                 let (name, drawing) = node.layer(child, direction)?;
                 (name, Some(drawing))
             }
         };
         if let Some(trace) = &mut self.trace {
-            let available = self.scope.operations(pixels, free);
-            trace.push(Region {
+            trace.regions.push(Region {
                 path,
                 budget_px: pixels,
                 available,
