@@ -962,3 +962,140 @@ fn mixed_gap_follows_two_seats_and_reuses_the_tiled_wall() -> Result<()> {
     assert!(after.ends_with(&regions[regions.len() - 4..]));
     Ok(())
 }
+
+#[test]
+fn inversion_preserves_contacts_and_turns_the_hole_into_the_outer_arc() -> Result<()> {
+    let source = draw::select(218, Playback::Static, Some(2))?.winner;
+    let mut input = json!(source.composition);
+    let original = source.wire.initial_pose();
+    for pair in input["band"]["seats"].as_array_mut().unwrap() {
+        if let Some(slots) = pair.as_array_mut() {
+            slots.reverse();
+        }
+    }
+    input["band"]["seats"][0][1] = json!({"split":{}});
+    for pole in [Vec2::ZERO, Vec2::new(0.018, 0.014)] {
+        input["band"]["inversion"] = json!({"pole":pole.to_array(), "radius":0.42});
+        let plan: Composition = serde_json::from_value(input.clone())?;
+        let sample = plan.select(218, Some(2))?.winner;
+        let pose = sample.wire.initial_pose();
+        assert_eq!(pose.instances.len(), 7);
+        assert_eq!(pose.satellites.len(), 14);
+        assert!(pose.formation.seat_index("12").is_none());
+        for [a, b] in pose.satellites.as_chunks::<2>().0 {
+            assert!(a.radius < b.radius);
+            assert!((a.center.distance(b.center) - a.radius - b.radius).abs() < 1e-6);
+        }
+        // The split diameter points at the mapped rim point of seat 1.
+        let back = |v: Vec2| pole + (v - pole) * (0.42_f32.powi(2) / v.distance_squared(pole));
+        let rig::Shape::Fold(diameter) = &drawing(&pose.instances[0].1).paths[1].shape else {
+            panic!()
+        };
+        let old = original.satellites[1];
+        let center = old.center.truncate();
+        let tip = back(center + center.normalize() * old.radius);
+        let axis = (tip - pose.satellites[1].center.truncate()).normalize();
+        assert!(axis.distance(diameter[1].into()) < 1e-5);
+
+        for (old, new) in original.satellites.iter().zip(&pose.satellites) {
+            for dir in [Vec2::X, Vec2::Y, -Vec2::X] {
+                let point = back(new.center.truncate() + dir * new.radius);
+                assert!((point.distance(old.center.truncate()) - old.radius).abs() < 1e-6);
+            }
+        }
+        let mut arcs = 0;
+        assert_eq!(drawing(&original).paths.len(), drawing(&pose).paths.len());
+        for (old, path) in drawing(&original).paths.iter().zip(&drawing(&pose).paths) {
+            let (rig::Shape::Fold(edge), rig::Shape::Fold(points)) = (&old.shape, &path.shape)
+            else {
+                panic!()
+            };
+            let [a, b] = [edge[0], edge[1]].map(Vec2::from);
+            assert!(back(points[0].into()).distance(a) < 1e-6);
+            assert!(back((*points.last().unwrap()).into()).distance(b) < 1e-6);
+            let axis = (b - a).normalize();
+            for &point in points {
+                let v = Vec2::from(point);
+                assert!(v.length() <= 1.);
+                assert!(axis.perp_dot(back(v) - a).abs() < 1e-5);
+            }
+            if a.length().max(b.length()) < 0.24 {
+                assert!(points.len() > 2);
+                arcs += 1;
+            }
+        }
+        assert_eq!(arcs, 8);
+    }
+    Ok(())
+}
+
+#[test]
+fn inversion_checks_arc_interiors_and_excludes_the_pole_before_projection() -> Result<()> {
+    let source = draw::select(218, Playback::Static, Some(2))?.winner;
+    let mut input = json!(source.composition);
+    let first = source.wire.initial_pose().satellites[0];
+    let pole = first.center.truncate() + first.radius * Vec2::X;
+    // R² / 0.235 fits at every vertex, but exceeds one at the edge midpoint.
+    for (pole, radius, reason) in [
+        ([0., 0.], 0.48, "outside unit disc"),
+        ([0.045, 0.035], 0.40, "outside unit disc"),
+        (pole.to_array(), 0.42, "inside the hole"),
+        ([0., 0.], 0., "degenerate inversion radius"),
+        ([0., 0.], 0.42, "no room for requested layer at 0:"),
+    ] {
+        input["band"]["inversion"] = json!({"pole":pole,"radius":radius});
+        let plan: Composition = serde_json::from_value(input.clone())?;
+        let err = plan.select(218, Some(2)).err().unwrap();
+        assert!(err.to_string().contains(reason), "{err}");
+    }
+
+    // The pole is only 0.00001611 from the actual hole edge of sector 6.
+    // Its rotated endpoints put the radius limit just below 0.003551326.
+    let near = |radius: f32| -> Result<Pose> {
+        let plan: Composition = serde_json::from_value(json!({"band":{
+            "hole":0.235, "rim":vec![0.9;8], "tiled":false,
+            "seats":[["blank","blank"],null,null,null,null,null,null,null],
+            "inversion":{"pole":[0.009139369,-0.2169031],"radius":radius}
+        }}))?;
+        Ok(plan.select(218, Some(2))?.winner.wire.initial_pose())
+    };
+    for radius in [0.0035535892, 0.003551326] {
+        let err = near(radius).unwrap_err().to_string();
+        assert!(err.contains("inverted boundary outside unit disc"), "{err}");
+    }
+    let inside = near(0.0035513)?;
+    let mut reach = 0.0_f64;
+    for path in &drawing(&inside).paths {
+        let rig::Shape::Fold(points) = &path.shape else {
+            panic!()
+        };
+        for &pt in points {
+            let r = Vec2::from(pt).as_dvec2().length();
+            assert!(r <= 1., "outside unit disc: {r}");
+            reach = reach.max(r);
+        }
+    }
+    assert!(reach > 0.9999);
+    Ok(())
+}
+
+#[test]
+fn seeded_inversion_reaches_nested_bands_and_replays_after_local_fallback() -> Result<()> {
+    let nested = draw::select(47, Playback::Static, Some(0))?.winner;
+    assert!(json!(nested.composition)["split"]["south"]["band"]["inversion"].is_object());
+    let sample = draw::select(381, Playback::Static, Some(0))?.winner;
+    let plan: Composition = serde_json::from_value(json!(sample.composition))?;
+    assert!(matches!(
+        &plan,
+        Composition::Band {
+            tiled: true,
+            inversion: Some(_),
+            ..
+        }
+    ));
+    assert!(sample.wire.relations().is_empty());
+    assert_eq!(sample.adjustments.len(), 5);
+    assert_eq!(sample.wire.initial_pose().instances.len(), 1);
+    assert_eq!(plan.select(381, Some(0))?.winner.config, sample.config);
+    Ok(())
+}

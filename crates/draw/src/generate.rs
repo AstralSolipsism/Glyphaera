@@ -9,7 +9,7 @@ use composition::{
 };
 pub use composition::{dress, motions, studies, wireframes};
 pub use diagnostics::{Rating, compare};
-pub use layers::{Composition, Sector};
+pub use layers::{Composition, Inversion, Sector};
 pub use quality::inspect;
 
 use crate::{Camera, Formation, POSTER_SIZE, Phase, Playback, Style, geometry::spiral, mesh};
@@ -176,7 +176,7 @@ fn search(
     let preset: Option<fn(&[u8; 32]) -> Composition> = match choice[0] {
         0x40..=0x47 => Some(Composition::fractal),
         0x50..=0x5f => Some(Composition::orbit),
-        0x68..=0x6f => Some(Composition::band),
+        byte if Composition::BAND.contains(&byte) => Some(Composition::band),
         _ => None,
     };
     let (layered, cluster) = match (playback, requested) {
