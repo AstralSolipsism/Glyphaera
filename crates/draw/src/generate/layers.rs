@@ -1,7 +1,7 @@
 //! Each operator owns its boundary and passes an inscribed unit frame to
 //! the requested seats. Only ordinary local drawings and relations are saved.
 use super::{
-    composition::{insert, line, mount, score},
+    composition::{circle, insert, insert_at, line, mount, offset_circle, path, polygon, score},
     quality::{self, Mount, Shortfall},
 };
 use crate::{
@@ -27,6 +27,13 @@ pub enum Composition {
     Local,
     /// Reserve the plate without a drawing or a seal.
     Blank,
+    /// One radial sector per entry. A vacant sector keeps its angular address.
+    Orbit {
+        #[serde(default)]
+        mirror: bool,
+        inset: Option<usize>,
+        seats: Vec<Option<Box<Self>>>,
+    },
     Split {
         /// Upper vertex in the chord frame, before rotation.
         tip: Option<[f32; 2]>,
@@ -42,6 +49,11 @@ pub enum Composition {
         relay: Option<Box<Self>>,
         end: Option<Box<Self>>,
     },
+}
+
+fn socket(from: &str, to: &str, start: impl Serialize) -> Value {
+    json!({"from":from,"to":to,"power":"always",
+        "route":{"beam":{"gauge":0.035,"rim":[start,1]}}})
 }
 
 // Grow a graph over the existing mounts. Each new seat may start a
@@ -90,8 +102,7 @@ pub(super) fn connect(key: &[u8; 32], layout: &Value, rail: bool) -> Result<Vec<
                 if !rail {
                     trunk = Some((links.len(), other.scale / span, gap / span));
                 }
-                links.push(json!({"from":other.id,"to":seat.id,"power":"always",
-                    "route":{"beam":{"gauge":0.035,"rim":[1,1]}}}));
+                links.push(socket(&other.id, &seat.id, 1));
             }
         };
         let first = usize::from(a) % i;
@@ -186,6 +197,7 @@ fn shared_sweep(lo: f32, hi: f32, phase: f32, rates: &[f32]) -> f32 {
 impl Composition {
     fn child(&mut self, id: &str) -> &mut Option<Box<Self>> {
         match (self, id) {
+            (Self::Orbit { seats, .. }, index) => &mut seats[index.parse::<usize>().unwrap()],
             (Self::Split { north, .. }, "north") => north,
             (Self::Split { south, .. }, "south") => south,
             (Self::Rail { start, .. }, "start") => start,
@@ -269,6 +281,24 @@ impl Composition {
         ))
     }
 
+    pub(super) fn orbit(k: &[u8; 32]) -> Self {
+        let count = 3 + usize::from(k[5] % 6);
+        let mut seats = vec![Some(Box::new(Self::Insert)); count];
+        let i = usize::from(k[6]) % count;
+        let mut inset = None;
+        match k[7] % 4 {
+            1 => inset = Some(i),
+            2 => seats[i] = None,
+            3 => seats[i] = Some(Box::new(Self::Local)),
+            _ => {}
+        }
+        Self::Orbit {
+            mirror: k[8] & 1 != 0,
+            inset,
+            seats,
+        }
+    }
+
     fn seeded(k: &[u8; 32]) -> Self {
         if k[0] & 16 == 0 {
             Self::Split {
@@ -307,6 +337,14 @@ impl Composition {
             Self::Insert => Ok(("insert", insert(k))),
             Self::Local => Ok(("local", super::local(k[3] % 8, 4 + k[4] % 6, false))),
             Self::Blank => anyhow::bail!("blank requires a parent seat"),
+            Self::Orbit {
+                mirror,
+                inset,
+                seats,
+            } => {
+                let layout = frame.orbit(axis, *mirror, *inset, seats)?;
+                Ok(("orbit", layout))
+            }
             Self::Split { tip, north, south } => {
                 let top = Vec2::new((f32::from(k[5]) / 255. - 0.5) * 1.1, 0.8);
                 // A mirrored pair shares the original draw, not subsequent tip edits.
@@ -443,6 +481,72 @@ pub(super) fn build(
 }
 
 impl Frame<'_> {
+    fn orbit(
+        &self,
+        axis: Vec2,
+        mirror: bool,
+        inset: Option<usize>,
+        seats: &mut [Option<Box<Composition>>],
+    ) -> Result<Value> {
+        let n = seats.len();
+        ensure!((2..=8).contains(&n), "orbit requires 2 to 8 sectors");
+        if let Some(i) = inset {
+            ensure!(
+                i < n && seats[i].is_some(),
+                "inset requires an occupied sector"
+            );
+        }
+        let half = std::f32::consts::PI / n as f32;
+        let angle = axis.to_angle().to_degrees();
+        let hub = 0.27;
+        let mut layout = score(
+            vec![circle(hub), circle(0.24), circle(0.065)],
+            vec![
+                polygon(2 * n as u8, 0.22, angle),
+                path(
+                    json!({"petals":{"lobes":2*n,"inner":0.42}}),
+                    0.22,
+                    angle,
+                    2.4,
+                ),
+            ],
+        );
+        let elbow = Vec2::from_angle(half * 0.54) * 0.42;
+        let pair = [("left", elbow), ("right", Vec2::new(elbow.x, -elbow.y))];
+        let mut links = Vec::new();
+        for (i, plan) in seats.iter_mut().enumerate() {
+            if plan.is_none() {
+                continue;
+            }
+            let id = i.to_string();
+            let radial = axis.rotate(Vec2::from_angle(2. * half * i as f32));
+            let at = radial * if inset == Some(i) { 0.66 } else { 0.79 };
+            // Shared inserts use the parent's material in a rotated frame.
+            // Independent branches still draw from their own seat address.
+            let radius = 0.18;
+            if matches!(plan.as_deref(), Some(Composition::Insert)) {
+                let disc = insert_at(self.key, radial.to_angle().to_degrees());
+                mount(&mut layout, &id, at, radius, 0., Some(disc));
+            } else {
+                self.place(&mut layout, &id, at, radial, [radius; 2], plan)?;
+            }
+            layout["rings"][0]["motif"]["drawing"]["regions"]
+                .as_array_mut()
+                .unwrap()
+                .push(offset_circle(at, 0.20));
+
+            // Reflect the elbow and both incident beams in this sector's axis.
+            for &(side, point) in &pair[..=usize::from(mirror)] {
+                let joint = format!("{side}{i}");
+                mount(&mut layout, &joint, radial.rotate(point), 0.045, 0., None);
+                links.push(socket("base", &joint, hub));
+                links.push(socket(&joint, &id, 1));
+            }
+        }
+        layout["links"] = links.into();
+        Ok(layout)
+    }
+
     fn place(
         &self,
         layout: &mut Value,

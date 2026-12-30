@@ -99,42 +99,50 @@ pub(super) fn chain<const N: usize>(
 }
 
 pub(super) fn dial(count: u8) -> Value {
+    dial_at(count, 0.)
+}
+
+fn dial_at(count: u8, angle: f32) -> Value {
     let paths = (0..count)
         .map(|i| {
-            let axis = Vec2::from_angle(TAU * f32::from(i) / f32::from(count));
+            let axis = Vec2::from_angle(angle.to_radians() + TAU * f32::from(i) / f32::from(count));
             line(&[axis * 0.36, axis * 0.85], 1.6)
         })
         .chain([
-            polygon(count, 0.75, 0.),
-            polygon(count, 0.48, 180. / f32::from(count)),
+            polygon(count, 0.75, angle),
+            polygon(count, 0.48, angle + 180. / f32::from(count)),
         ])
         .collect();
     score([0.96, 0.85, 0.36, 0.23].map(circle).into(), paths)
 }
 
-fn strand(k: &[u8; 32]) -> Value {
+fn strand(k: &[u8; 32], angle: f32) -> Value {
     score(
         vec![],
         vec![path(
             json!({"knot":{"lobes":3 + 2 * (k[1] % 3),"inner":0.34,"gap":0.045}}),
             0.92,
-            f32::from(k[2] % 60),
+            angle + f32::from(k[2] % 60),
             7.,
         )],
     )
 }
 
 pub(super) fn insert(k: &[u8; 32]) -> Value {
+    insert_at(k, 0.)
+}
+
+pub(super) fn insert_at(k: &[u8; 32], angle: f32) -> Value {
     if k[4] & 1 == 0 {
-        dial(6 + k[3] % 5)
+        dial_at(6 + k[3] % 5, angle)
     } else {
-        strand(k)
+        strand(k, angle)
     }
 }
 
 pub(super) fn structure(kind: u8, k: &[u8; 32]) -> Option<(&'static str, Value)> {
     match kind {
-        2 => Some(("strand", strand(k))),
+        2 => Some(("strand", strand(k, 0.))),
         3 => {
             let mut layout = dial(8);
             let shell = 0.44 + f32::from(k[1] % 8) * 0.01;
