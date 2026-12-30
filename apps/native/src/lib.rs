@@ -116,6 +116,21 @@ pub async fn sample_batch(
     variant: Option<usize>,
     diagnostics: bool,
 ) -> Result<()> {
+    sample_batch_with(root, seeds, playback, variant, diagnostics, None).await
+}
+
+pub async fn sample_batch_with(
+    root: &Path,
+    seeds: std::ops::RangeInclusive<u64>,
+    playback: Playback,
+    variant: Option<usize>,
+    diagnostics: bool,
+    composition: Option<&draw::Composition>,
+) -> Result<()> {
+    anyhow::ensure!(
+        composition.is_none() || playback == Playback::Static,
+        "--composition requires --static"
+    );
     let mut renderer = Renderer::new(load(root)?, None, POSTER_SIZE).await?;
     let out = root.join("samples");
     fs::create_dir_all(&out)?;
@@ -127,7 +142,11 @@ pub async fn sample_batch(
             None => seed.to_string(),
         });
         fs::create_dir(&dir).with_context(|| format!("creating sample {}", dir.display()))?;
-        let selection = match draw::select(seed, playback, variant) {
+        let result = match composition {
+            Some(plan) => plan.select(seed, variant),
+            None => draw::select(seed, playback, variant),
+        };
+        let selection = match result {
             Ok(sample) => sample,
             Err(error) => {
                 fs::write(dir.join("failure.txt"), format!("{error:#}"))?;
@@ -141,6 +160,12 @@ pub async fn sample_batch(
             "seed":seed, "candidate":sample.index, "distribution":sample.distribution, "playback":playback,
             "variant":variant, "attempts":selection.trials.len(), "trials":selection.trials, "rejected":sample.rejected
         });
+        if let Some(plan) = &sample.composition {
+            fs::write(
+                dir.join("composition.json"),
+                serde_json::to_vec_pretty(plan)?,
+            )?;
+        }
         if diagnostics {
             let near: Vec<_> = selected
                 .iter()

@@ -1,5 +1,6 @@
 mod composition;
 mod diagnostics;
+mod layers;
 mod outline;
 pub(crate) mod quality;
 mod relations;
@@ -8,6 +9,7 @@ use composition::{
 };
 pub use composition::{dress, motions, studies, wireframes};
 pub use diagnostics::{Rating, compare};
+pub use layers::Composition;
 pub use quality::inspect;
 
 use crate::{Camera, Formation, POSTER_SIZE, Phase, Playback, Style, geometry::spiral, mesh};
@@ -28,6 +30,8 @@ pub struct Sample {
     pub wire: Formation,
     pub first_rejected: Option<Formation>,
     pub distribution: &'static str,
+    /// Editable layer choices, including those derived from the seed.
+    pub composition: Option<Composition>,
     pub rejected: Vec<&'static str>,
     pub skeleton: quality::Skeleton,
 }
@@ -45,7 +49,14 @@ const BUDGET: usize = 128;
 /// Resolve a seed or replay one exact raw index, without visual diagnostics.
 /// A rejected index is an error, never a request to find a replacement.
 pub fn select(seed: u64, playback: Playback, variant: Option<usize>) -> Result<Selection<()>> {
-    choose(seed, playback, variant, |_| Ok(()))
+    choose(seed, playback, variant, None, |_| Ok(()))
+}
+
+impl Composition {
+    /// Generate a static asset using the same candidate stream as automatic selection.
+    pub fn select(&self, seed: u64, variant: Option<usize>) -> Result<Selection<()>> {
+        choose(seed, Playback::Static, variant, Some(self), |_| Ok(()))
+    }
 }
 
 pub struct Selection<T = Rating> {
@@ -59,6 +70,7 @@ pub(crate) fn choose<T>(
     seed: u64,
     playback: Playback,
     variant: Option<usize>,
+    composition: Option<&Composition>,
     admit: impl Fn(Formation) -> Result<T>,
 ) -> Result<Selection<T>> {
     let indices = match variant {
@@ -70,7 +82,7 @@ pub(crate) fn choose<T>(
     };
     let mut trials = Vec::new();
     let mut pool = Vec::new();
-    let mut next = search(seed, playback, indices);
+    let mut next = search(seed, playback, indices, composition);
     let mut tail = Vec::new();
     while let Some(sample) = next(&mut tail)? {
         trials.extend(
@@ -115,7 +127,7 @@ pub(crate) fn choose<T>(
 /// Yield admitted, assembled candidates in stream order. Each carries the
 /// rejection history since the previous success. A caller can stop at any time.
 pub fn candidates(seed: u64, playback: Playback) -> impl Iterator<Item = Result<Sample>> {
-    let mut next = search(seed, playback, 0..BUDGET);
+    let mut next = search(seed, playback, 0..BUDGET, None);
     std::iter::from_fn(move || next(&mut Vec::new()).transpose())
 }
 
@@ -125,22 +137,30 @@ fn search(
     seed: u64,
     playback: Playback,
     mut indices: std::ops::Range<usize>,
+    requested: Option<&Composition>,
 ) -> impl FnMut(&mut Vec<&'static str>) -> Result<Option<Sample>> {
     let mut stream = blake3::Hasher::new()
         .update(&seed.to_le_bytes())
         .finalize_xof();
-    // Keep the construction rule fixed across alternatives of a static seed.
+    // Two static prefixes share the layer operators. Each variant chooses their order.
     let mut choice = [0];
     stream.clone().fill(&mut choice);
+    let kind = choice[0] >> 4;
     stream.set_position(indices.start as u64 * 32);
     move |rejected| {
         let mut first_rejected = None;
         for index in indices.by_ref() {
             let mut key = [0; 32];
             stream.fill(&mut key);
-            let (distribution, mut layout, wire) = if playback == Playback::Static
-                && let Some((name, mut layout)) = composition::structure(choice[0] >> 4, &key)
-            {
+            let composition = requested.cloned().or_else(|| {
+                (playback == Playback::Static && kind < 2).then(|| Composition::seeded(&key))
+            });
+            let structure = match &composition {
+                Some(plan) => Some(plan.build(&key)?),
+                None if playback == Playback::Static => composition::structure(kind, &key),
+                None => None,
+            };
+            let (distribution, mut layout, wire) = if let Some((name, mut layout)) = structure {
                 // These paths already own the outline. Fitting a replacement
                 // from the seat positions would discard the declared walls.
                 layout["playback"] = json!(playback);
@@ -164,18 +184,22 @@ fn search(
             } else {
                 Style::Frost
             };
-            let wire = simplify(&mut layout, wire)?;
+            // Structured layers must survive export. Only optional detail may be pruned.
+            let wire = if composition.is_none() {
+                simplify(&mut layout, wire)?
+            } else {
+                wire
+            };
+            let pose = wire.initial_pose();
+            let camera = Camera::new(&pose, POSTER_SIZE);
+            if composition.is_some() && quality::readable(&pose, camera).is_err() {
+                first_rejected.get_or_insert(wire);
+                rejected.push("composition below detail threshold");
+                continue;
+            }
             let mut seals = dress_from(&mut layout, style, key[1]);
             layout["assembled"] = true.into();
-            let pose = wire.initial_pose();
-            assemble(
-                &mut layout,
-                &pose,
-                Camera::new(&pose, POSTER_SIZE),
-                None,
-                style,
-                &mut seals,
-            );
+            assemble(&mut layout, &pose, camera, None, style, &mut seals);
             if playback == Playback::Static {
                 single_pose(&mut layout);
             }
@@ -185,6 +209,7 @@ fn search(
                 wire,
                 first_rejected,
                 distribution,
+                composition,
                 rejected: std::mem::take(rejected),
                 skeleton,
             }));
