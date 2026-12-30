@@ -182,6 +182,80 @@ fn radial(center: Vec2, start: f32, pairs: usize, radii: [f32; 2], width: f32) -
     line(&vertices, width)
 }
 
+// Expand in the drawing's unit disc. Only the resulting circles and strokes
+// survive export, so a branch never owns a plane, clock or bridge endpoint.
+pub(super) fn imprint(key: &[u8; 32], axis: Vec2, sectors: u8, gap: Option<u8>) -> Value {
+    #[derive(Default)]
+    struct Marks {
+        regions: Vec<Value>,
+        paths: Vec<Value>,
+    }
+
+    impl Marks {
+        fn grow(
+            &mut self,
+            key: &[u8; 32],
+            center: Vec2,
+            axis: Vec2,
+            radius: f32,
+            sectors: u8,
+            gap: Option<u8>,
+        ) {
+            // At eight sectors the half chord is 0.68 sin(π/8) > 0.24.
+            // Keep the central star inside the remaining radius (0.44).
+            const SCALE: f32 = 0.24;
+            let mut rim = offset_circle(center, 0.94 * radius);
+            rim["min_radius_px"] = (3. / radius).into();
+            self.regions.push(rim);
+            let reach = radius * if sectors > 0 { 0.37 } else { 0.79 };
+            let star = json!({"star":{"center":center.to_array(),"tips":4 + key[0] % 3,
+                "inner":0.38 + 0.001 * f32::from(key[1])}});
+            let mut star = path(star, reach, axis.to_angle().to_degrees(), 2.2);
+            star["min_radius_px"] = (crate::mesh::MIN_SEAL_PX / radius).into();
+            self.paths.push(star);
+
+            for i in 0..sectors {
+                if gap == Some(i) {
+                    continue;
+                }
+                let dir = axis.rotate(Vec2::from_angle(TAU * f32::from(i) / f32::from(sectors)));
+                let child = blake3::keyed_hash(key, &[i]);
+                let &[op, count, hole, ..] = child.as_bytes();
+                // A branch needs space for its own centre on the smallest
+                // supported mount. Its children can still reduce to outlines.
+                let child_radius = radius * SCALE;
+                let n = if child_radius * crate::mesh::MIN_INSTANCE_RADIUS_PX
+                    >= crate::mesh::MIN_SEAL_PX
+                    && op & 1 != 0
+                {
+                    3 + count % 4
+                } else {
+                    0
+                };
+                let open = (n > 0 && op & 2 != 0).then(|| hole % n);
+                self.grow(
+                    child.as_bytes(),
+                    center + dir * (0.68 * radius),
+                    dir,
+                    child_radius,
+                    n,
+                    open,
+                );
+            }
+        }
+    }
+
+    let mut marks = Marks::default();
+    marks.grow(key, Vec2::ZERO, axis, 1., sectors, gap);
+    marks.regions.push(circle(0.41));
+    marks.paths.push(polygon(
+        sectors,
+        0.31,
+        axis.to_angle().to_degrees() + 180. / f32::from(sectors),
+    ));
+    score(marks.regions, marks.paths)
+}
+
 fn woven(mut path: Value, with: usize) -> Value {
     path["weave"] = json!({"with":with,"gap":0.026});
     path

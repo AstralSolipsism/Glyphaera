@@ -154,6 +154,9 @@ pub struct Circle {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Region {
+    /// Minimum projected radius of the containing drawing for this detail.
+    #[serde(default)]
+    pub min_radius_px: f32,
     pub outer: Circle,
     pub cut: Option<Circle>,
     #[serde(default)]
@@ -167,6 +170,9 @@ pub struct Region {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Path {
+    /// Minimum projected radius of the containing drawing for this detail.
+    #[serde(default)]
+    pub min_radius_px: f32,
     pub shape: Shape,
     #[serde(deserialize_with = "channel")]
     pub scale: [f32; 4],
@@ -212,6 +218,8 @@ pub enum Shape {
         inner: f32,
     },
     Star {
+        #[serde(default)]
+        center: [f32; 2],
         tips: u8,
         inner: f32,
     },
@@ -275,6 +283,7 @@ impl Drawing {
                 std::iter::once(&region.outer)
                     .chain(&region.cut)
                     .all(|c| c.radius.iter().all(|&r| r > 0.))
+                    && region.min_radius_px >= 0.
                     && (0.0..=1.).contains(&region.fill),
                 "invalid region radius or fill"
             );
@@ -329,11 +338,12 @@ impl Drawing {
                 }
                 Shape::Fold(points) => points.len() >= 2,
                 Shape::Ratchet { teeth: tips, inner }
-                | Shape::Star { tips, inner }
+                | Shape::Star { tips, inner, .. }
                 | Shape::Petals { lobes: tips, inner } => *tips >= 3 && *inner > 0. && *inner < 1.,
             };
             ensure!(
                 valid
+                    && path.min_radius_px >= 0.
                     && path.width > 0.
                     && path.scale.iter().all(|&s| s > 0.)
                     && path.behind.iter().all(|&j| j < self.regions.len())

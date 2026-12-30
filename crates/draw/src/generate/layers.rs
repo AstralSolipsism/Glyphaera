@@ -29,6 +29,8 @@ pub enum Composition {
     Insert,
     /// A drawing chosen from this seat's own stream.
     Local,
+    /// Grow embedded marks within a single drawing. A gap keeps its angle.
+    Imprint { sectors: u8, gap: Option<u8> },
     /// Reserve the plate without a drawing or a seal.
     Blank,
     /// One radial sector per entry. A vacant sector keeps its angular address.
@@ -303,7 +305,12 @@ impl Composition {
 
     pub(super) fn orbit(k: &[u8; 32]) -> Self {
         let count = 3 + usize::from(k[5] % 6);
-        let mut seats = vec![Some(Box::new(Self::Insert)); count];
+        let material = if k[9] & 1 == 0 {
+            Self::Insert
+        } else {
+            Self::imprint(k[10])
+        };
+        let mut seats = vec![Some(Box::new(material)); count];
         let i = usize::from(k[6]) % count;
         let mut inset = None;
         match k[7] % 4 {
@@ -368,6 +375,13 @@ impl Composition {
         }
     }
 
+    fn imprint(draw: u8) -> Self {
+        Self::Imprint {
+            sectors: 3 + draw % 6,
+            gap: None,
+        }
+    }
+
     fn occupant(k: &[u8; 32], pixels: f32) -> Option<Box<Self>> {
         // Draw within the available radius. Tight seats stop more often,
         // and below the renderer's minimum they can only be bare or sealed.
@@ -376,6 +390,7 @@ impl Composition {
         }
         Some(Box::new(match k[0] & 3 {
             0 => Self::Insert,
+            1 if k[2] & 1 != 0 => Self::imprint(k[3]),
             1 => Self::Local,
             _ => Self::seeded(k),
         }))
@@ -388,6 +403,16 @@ impl Composition {
             Self::Cluster { .. } => anyhow::bail!("cluster requires the root frame"),
             Self::Insert => Ok(("insert", insert(k))),
             Self::Local => Ok(("local", super::local(k[3] % 8, 4 + k[4] % 6, false))),
+            Self::Imprint { sectors, gap } => {
+                ensure!(
+                    (3..=8).contains(sectors) && gap.is_none_or(|i| i < *sectors),
+                    "imprint requires 3 to 8 sectors and an in-range gap"
+                );
+                Ok((
+                    "imprint",
+                    super::composition::imprint(k, axis, *sectors, *gap),
+                ))
+            }
             Self::Blank => anyhow::bail!("blank requires a parent seat"),
             Self::Orbit {
                 mirror,

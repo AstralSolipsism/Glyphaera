@@ -261,3 +261,33 @@ fn projection_keeps_the_minimum_size_but_culls_edge_on_and_rear_seats() {
         assert!(std::ptr::eq(views[1].pose, &pose.instances[1].1));
     }
 }
+
+#[test]
+fn imprints_drop_fine_lines_then_rims_without_adding_planes() -> Result<()> {
+    let sample = crate::Composition::Imprint {
+        sectors: 6,
+        gap: None,
+    }
+    .select(15, Some(0))?
+    .winner;
+    let pose = sample.wire.initial_pose();
+    let mut batch = fixture_batch();
+    let mut counts = |size| {
+        let vertices = batch.build(&pose, size);
+        let rims = vertices
+            .iter()
+            .filter(|v| v.params[0] == drawing::REGION)
+            .count();
+        let lines = vertices.len() - rims;
+        assert_eq!(batch.planes.len(), 1);
+        (rims, lines)
+    };
+    let full = counts(POSTER_SIZE);
+    let medium = counts([336, 240]);
+    let small = counts([168, 120]);
+    assert_eq!(full.0, medium.0);
+    assert!(full.1 > medium.1 && medium.0 > small.0);
+    assert_eq!(medium.1, small.1);
+    assert_eq!(full, counts(POSTER_SIZE));
+    Ok(())
+}
