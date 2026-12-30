@@ -203,21 +203,28 @@ fn main() -> Result<()> {
             } else {
                 Playback::Lunar
             };
+            let composition = if args.next_if(|arg| arg == "--composition").is_some() {
+                let path = args.next().context("expected --composition FILE")?;
+                Some(serde_json::from_slice(&std::fs::read(path)?)?)
+            } else {
+                None
+            };
             let variant = variant(&mut args)?;
             let diagnostics = args.next_if(|arg| arg == "--diagnostics").is_some();
             anyhow::ensure!(
                 count > 0 && args.next().is_none(),
-                "expected --samples FIRST COUNT [--static] [--variant INDEX] [--diagnostics]"
+                "expected --samples FIRST COUNT [--static] [--composition FILE] [--variant INDEX] [--diagnostics]"
             );
             let last = first
                 .checked_add(count - 1)
                 .ok_or_else(|| anyhow::anyhow!("seed overflow"))?;
-            pollster::block_on(native::sample_batch(
+            pollster::block_on(native::sample_batch_with(
                 &root,
                 first..=last,
                 playback,
                 variant,
                 diagnostics,
+                composition.as_ref(),
             ))
         }
         Some(mode @ ("--forms" | "--show")) => {
@@ -247,7 +254,7 @@ fn main() -> Result<()> {
             view(pack, scene, None)
         }
         Some(_) => anyhow::bail!(
-            "native [pack-directory] [--show SEED|JSON FORMS SHOW [SPIN] [--variant INDEX] | --forms SEED|JSON FILE [SPIN] [--variant INDEX] | --export | --frames | --replay | --wireframes | --samples FIRST COUNT [--static] [--variant INDEX] [--diagnostics]]"
+            "native [pack-directory] [--show SEED|JSON FORMS SHOW [SPIN] [--variant INDEX] | --forms SEED|JSON FILE [SPIN] [--variant INDEX] | --export | --frames | --replay | --wireframes | --samples FIRST COUNT [--static] [--composition FILE] [--variant INDEX] [--diagnostics]]"
         ),
     }
 }

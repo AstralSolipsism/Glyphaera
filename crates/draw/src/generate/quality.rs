@@ -85,6 +85,22 @@ fn lunar_views(
 
 pub(super) const INK: f32 = 0.68;
 
+// Return the first seat that the renderer would collapse at poster size.
+// Rotation and requested layers both require every mounted instance.
+pub(crate) fn readable(pose: &crate::Pose, camera: Camera) -> Result<(), usize> {
+    for (index, local) in &pose.instances {
+        let mounted = camera.mounted(pose.satellites[*index]);
+        if mounted.pixel_radius(Vec2::from(POSTER_SIZE.map(|n| n as f32)))
+            >= crate::mesh::MIN_INSTANCE_RADIUS_PX
+        {
+            readable(local, mounted)?;
+        } else {
+            return Err(*index);
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn check(pose: &crate::Pose) -> Result<(), &'static str> {
     check_group(
         pose,

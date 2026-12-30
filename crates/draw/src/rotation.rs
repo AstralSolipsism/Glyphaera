@@ -1,6 +1,5 @@
-use crate::{Camera, Frame, POSTER_SIZE, Playback, Pose, Scene, generate::quality, mesh};
+use crate::{Camera, Frame, POSTER_SIZE, Playback, Pose, Scene, generate::quality};
 use anyhow::{Result, ensure};
-use bevy::math::Vec2;
 use serde::{Deserialize, Serialize};
 
 /// Signed turns per cycle on the first seat and all remaining direct seats.
@@ -58,20 +57,8 @@ impl Rotation {
 
 pub(super) fn check(pose: &Pose) -> Result<()> {
     quality::check(pose).map_err(anyhow::Error::msg)?;
-    readable(pose, Camera::new(pose, POSTER_SIZE))
-}
-
-fn readable(pose: &Pose, camera: Camera) -> Result<()> {
-    for (index, local) in &pose.instances {
-        let mounted = camera.mounted(pose.satellites[*index]);
-        ensure!(
-            mounted.pixel_radius(Vec2::from(POSTER_SIZE.map(|n| n as f32)))
-                >= mesh::MIN_INSTANCE_RADIUS_PX,
-            "rotation hides detail on seat {index}"
-        );
-        readable(local, mounted)?;
-    }
-    Ok(())
+    quality::readable(pose, Camera::new(pose, POSTER_SIZE))
+        .map_err(|index| anyhow::anyhow!("rotation hides detail on seat {index}"))
 }
 
 impl Scene {

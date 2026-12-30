@@ -275,7 +275,7 @@ for index in [2, 4, 7] {
 }
 ```
 
-静态种子按首字节高四位分流，0 至 3 分别从三角分舱、共弧、单带和三维环组起构，其余沿用盘群。四态继续走盘群。分流在同一静态种子的候选间固定。可以用 `--samples 15 2 --static` 查看等权双核和无直属盘的单带，1 号看共弧，11 号看正交空环。单带仍由一个 Drawing 环承载。盘群规则可以先放主盘。准入对首位、主次、重心、远近和重复定义没有要求。
+静态流首字节高四位为 0 或 1 时，逐候选用当前首字节的第 4 位（最低位为 0）选分舱或共弧，再选挂载位置及子阵。15 号的变体 0 是等权双核，1 在北舱内沿弧布置，2 在弧首挂载分舱。高四位为 2、3 时仍从无直属盘的单带、正交环组起构（如 16、11 号），其余沿用盘群。四态继续走盘群。准入对首位、主次、重心、远近和重复定义没有要求。
 
 视觉诊断默认关闭。显式调用 `draw::compare(seed, playback)` 或 `forms.compare(seed, spin)`，在默认结果确定后才测量本次通过的各项，`winner` 与关闭诊断时相同。单独诊断已保存的静态或四态配置用 `Rating::of(&formation)`。总分和分项均不参与准入、排序、选取或重试。
 
@@ -316,8 +316,40 @@ target/debug/native "$dir"
 游戏端将 `draw::sample_for(30, draw::Playback::Static)?.config` 保存为 `formation.json`。用 `draw::Pack::with_formation` 载入图集和配置，`draw::Scene::from_formation(&pack.formation)` 直接给出场景，照常把 `scene.pose()` 交给渲染器。根配置的 `"playback": "static"` 固定整棵构型的时钟、视角和光效，推进时间和改选都保持该帧。省略时沿用四态。
 
 - 批量目录含成品 `static.png`、去饰 `wire.png`、配置和筛选记录。修改环径、路径角度或切圆等单值后，`--export` 重绘一张 `static.png`。官网发布仍使用四态包。
-- 固定 1344 × 960、2.75 秒，按实际盘位、桥路和子盘投影检查画边与中心保护区。静态不加翻折抬升，不为自转预留整圈空间。局部投影半径低于 48 px 时简化为单印。缩小窗口仍会按实际像素省略细节。
+- 固定 1344 × 960、2.75 秒，按实际盘位、桥路和子盘投影检查画边与中心保护区。静态不加翻折抬升，不为自转预留整圈空间。盘群的可选细节在局部投影半径低于 48 px 时简化为单印。缩小窗口仍会按实际像素省略细节。
 - 30 号静态候选 2、4、7 可分别从 `samples/30-2`、`30-4`、`30-7` 取回。打开装配时诊断为 81、84、87 分，关闭时为 81、74、75 分。默认静态和四态都取 2。16 号静态前三项同为 70 分，默认取 1。取两条流的首个合格项 2 可观察简化差异，静态主盘内的次盘半径 52.01 px，四态盈帧仅 37.89 px，改配单印。91 号候选 0 在固定视角通过，四态偏航时盘缘越界。
+
+### 分舱和共弧逐层构图
+
+烘焙后固定 15 号、变体 0 和同一图集，在两个空目录生成对照。比较两边 `samples/15-0/wire.png`。第一张从外墙和共用弦开始，两个三角舱的尖端留空，连线收在北舱内。第二张的连线是整阵的开弧，分舱跟着弧首的切线转向，弧心与缺口留空。
+
+```sh
+printf '%s\n' '{"split":{"north":{"rail":{}}}}' > target/cells.json
+printf '%s\n' '{"rail":{"start":{"split":{}}}}' > target/arc.json
+for name in cells arc; do
+  mkdir -p target/"$name"
+  cp target/glyphaera/atlas.json target/glyphaera/atlas.png target/"$name"/
+  target/debug/native target/"$name" --samples 15 1 --static --composition target/"$name".json --variant 0
+done
+```
+
+`--composition FILE` 只用于静态生成，可覆盖任一种子的默认起点。每层沿用父挂点的单位圆。省略子阵时保留挂点，填 `"insert"` 使用种子选出的刻度盘或单带，也可继续填分舱或共弧。几何参数可省略，由种子、变体与挂点路径给出。分舱与共弧子阵从父层构图字节和本层挂点名取数，改一侧的参数不会推进另一侧的随机序列。
+
+| 层 | 构建次序与可改参数 |
+| --- | --- |
+| `split` | 在弦坐标系确定两端 (−1, 0)、(1, 0) 和上下顶点，按三边长求各自内切圆，沿内心到顶点的方向布置 `north`、`south`。可用 `tip: [x, y]` 改上顶点，要求 y > 0 且 x² + y² ≤ 1。下顶点保持种子原值。 |
+| `rail` | 先留开口，再在带符号的 `sweep` 角度上等距取四个中心，角度绝对值大于 0 且小于 360°。依次是 `start`、游标 `traveller`、`relay` 和 `end`，除游标都可挂子阵。挂点半径受父盘余量和最近邻距离的一半限制，弧首尾也互相让位。 |
+
+自动或指定的逐层构图都额外导出 `composition.json`。配合 `quality.json` 的 `seed` 和 `candidate` 可在同版重建。编辑时固定原候选号，避免自动筛选换到其他候选。沿用 `cell`、`on_arc` 和投影检查，指定层在定帧中投影半径小于 48 px 时拒绝该候选。跨版保留结果请直接加载 `formation.json`。旧档不需要构图输入。
+
+```rust
+let plan: draw::Composition = serde_json::from_slice(&input)?;
+let sample = plan.select(15, Some(0))?.winner;
+let formation = draw::Formation::parse(&sample.config)?;
+let scene = draw::Scene::from_formation(&formation);
+```
+
+运行时编辑与预生成调用同一入口。改上顶点可将第一份输入改为 `{"split":{"tip":[0.36,0.85],"north":{"rail":{}}}}`，北舱内心、半径和局部开口随之重算。每次构建完整配置，成功后再替换静态场景。手改成品只改变写入的字段，提交前用 `draw::inspect` 检查旧挂点是否越壁或脱轨。连续演出沿用独立的形态接口。
 
 ### 单形态持续自转
 
@@ -494,7 +526,7 @@ cp target/study/atlas.json target/study/atlas.png target/study/samples/11/
 target/debug/native target/study/samples/11
 ```
 
-- `--samples FIRST COUNT [--static] [--variant INDEX] [--diagnostics]` 共用一次渲染初始化。默认保存到 `samples/<种子>/`，指定变体保存到 `samples/<种子>-<变体号>/`。四态输出 `formation.json`、`quality.json`、1344 × 960 的 `new.png` 和去饰 `wire.png`。静态将 `new.png` 换成 `static.png`。遇到已有输出目录即停，保留此前输出和手工修改。复跑可换空目录。
+- `--samples FIRST COUNT [--static] [--composition FILE] [--variant INDEX] [--diagnostics]` 共用一次渲染初始化。默认保存到 `samples/<种子>/`，指定变体保存到 `samples/<种子>-<变体号>/`。四态输出 `formation.json`、`quality.json`、1344 × 960 的 `new.png` 和去饰 `wire.png`。静态将 `new.png` 换成 `static.png`。遇到已有输出目录即停，保留此前输出和手工修改。复跑可换空目录。
 - 用同一版生成器和图集复现，记录提交、`atlas.json` 的 `atlasId` 与构型种子。图集烘焙种子独立。批量命令只从包加载渲染资源，包内已有的 `formation.json` 不作为生成模板。
 - 对照早期版本时在独立目录用 `3524542e` 重跑相同编号。42 号在该版静态和四态分别取 13、21，在 `949abe1` 按总分均取 0，本版默认取 2、4。种子与变体号只在同版内复现。跨版本请直接加载旧 `formation.json` 和配套图集，升级程序后用 `--export` 重建定帧索引。沿用上文 `motion` 的 `--record`，将输入目录换成已复制图集的样本目录。
 - 编辑选中样本的 `children`、`links` 或纹样后用原生命令重新打开。原有 `new.png` 保留作对照。给包目录追加 `--export` 可重生成四态 WebP 和定帧索引。发布到 Web 时按上文用 `GLYPHAERA_FORMATION` 指定这一份配置，整包构建。
