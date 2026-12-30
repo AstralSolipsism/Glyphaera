@@ -356,7 +356,11 @@ pub fn forms_with_variant(
     variant: Option<usize>,
 ) -> Result<(Pack, Scene)> {
     let source = source.to_string();
-    let forms: draw::Forms = serde_json::from_slice(&fs::read(path)?)?;
+    let forms: Option<draw::Forms> = if path == Path::new("--auto") {
+        None
+    } else {
+        Some(serde_json::from_slice(&fs::read(path)?)?)
+    };
     let spin = spin
         .map(fs::read)
         .transpose()?
@@ -364,14 +368,23 @@ pub fn forms_with_variant(
         .map(serde_json::from_slice)
         .transpose()?;
     let pack = match source.parse() {
-        Ok(seed) => configured_pack(root, &forms.select(seed, spin, variant)?.winner.config)?,
+        Ok(seed) => {
+            let selection = match &forms {
+                Some(graph) => graph.select(seed, spin, variant)?,
+                None => draw::select(seed, Playback::Static, variant)?,
+            };
+            configured_pack(root, &selection.winner.config)?
+        }
         Err(_) => {
             anyhow::ensure!(variant.is_none(), "--variant requires a numeric seed");
             configured_pack(root, &fs::read(source)?)?
         }
     };
     let mut scene = Scene::from_formation(&pack.formation);
-    scene.set_forms(forms)?;
+    scene.set_forms(match forms {
+        Some(graph) => graph,
+        None => draw::Forms::cast(&pack.formation)?,
+    })?;
     if spin.is_some() {
         scene.set_rotation(spin)?;
     }

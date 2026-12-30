@@ -620,7 +620,7 @@ cargo run --locked -p native --example rotation -- target/glyphaera 30 apps/nati
 
 ### 自定义形态与途中改向
 
-`--forms` 和 `--show` 收到数字时调用 `forms.select(seed, spin, variant)`。在静态流上按默认机位验证形态绑定、可达姿态、声明的边和可选自转。起点、其他可达稳态及启用自转时起点的四分之一周期样本还要转到正视，逐一复查层序、画边、盘心、桥路和细节。失败时记录原因，默认取样继续从原流补位。静态入口不检查未用的动作。
+`--forms` 和 `--show` 同时收到数字与形态文件时调用 `forms.select(seed, spin, variant)`。在静态流上按默认机位验证形态绑定、可达姿态、声明的边和可选自转。起点、其他可达稳态及启用自转时起点的四分之一周期样本还要转到正视，逐一复查层序、画边、盘心、桥路和细节。失败时记录原因，默认取样继续从原流补位。静态入口不检查未用的动作。
 
 下例中 30 号的 2、4、7 均相容，默认取 2。35 号候选 8 在默认机位通过，正视 fan 遮挡盘心，补入 14。42 号候选 0 在 fan → lean 第 15/24 处遮挡盘心。播放器按场景机位复查实际路径。生成阶段不预测 `Show` 事件、计时或途中改向，也不保证正视下每个途中帧都通过。
 
@@ -694,6 +694,26 @@ show.tick(&mut scene, Duration::from_secs(2), None)?;
 ```sh
 cargo run --locked -p native --example show -- 30 apps/native/examples/cast.json | ffmpeg -f rawvideo -pix_fmt rgba -s 1344x960 -r 24 -i - -pix_fmt yuv420p -preset veryfast -crf 17 target/cast.mp4
 ```
+
+### 从静态成品推导演出
+
+把形态文件换成 `--auto`。下例用相同的 C 蓄力、R 提前释放和两秒后回落。12/0 有共墙、相切和单双桥，1/1 有沿弧游标，15/0 可看舱顶联动。首个命令可独立出静态成品。数字与文件入口对同一成品推导同一份动作。录制时将最后一项换为 0 可取正视。
+
+```sh
+ex=apps/native/examples
+target/debug/native target/glyphaera --samples 12 1 --static --variant 0
+file=target/glyphaera/samples/12-0/formation.json
+target/debug/native target/glyphaera --show 12 --auto "$ex/cast.json" "$ex/spin.json" --variant 0
+target/debug/native target/glyphaera --show "$file" --auto "$ex/cast.json" "$ex/spin.json"
+target/debug/examples/show "$file" "$ex/cast.json" --auto 38 | ffmpeg -f rawvideo -pix_fmt rgba -s 1344x960 -r 24 -i - -pix_fmt yuv420p target/side.mp4
+```
+
+`draw::Forms::cast(&formation)?` 只读取已定稿的挂点、关系和实际位姿，生成 rest → rise → fan → lean。事件名、提前释放时机、回落等待与自转仍由宿主选择。可直接用 `serde_json::to_vec(&forms)?` 存成形态文件，编辑后照旧挂载。跨版复现请同时保存成品、图集、动作、事件时刻和自转。运行中用 `scene.set_forms(forms)?` 替换，停送事件并调用 `scene.clear_forms()` 立即回到静态构图，自转另用 `scene.set_rotation(None)?` 关闭。
+
+- 只驱动首环无公转的直属挂点。盘内图形和子阵随挂盘，声明前后遮挡的一对盘保持原位。携阵盘用 38° 侧视下同半径远端的投影余量分配折角，超过 48 px 的部分每像素一度，限制在 1–22°。其他席取 34°。这只是动作幅度，细节显示仍按实际机位判断。
+- 共弧按弧上位置依次到位，点状游标沿弧往返。直径舱联动舱顶与内切盘。固定舱壁从外向内翻折，普通盘从内向外，静态相切的内盘反折。接触不算桥。出桥席提前，单路末端反折，多路汇合延后。不能原地切向翻折的连桥席尝试沿父盘法线升降。
+- 每个目标可选 `arrive`，按席名给出从选中到停稳的秒数，须为正且不超过 `seconds`，省略沿用整段时长。到位后保持零速，整段抵达仍按 `seconds` 判定。自动蓄力在 0.8–1.5 秒间分批到位，释放倒序，回落共用 1.5 秒。改向从各席当前速度接续。开弧和舱高按各席时长查反转极值，其余几何仍按整段采样，不能保证任意两帧之间都安全。
+- 自动入口先按静态规则定稿，再在场景机位预检动作。无可动席或预检失败会报错，不换种、不换变体。挂载失败保留原场景。手配形态文件走原有筛选流程。旧版 2072005/2 已与当前反演构图不同，同盘对照须载入原档。
 
 ### 共弧与分舱共用施法事件
 

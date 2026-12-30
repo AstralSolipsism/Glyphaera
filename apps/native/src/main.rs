@@ -229,7 +229,7 @@ fn main() -> Result<()> {
         }
         Some(mode @ ("--forms" | "--show")) => {
             let source = args.next().context("expected seed or formation file")?;
-            let path = args.next().context("expected forms file")?;
+            let path = args.next().context("expected forms file or --auto")?;
             let show = if mode == "--show" {
                 let file = args.next().context("expected show file")?;
                 Some(serde_json::from_slice(&std::fs::read(file)?)?)
@@ -254,7 +254,7 @@ fn main() -> Result<()> {
             view(pack, scene, None)
         }
         Some(_) => anyhow::bail!(
-            "native [pack-directory] [--show SEED|JSON FORMS SHOW [SPIN] [--variant INDEX] | --forms SEED|JSON FILE [SPIN] [--variant INDEX] | --export | --frames | --replay | --wireframes | --samples FIRST COUNT [--static] [--composition FILE] [--variant INDEX] [--diagnostics]]"
+            "native [pack-directory] [--show SEED|JSON FORMS|--auto SHOW [SPIN] [--variant INDEX] | --forms SEED|JSON FORMS|--auto [SPIN] [--variant INDEX] | --export | --frames | --replay | --wireframes | --samples FIRST COUNT [--static] [--composition FILE] [--variant INDEX] [--diagnostics]]"
         ),
     }
 }

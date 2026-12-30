@@ -677,6 +677,29 @@ fn changing_diagnostics_does_not_change_a_compatible_cast() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn auto_cast_keeps_the_static_pick_even_when_its_lift_is_rejected() -> Result<()> {
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/draw/tests/fixture");
+    let load =
+        |seed, variant| native::forms_with_variant(&root, seed, "--auto".as_ref(), None, variant);
+    let (pack, mut scene) = load(2081002, Some(5))?;
+    let still = draw::select(2081002, Playback::Static, Some(5))?.winner;
+    assert_eq!(pack.formation, Formation::parse(&still.config)?);
+    let original = scene.pose().clone();
+    scene.select_form("rise")?;
+    scene.advance(0.75);
+    assert!(scene.pose().satellites[0].center.z > original.satellites[0].center.z);
+    scene.clear_forms();
+    assert_eq!(*scene.pose(), original);
+    assert_eq!(draw::sample_for(2081003, Playback::Static)?.index, 9);
+    for variant in [None, Some(9)] {
+        let err = load(2081003, variant).err().unwrap();
+        assert_eq!(err.root_cause().to_string(), "intersecting plates");
+    }
+    Ok(())
+}
+
 const LYRA: &[u8] = include_bytes!("../examples/lyra.json");
 const PLUCK: &str = include_str!("../examples/pluck.json");
 
