@@ -1,7 +1,9 @@
 //! Each operator owns its boundary and passes an inscribed unit frame to
 //! the requested seats. Only ordinary local drawings and relations are saved.
 mod band;
+mod gaps;
 pub use band::Sector;
+use gaps::Flank;
 
 use super::{
     composition::{circle, insert, insert_at, line, mount, offset_circle, path, polygon, score},
@@ -37,6 +39,8 @@ pub enum Composition {
     /// One radial sector per entry. A vacant sector keeps its angular address.
     Orbit {
         #[serde(default)]
+        gaps: bool,
+        #[serde(default)]
         mirror: bool,
         inset: Option<usize>,
         seats: Vec<Option<Box<Self>>>,
@@ -50,6 +54,8 @@ pub enum Composition {
     },
     /// Each sector supplies its own operator on the shared radial boundaries.
     Radial {
+        #[serde(default)]
+        gaps: bool,
         hole: f32,
         rim: Vec<f32>,
         sectors: Vec<Option<Sector>>,
@@ -331,6 +337,7 @@ impl Composition {
             _ => {}
         }
         Self::Orbit {
+            gaps: true,
             mirror: k[8] & 1 != 0,
             inset,
             seats,
@@ -432,11 +439,12 @@ impl Composition {
             }
             Self::Blank => anyhow::bail!("blank requires a parent seat"),
             Self::Orbit {
+                gaps,
                 mirror,
                 inset,
                 seats,
             } => {
-                let layout = frame.orbit(axis, *mirror, *inset, seats)?;
+                let layout = frame.orbit(axis, *mirror, *inset, seats, *gaps)?;
                 Ok(("orbit", layout))
             }
             Self::Band {
@@ -451,11 +459,16 @@ impl Composition {
                     .iter_mut()
                     .map(|s| s.as_mut().map(|p| op(p.each_mut())))
                     .collect();
-                let layout = frame.band(axis, *hole, rim, &mut sectors, false)?;
+                let layout = frame.band(axis, *hole, rim, &mut sectors, None)?;
                 Ok((if *tiled { "tiling" } else { "packing" }, layout))
             }
-            Self::Radial { hole, rim, sectors } => {
-                let layout = frame.band(axis, *hole, rim, sectors, true)?;
+            Self::Radial {
+                hole,
+                rim,
+                sectors,
+                gaps,
+            } => {
+                let layout = frame.band(axis, *hole, rim, sectors, Some(*gaps))?;
                 Ok(("mixed", layout))
             }
             Self::Split { tip, north, south } => {
@@ -663,6 +676,7 @@ impl Frame<'_> {
         mirror: bool,
         inset: Option<usize>,
         seats: &mut [Option<Box<Composition>>],
+        gaps: bool,
     ) -> Result<Value> {
         let n = seats.len();
         ensure!((2..=8).contains(&n), "orbit requires 2 to 8 sectors");
@@ -677,6 +691,8 @@ impl Frame<'_> {
         let hub = 0.27;
         let mut layout = hub_score(n, hub, angle);
         let elbow = Vec2::from_angle(half * 0.54) * 0.42;
+        let mut rims = vec![None; n];
+        let joint = 0.045;
         for (i, plan) in seats.iter_mut().enumerate() {
             if plan.is_none() {
                 continue;
@@ -693,12 +709,20 @@ impl Frame<'_> {
             } else {
                 self.place(&mut layout, &id, at, radial, [radius; 2], plan)?;
             }
+            let rim = 0.20;
+            rims[i] = Some(Flank::new(at, rim, elbow.length() + joint));
             layout["rings"][0]["motif"]["drawing"]["regions"]
                 .as_array_mut()
                 .unwrap()
-                .push(offset_circle(at, 0.20));
+                .push(offset_circle(at, rim));
 
-            connect_arm(&mut layout, &id, radial, hub, elbow, 0.045, mirror);
+            connect_arm(&mut layout, &id, radial, hub, elbow, joint, mirror);
+        }
+        if gaps && n > 2 {
+            for (i, &left) in rims.iter().enumerate() {
+                let tip = axis.rotate(Vec2::from_angle(half * (2 * i + 1) as f32));
+                gaps::corner(&mut layout, tip, left, rims[(i + 1) % n], false);
+            }
         }
         Ok(layout)
     }
