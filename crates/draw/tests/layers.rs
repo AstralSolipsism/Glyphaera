@@ -962,3 +962,100 @@ fn mixed_gap_follows_two_seats_and_reuses_the_tiled_wall() -> Result<()> {
     assert!(after.ends_with(&regions[regions.len() - 4..]));
     Ok(())
 }
+
+#[test]
+fn inversion_preserves_contacts_and_turns_the_hole_into_the_outer_arc() -> Result<()> {
+    let source = draw::select(218, Playback::Static, Some(2))?.winner;
+    let mut input = json!(source.composition);
+    let original = source.wire.initial_pose();
+    for pair in input["band"]["seats"].as_array_mut().unwrap() {
+        if let Some(slots) = pair.as_array_mut() {
+            slots.reverse();
+        }
+    }
+    for pole in [Vec2::ZERO, Vec2::new(0.018, 0.014)] {
+        input["band"]["inversion"] = json!({"pole":pole.to_array(), "radius":0.42});
+        let plan: Composition = serde_json::from_value(input.clone())?;
+        let sample = plan.select(218, Some(2))?.winner;
+        let pose = sample.wire.initial_pose();
+        assert_eq!(pose.instances.len(), 7);
+        assert_eq!(pose.satellites.len(), 14);
+        assert!(pose.formation.seat_index("12").is_none());
+        for [a, b] in pose.satellites.as_chunks::<2>().0 {
+            assert!(a.radius < b.radius);
+            assert!((a.center.distance(b.center) - a.radius - b.radius).abs() < 1e-6);
+        }
+        // Invert the saved chords back onto the original hole edges.
+        let back = |v: Vec2| pole + (v - pole) * (0.42_f32.powi(2) / v.distance_squared(pole));
+        for (old, new) in original.satellites.iter().zip(&pose.satellites) {
+            for dir in [Vec2::X, Vec2::Y, -Vec2::X] {
+                let point = back(new.center.truncate() + dir * new.radius);
+                assert!((point.distance(old.center.truncate()) - old.radius).abs() < 1e-6);
+            }
+        }
+        let mut arcs = 0;
+        assert_eq!(drawing(&original).paths.len(), drawing(&pose).paths.len());
+        for (old, path) in drawing(&original).paths.iter().zip(&drawing(&pose).paths) {
+            let (rig::Shape::Fold(edge), rig::Shape::Fold(points)) = (&old.shape, &path.shape)
+            else {
+                panic!()
+            };
+            let [a, b] = [edge[0], edge[1]].map(Vec2::from);
+            assert!(back(points[0].into()).distance(a) < 1e-6);
+            assert!(back((*points.last().unwrap()).into()).distance(b) < 1e-6);
+            let axis = (b - a).normalize();
+            for &point in points {
+                let v = Vec2::from(point);
+                assert!(v.length() <= 1.);
+                assert!(axis.perp_dot(back(v) - a).abs() < 1e-5);
+            }
+            if a.length().max(b.length()) < 0.24 {
+                assert!(points.len() > 2);
+                arcs += 1;
+            }
+        }
+        assert_eq!(arcs, 8);
+    }
+    Ok(())
+}
+
+#[test]
+fn inversion_checks_arc_interiors_and_excludes_the_pole_before_projection() -> Result<()> {
+    let source = draw::select(218, Playback::Static, Some(2))?.winner;
+    let mut input = json!(source.composition);
+    let first = source.wire.initial_pose().satellites[0];
+    let pole = first.center.truncate() + first.radius * Vec2::X;
+    // R² / 0.235 fits at every vertex, but exceeds one at the edge midpoint.
+    for (pole, radius, reason) in [
+        ([0., 0.], 0.48, "outside unit disc"),
+        ([0.045, 0.035], 0.42, "outside unit disc"),
+        (pole.to_array(), 0.42, "inside the hole"),
+        ([0., 0.], 0., "degenerate inversion radius"),
+        ([0., 0.], 0.42, "no room for requested layer at 0:"),
+    ] {
+        input["band"]["inversion"] = json!({"pole":pole,"radius":radius});
+        let plan: Composition = serde_json::from_value(input.clone())?;
+        let err = plan.select(218, Some(2)).err().unwrap();
+        assert!(err.to_string().contains(reason), "{err}");
+    }
+    Ok(())
+}
+
+#[test]
+fn seeded_inverted_tiles_drop_only_small_inserts_and_replay_exactly() -> Result<()> {
+    let sample = draw::select(381, Playback::Static, Some(0))?.winner;
+    let plan: Composition = serde_json::from_value(json!(sample.composition))?;
+    assert!(matches!(
+        &plan,
+        Composition::Band {
+            tiled: true,
+            inversion: Some(_),
+            ..
+        }
+    ));
+    assert!(sample.wire.relations().is_empty());
+    assert_eq!(sample.adjustments.len(), 5);
+    assert_eq!(sample.wire.initial_pose().instances.len(), 1);
+    assert_eq!(plan.select(381, Some(0))?.winner.config, sample.config);
+    Ok(())
+}

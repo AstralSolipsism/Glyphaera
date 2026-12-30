@@ -1,5 +1,5 @@
 //! Partition the strip between two star-shaped polygons in the same radial frame.
-use super::{Composition, Flank, Frame, connect_arm, gaps, hub_score, line, score};
+use super::{Composition, Flank, Frame, Inversion, connect_arm, gaps, hub_score, line, score};
 use crate::geometry::COPLANAR;
 use anyhow::{Result, ensure};
 use bevy::math::Vec2;
@@ -24,6 +24,11 @@ impl<T> Sector<T> {
             Self::Arm { seat, .. } => seat,
         }
     }
+}
+
+pub(super) enum Mode {
+    Uniform(Option<Inversion>),
+    Mixed(bool),
 }
 
 impl Composition {
@@ -59,22 +64,27 @@ impl Composition {
 
     pub(in crate::generate) fn band(k: &[u8; 32]) -> Self {
         let n = 6 + usize::from(k[5] % 4);
+        let hole = 0.16 + 0.0015 * f32::from(k[8]);
+        let inversion = Inversion::seeded(k, hole * (TAU / (2 * n) as f32).cos());
         let opening = usize::from(k[6]) % n;
         let seats = (0..n)
             .map(|i| {
                 (i != opening).then(|| {
-                    let outer = if k[18 + i] & 1 == 0 {
+                    let child = if k[18 + i] & 1 == 0 {
                         Self::Insert
                     } else {
                         Self::Local
                     };
-                    [Some(Box::new(outer)), None]
+                    let mut pair = [None, None];
+                    pair[usize::from(inversion.is_some())] = Some(Box::new(child));
+                    pair
                 })
             })
             .collect();
         Self::Band {
             tiled: k[7] & 1 != 0,
-            hole: 0.16 + 0.0015 * f32::from(k[8]),
+            hole,
+            inversion,
             rim: k[9..9 + n]
                 .iter()
                 .map(|&v| 1. - 0.001 * f32::from(v))
@@ -135,7 +145,7 @@ impl Frame<'_> {
         hole: f32,
         rim: &[f32],
         seats: &mut [Option<Sector<T>>],
-        mixed_gaps: Option<bool>,
+        mode: Mode,
     ) -> Result<Value> {
         let n = rim.len();
         ensure!(
@@ -156,9 +166,17 @@ impl Frame<'_> {
         let rays: Vec<_> = (0..n)
             .map(|i| axis.rotate(Vec2::from_angle(step * i as f32)))
             .collect();
+        let hub = hole * (step * 0.5).cos();
+        let inversion = match mode {
+            Mode::Uniform(inv) => inv,
+            Mode::Mixed(_) => None,
+        };
+        if let Some(inv) = inversion {
+            inv.check(&rays, hub)?;
+        }
         let mut paths = Vec::new();
         let mut edge = |a, b| {
-            paths.push(line(&[a, b], 3.));
+            paths.push(inversion.map_or_else(|| line(&[a, b], 3.), |inv| inv.edge(a, b)));
             [paths.len() - 1, 0]
         };
         // One physical wall for both neighbors, including the wraparound seam.
@@ -174,8 +192,7 @@ impl Frame<'_> {
                 wall.then(|| edge(rays[i] * hole, rays[i] * rim[i]))
             })
             .collect();
-        let hub = hole * (step * 0.5).cos();
-        let mut layout = if mixed_gaps.is_some() {
+        let mut layout = if matches!(mode, Mode::Mixed(_)) {
             hub_score(n, hub, axis.to_angle().to_degrees())
         } else {
             score(vec![], vec![])
@@ -212,11 +229,14 @@ impl Frame<'_> {
             let outer = edge(a, b);
             let discs = if matches!(sector, Sector::Tile(_)) {
                 let diagonal = edge(a, c);
-                for (seat, walls) in [
-                    (2 * i, [outer, spokes[j].unwrap(), diagonal]),
-                    (2 * i + 1, [inner, spokes[i].unwrap(), diagonal]),
-                ] {
-                    relations.push(json!({"cell":{"seat":seat.to_string(),"walls":walls}}));
+                // Cell is a straight triangle contract, never bind it to arc chords.
+                if inversion.is_none() {
+                    for (seat, walls) in [
+                        (2 * i, [outer, spokes[j].unwrap(), diagonal]),
+                        (2 * i + 1, [inner, spokes[i].unwrap(), diagonal]),
+                    ] {
+                        relations.push(json!({"cell":{"seat":seat.to_string(),"walls":walls}}));
+                    }
                 }
                 [incircle(a, b, c), incircle(c, d, a)]
             } else {
@@ -235,11 +255,13 @@ impl Frame<'_> {
                 [Some(outer.along(b)), Some(outer.along(a))]
             };
             for (k, (center, r)) in discs.into_iter().enumerate() {
+                let (center, r, direction) =
+                    inversion.map_or((center, r, bisector), |inv| inv.seat(center, r, bisector));
                 self.place(
                     &mut layout,
                     &(2 * i + k).to_string(),
                     center,
-                    bisector,
+                    direction,
                     [r; 2],
                     sector.child(k).borrow_mut(),
                 )?;
@@ -248,7 +270,7 @@ impl Frame<'_> {
         let strokes = &mut layout["rings"][0]["motif"]["drawing"]["paths"];
         paths.append(strokes.as_array_mut().unwrap());
         *strokes = paths.into();
-        if mixed_gaps == Some(true) {
+        if matches!(mode, Mode::Mixed(true)) {
             for i in 0..n {
                 gaps::corner(
                     &mut layout,

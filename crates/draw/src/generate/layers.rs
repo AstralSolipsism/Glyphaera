@@ -2,8 +2,10 @@
 //! the requested seats. Only ordinary local drawings and relations are saved.
 mod band;
 mod gaps;
+mod inversion;
 pub use band::Sector;
 use gaps::Flank;
+pub use inversion::Inversion;
 
 use super::{
     composition::{circle, insert, insert_at, line, mount, offset_circle, path, polygon, score},
@@ -47,6 +49,8 @@ pub enum Composition {
     },
     /// Two mounts per sector, from rim to hole. None opens the whole sector.
     Band {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inversion: Option<Inversion>,
         tiled: bool,
         hole: f32,
         rim: Vec<f32>,
@@ -379,8 +383,12 @@ impl Composition {
         (0xc0..=0xdf).contains(&byte)
     }
 
+    pub(super) const BAND: std::ops::RangeInclusive<u8> = 0x68..=0x6f;
+
     fn seeded(k: &[u8; 32]) -> Self {
-        if Self::radial(k[0]) {
+        if Self::BAND.contains(&k[0]) {
+            Self::band(k)
+        } else if Self::radial(k[0]) {
             Self::mixed(k)
         } else if k[0] & 16 == 0 {
             Self::Split {
@@ -448,6 +456,7 @@ impl Composition {
                 Ok(("orbit", layout))
             }
             Self::Band {
+                inversion,
                 tiled,
                 hole,
                 rim,
@@ -459,7 +468,13 @@ impl Composition {
                     .iter_mut()
                     .map(|s| s.as_mut().map(|p| op(p.each_mut())))
                     .collect();
-                let layout = frame.band(axis, *hole, rim, &mut sectors, None)?;
+                let layout = frame.band(
+                    axis,
+                    *hole,
+                    rim,
+                    &mut sectors,
+                    band::Mode::Uniform(*inversion),
+                )?;
                 Ok((if *tiled { "tiling" } else { "packing" }, layout))
             }
             Self::Radial {
@@ -468,7 +483,7 @@ impl Composition {
                 sectors,
                 gaps,
             } => {
-                let layout = frame.band(axis, *hole, rim, sectors, Some(*gaps))?;
+                let layout = frame.band(axis, *hole, rim, sectors, band::Mode::Mixed(*gaps))?;
                 Ok(("mixed", layout))
             }
             Self::Split { tip, north, south } => {
