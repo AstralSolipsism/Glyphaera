@@ -973,6 +973,7 @@ fn inversion_preserves_contacts_and_turns_the_hole_into_the_outer_arc() -> Resul
             slots.reverse();
         }
     }
+    input["band"]["seats"][0][1] = json!({"split":{}});
     for pole in [Vec2::ZERO, Vec2::new(0.018, 0.014)] {
         input["band"]["inversion"] = json!({"pole":pole.to_array(), "radius":0.42});
         let plan: Composition = serde_json::from_value(input.clone())?;
@@ -985,8 +986,17 @@ fn inversion_preserves_contacts_and_turns_the_hole_into_the_outer_arc() -> Resul
             assert!(a.radius < b.radius);
             assert!((a.center.distance(b.center) - a.radius - b.radius).abs() < 1e-6);
         }
-        // Invert the saved chords back onto the original hole edges.
+        // The split diameter points at the mapped rim point of seat 1.
         let back = |v: Vec2| pole + (v - pole) * (0.42_f32.powi(2) / v.distance_squared(pole));
+        let rig::Shape::Fold(diameter) = &drawing(&pose.instances[0].1).paths[1].shape else {
+            panic!()
+        };
+        let old = original.satellites[1];
+        let center = old.center.truncate();
+        let tip = back(center + center.normalize() * old.radius);
+        let axis = (tip - pose.satellites[1].center.truncate()).normalize();
+        assert!(axis.distance(diameter[1].into()) < 1e-5);
+
         for (old, new) in original.satellites.iter().zip(&pose.satellites) {
             for dir in [Vec2::X, Vec2::Y, -Vec2::X] {
                 let point = back(new.center.truncate() + dir * new.radius);
@@ -1028,7 +1038,7 @@ fn inversion_checks_arc_interiors_and_excludes_the_pole_before_projection() -> R
     // R² / 0.235 fits at every vertex, but exceeds one at the edge midpoint.
     for (pole, radius, reason) in [
         ([0., 0.], 0.48, "outside unit disc"),
-        ([0.045, 0.035], 0.42, "outside unit disc"),
+        ([0.045, 0.035], 0.40, "outside unit disc"),
         (pole.to_array(), 0.42, "inside the hole"),
         ([0., 0.], 0., "degenerate inversion radius"),
         ([0., 0.], 0.42, "no room for requested layer at 0:"),
@@ -1038,11 +1048,41 @@ fn inversion_checks_arc_interiors_and_excludes_the_pole_before_projection() -> R
         let err = plan.select(218, Some(2)).err().unwrap();
         assert!(err.to_string().contains(reason), "{err}");
     }
+
+    // The pole is only 0.00001611 from the actual hole edge of sector 6.
+    // Its rotated endpoints put the radius limit just below 0.003551326.
+    let near = |radius: f32| -> Result<Pose> {
+        let plan: Composition = serde_json::from_value(json!({"band":{
+            "hole":0.235, "rim":vec![0.9;8], "tiled":false,
+            "seats":[["blank","blank"],null,null,null,null,null,null,null],
+            "inversion":{"pole":[0.009139369,-0.2169031],"radius":radius}
+        }}))?;
+        Ok(plan.select(218, Some(2))?.winner.wire.initial_pose())
+    };
+    for radius in [0.0035535892, 0.003551326] {
+        let err = near(radius).unwrap_err().to_string();
+        assert!(err.contains("inverted boundary outside unit disc"), "{err}");
+    }
+    let inside = near(0.0035513)?;
+    let mut reach = 0.0_f64;
+    for path in &drawing(&inside).paths {
+        let rig::Shape::Fold(points) = &path.shape else {
+            panic!()
+        };
+        for &pt in points {
+            let r = Vec2::from(pt).as_dvec2().length();
+            assert!(r <= 1., "outside unit disc: {r}");
+            reach = reach.max(r);
+        }
+    }
+    assert!(reach > 0.9999);
     Ok(())
 }
 
 #[test]
-fn seeded_inverted_tiles_drop_only_small_inserts_and_replay_exactly() -> Result<()> {
+fn seeded_inversion_reaches_nested_bands_and_replays_after_local_fallback() -> Result<()> {
+    let nested = draw::select(47, Playback::Static, Some(0))?.winner;
+    assert!(json!(nested.composition)["split"]["south"]["band"]["inversion"].is_object());
     let sample = draw::select(381, Playback::Static, Some(0))?.winner;
     let plan: Composition = serde_json::from_value(json!(sample.composition))?;
     assert!(matches!(

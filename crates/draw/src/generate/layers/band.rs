@@ -166,21 +166,25 @@ impl Frame<'_> {
         let rays: Vec<_> = (0..n)
             .map(|i| axis.rotate(Vec2::from_angle(step * i as f32)))
             .collect();
+        let hole_vertices: Vec<_> = rays.iter().map(|ray| ray * hole).collect();
         let hub = hole * (step * 0.5).cos();
         let inversion = match mode {
             Mode::Uniform(inv) => inv,
             Mode::Mixed(_) => None,
         };
         if let Some(inv) = inversion {
-            inv.check(&rays, hub)?;
+            inv.check(&hole_vertices)?;
         }
         let mut paths = Vec::new();
-        let mut edge = |a, b| {
-            paths.push(inversion.map_or_else(|| line(&[a, b], 3.), |inv| inv.edge(a, b)));
-            [paths.len() - 1, 0]
+        let mut edge = |a, b| -> Result<_> {
+            paths.push(match inversion {
+                Some(inv) => inv.edge(a, b)?,
+                None => line(&[a, b], 3.),
+            });
+            Ok([paths.len() - 1, 0])
         };
         // One physical wall for both neighbors, including the wraparound seam.
-        let spokes: Vec<_> = (0..n)
+        let spokes = (0..n)
             .map(|i| {
                 let left = &seats[(i + n - 1) % n];
                 let right = &seats[i];
@@ -189,9 +193,10 @@ impl Frame<'_> {
                         .into_iter()
                         .flatten()
                         .any(|s| matches!(s, Sector::Tile(_)));
-                wall.then(|| edge(rays[i] * hole, rays[i] * rim[i]))
+                wall.then(|| edge(hole_vertices[i], rays[i] * rim[i]))
+                    .transpose()
             })
-            .collect();
+            .collect::<Result<Vec<_>>>()?;
         let mut layout = if matches!(mode, Mode::Mixed(_)) {
             hub_score(n, hub, axis.to_angle().to_degrees())
         } else {
@@ -204,10 +209,10 @@ impl Frame<'_> {
             let [a, b, c, d] = [
                 rays[i] * rim[i],
                 rays[j] * rim[j],
-                rays[j] * hole,
-                rays[i] * hole,
+                hole_vertices[j],
+                hole_vertices[i],
             ];
-            let inner = edge(c, d);
+            let inner = edge(c, d)?;
             let Some(sector) = sector else { continue };
             if let Sector::Arm { mirror, seat } = sector {
                 let (dir, reach, r, elbow) = arm(a, b, [rays[i], rays[j]], hub);
@@ -226,9 +231,9 @@ impl Frame<'_> {
                 continue;
             }
             let bisector = (rays[i] + rays[j]).normalize();
-            let outer = edge(a, b);
+            let outer = edge(a, b)?;
             let discs = if matches!(sector, Sector::Tile(_)) {
-                let diagonal = edge(a, c);
+                let diagonal = edge(a, c)?;
                 // Cell is a straight triangle contract, never bind it to arc chords.
                 if inversion.is_none() {
                     for (seat, walls) in [
@@ -255,8 +260,10 @@ impl Frame<'_> {
                 [Some(outer.along(b)), Some(outer.along(a))]
             };
             for (k, (center, r)) in discs.into_iter().enumerate() {
-                let (center, r, direction) =
-                    inversion.map_or((center, r, bisector), |inv| inv.seat(center, r, bisector));
+                let (center, r, direction) = match inversion {
+                    Some(inv) => inv.seat(center, r, bisector)?,
+                    None => (center, r, bisector),
+                };
                 self.place(
                     &mut layout,
                     &(2 * i + k).to_string(),

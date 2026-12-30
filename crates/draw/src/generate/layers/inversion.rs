@@ -2,7 +2,7 @@
 use super::line;
 use crate::geometry::{COPLANAR, arc_points};
 use anyhow::{Result, ensure};
-use bevy::math::Vec2;
+use bevy::math::{DVec2, Vec2};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -34,62 +34,76 @@ impl Inversion {
         })
     }
 
-    pub(super) fn check(self, rays: &[Vec2], apothem: f32) -> Result<()> {
-        let p = Vec2::from(self.pole);
-        // The preimage of the exterior of the unit disc is a disc of
-        // radius t = R²/(1-|p|²) centered at (1+t)p. Keep it in the hole
-        // against every wall, including extrema between sampled vertices.
-        let support = rays
-            .iter()
-            .zip(rays.iter().cycle().skip(1))
-            .map(|(&a, &b)| (a + b).normalize().dot(p))
-            .fold(f32::NEG_INFINITY, f32::max);
-        ensure!(
-            support < apothem - COPLANAR,
-            "inversion pole must be strictly inside the hole"
-        );
+    pub(super) fn check(self, hole: &[Vec2]) -> Result<()> {
+        let p = Vec2::from(self.pole).as_dvec2();
+        // The preimage of the exterior of the unit disc has radius
+        // t = R²/(1-|p|²) and center (1+t)p. Bound t by each actual wall:
+        // rounding the rotated vertices changes their distance to a close pole.
+        let mut limit = f64::INFINITY;
+        for (&a, &b) in hole.iter().zip(hole.iter().cycle().skip(1)) {
+            let a = a.as_dvec2();
+            let normal = (a - b.as_dvec2()).perp().normalize();
+            let gap = (a - p).dot(normal);
+            ensure!(
+                gap > f64::from(COPLANAR),
+                "inversion pole must be strictly inside the hole"
+            );
+            limit = limit.min(gap / (1. + p.dot(normal)));
+        }
         ensure!(
             self.radius > 0. && self.radius.powi(2) > COPLANAR,
             "degenerate inversion radius"
         );
-        let limit = ((1. - p.length_squared()) * (apothem - support) / (1. + support)).sqrt();
+        let limit = ((1. - p.length_squared()) * limit).sqrt();
         ensure!(
-            self.radius <= limit,
+            f64::from(self.radius) <= limit,
             "inverted boundary outside unit disc: radius {} exceeds {limit}",
             self.radius
         );
         Ok(())
     }
 
-    fn point(self, at: Vec2) -> Vec2 {
-        let p = Vec2::from(self.pole);
+    fn point(self, at: DVec2) -> DVec2 {
+        let p = Vec2::from(self.pole).as_dvec2();
         let d = at - p;
-        p + d * (self.radius.powi(2) / d.length_squared())
+        p + d * (f64::from(self.radius).powi(2) / d.length_squared())
     }
 
-    pub(super) fn edge(self, a: Vec2, b: Vec2) -> Value {
+    pub(super) fn edge(self, a: Vec2, b: Vec2) -> Result<Value> {
+        // Interpolate on the checked segment before rounding to drawing precision.
         // The angle bisector at the pole splits the image arc equally.
-        // Using the source midpoint can undersample the end near the pole.
-        let p = Vec2::from(self.pole);
+        let [a, p, b] = [a, self.pole.into(), b].map(|v| v.as_dvec2());
         let via = a.lerp(b, a.distance(p) / (a.distance(p) + b.distance(p)));
-        let [start, via, end] = [a, via, b].map(|at| self.point(at).extend(0.));
-        // A line through the pole stays straight. No admitted segment
-        // contains the pole, so both endpoints lie on the same ray.
-        if (via - start).cross(end - start).length() <= COPLANAR * start.distance(end) {
-            return line(&[start.truncate(), end.truncate()], 3.);
-        }
-        let points: Vec<_> = arc_points(start, via, end).map(|v| v.truncate()).collect();
-        line(&points, 3.)
+        let [start, via, end] = [a, via, b].map(|at| self.point(at).as_vec2().extend(0.));
+        // A line through the pole stays straight.
+        let points = if (via - start).cross(end - start).length() <= COPLANAR * start.distance(end)
+        {
+            vec![start.truncate(), end.truncate()]
+        } else {
+            arc_points(start, via, end).map(|v| v.truncate()).collect()
+        };
+        // The saved chords also have to fit after f32 arc reconstruction.
+        ensure!(
+            points.iter().all(|v| v.as_dvec2().length_squared() <= 1.),
+            "inverted path outside unit disc"
+        );
+        Ok(line(&points, 3.))
     }
 
-    pub(super) fn seat(self, center: Vec2, r: f32, axis: Vec2) -> (Vec2, f32, Vec2) {
-        let p = Vec2::from(self.pole);
+    pub(super) fn seat(self, center: Vec2, r: f32, axis: Vec2) -> Result<(Vec2, f32, Vec2)> {
+        let p = Vec2::from(self.pole).as_dvec2();
+        let center = center.as_dvec2();
+        let r = f64::from(r);
         let d = center - p;
-        // The hole excludes the pole from every disc. Map the directed
-        // rim point as well: the image of the center is not the new center.
-        let scale = self.radius.powi(2) / (d.length_squared() - r * r);
+        // Map the directed rim point as well: the image of the center is not the new center.
+        let scale = f64::from(self.radius).powi(2) / (d.length_squared() - r * r);
         let image = p + d * scale;
-        let direction = (self.point(center + r * axis) - image).normalize();
-        (image, r * scale, direction)
+        let direction = (self.point(center + r * axis.as_dvec2()) - image).normalize();
+        let (at, radius) = (image.as_vec2(), (r * scale) as f32);
+        ensure!(
+            at.as_dvec2().length() + f64::from(radius) <= 1.,
+            "inverted seat outside unit disc"
+        );
+        Ok((at, radius, direction.as_vec2()))
     }
 }
