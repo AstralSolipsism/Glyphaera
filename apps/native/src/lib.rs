@@ -160,6 +160,9 @@ pub async fn sample_batch_with(
             "seed":seed, "candidate":sample.index, "distribution":sample.distribution, "playback":playback,
             "variant":variant, "attempts":selection.trials.len(), "trials":selection.trials, "rejected":sample.rejected
         });
+        if !sample.regions.is_empty() {
+            report["regions"] = serde_json::to_value(sample.regions)?;
+        }
         if let Some(plan) = &sample.composition {
             if !sample.adjustments.is_empty() {
                 report["adjustments"] = sample.adjustments.into();

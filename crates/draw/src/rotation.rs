@@ -81,17 +81,19 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Formation, generate::first_candidate};
+    use crate::Formation;
 
-    fn scene(seed: u64) -> Result<Scene> {
+    fn scene(seed: u64, index: usize) -> Result<Scene> {
         Ok(Scene::from_formation(&Formation::parse(
-            &first_candidate(seed, Playback::Static)?.config,
+            &crate::select(seed, Playback::Static, Some(index))?
+                .winner
+                .config,
         )?))
     }
 
     #[test]
     fn repeat_replace_and_stop_on_one_composition() -> Result<()> {
-        let mut a = scene(30)?;
+        let mut a = scene(30, 2)?;
         let base = a.pose().clone();
         let mut b = Scene::from_formation(&base.formation);
         let rotation = Rotation::from_seed(42);
@@ -124,7 +126,7 @@ mod tests {
 
     #[test]
     fn moving_insert_crosses_bridge_without_changing_the_running_scene() -> Result<()> {
-        let mut a = scene(6)?;
+        let mut a = scene(54, 2)?;
         let rotation = Rotation {
             period: 8.,
             primary: 0,

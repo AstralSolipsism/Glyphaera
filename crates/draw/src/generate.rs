@@ -9,7 +9,7 @@ use composition::{
 };
 pub use composition::{dress, motions, studies, wireframes};
 pub use diagnostics::{Rating, compare};
-pub use layers::{Composition, Inversion, Sector};
+pub use layers::{Composition, Inversion, Region, Sector};
 pub use quality::inspect;
 
 use crate::{Camera, Formation, POSTER_SIZE, Phase, Playback, Style, geometry::spiral, mesh};
@@ -34,6 +34,8 @@ pub struct Sample {
     pub composition: Option<Composition>,
     /// Local space requests made while retaining this variant.
     pub adjustments: Vec<String>,
+    /// First-pass decisions, before projection fitting or rollback.
+    pub regions: Vec<Region>,
     pub rejected: Vec<&'static str>,
     pub skeleton: quality::Skeleton,
 }
@@ -169,26 +171,8 @@ fn search(
     let mut stream = blake3::Hasher::new()
         .update(&seed.to_le_bytes())
         .finalize_xof();
-    // Only presets fix the root operator. Other layered variants draw it per frame.
-    let mut choice = [0];
-    stream.clone().fill(&mut choice);
-    let kind = choice[0] >> 4;
-    let preset: Option<fn(&[u8; 32]) -> Composition> = match choice[0] {
-        0x40..=0x47 => Some(Composition::fractal),
-        0x50..=0x5f => Some(Composition::orbit),
-        byte if Composition::BAND.contains(&byte) => Some(Composition::band),
-        _ => None,
-    };
-    let (layered, cluster) = match (playback, requested) {
-        (Playback::Lunar, _) => (false, false),
-        (_, Some(Composition::Cluster { .. })) => (false, true),
-        (_, Some(_)) => (true, false),
-        (_, None) => (kind < 2 || preset.is_some(), (8..=10).contains(&kind)),
-    };
-    // Keep cluster variants available to forms bound to node0, node1, ...
-    let adaptive =
-        playback == Playback::Static && requested.is_none() && Composition::radial(choice[0]);
     let exact = indices.len() == 1;
+    let automatic = playback == Playback::Static && requested.is_none();
     stream.set_position(indices.start as u64 * 32);
     // A cluster can use two unnamed rings and one child per seat in the key.
     // Resolve against the actual mounts both before and after fitting the outline.
@@ -205,34 +189,36 @@ fn search(
         for index in indices.by_ref() {
             let mut key = [0; 32];
             stream.fill(&mut key);
-            let layered = layered || (adaptive && Composition::radial(key[0]));
-            let mut composition = requested.cloned();
+            // A raw variant owns its entire construction, including the root.
+            let mut composition = if automatic {
+                Composition::root(&key)
+            } else {
+                requested.cloned()
+            };
             let mut adjustments = Vec::new();
-            let (distribution, mut layout, wire, shortage) = if layered {
-                if let Some(make) = preset {
-                    composition.get_or_insert_with(|| make(&key));
+            let mut regions = Vec::new();
+            let layered = composition
+                .as_mut()
+                .filter(|plan| !matches!(plan, Composition::Cluster { .. }));
+            let structured = layered.is_some();
+            let (distribution, mut layout, wire, shortage) = if let Some(plan) = layered {
+                if let Composition::Group { seats, .. } = plan
+                    && seats.len() != cluster_count(&key)
+                {
+                    rejected.push("group seat count mismatch");
+                    continue;
                 }
-                layers::fit(
-                    &key,
-                    requested.is_none(),
-                    &mut composition,
-                    &mut adjustments,
-                )?
-            } else if playback == Playback::Static
-                && !cluster
-                && let Some((name, mut layout)) = composition::structure(kind, &key)
+                layers::fit(&key, automatic, plan, &mut adjustments, &mut regions)?
+            } else if automatic
+                && let Some((name, mut layout)) = composition::structure(key[0] >> 4, &key)
             {
                 layout["playback"] = json!(playback);
                 let wire = Formation::deserialize(&layout)?;
                 (name, layout, wire, None)
             } else {
-                let (name, mut layout) = compose(&key, playback, cluster)?;
+                let (name, mut layout) = compose(&key, playback, composition.is_some(), None)?;
                 if let Some(Composition::Cluster { links }) = &composition {
                     layout["links"] = json!(links);
-                } else if cluster {
-                    let links = layers::connect(&key, &layout, false)?;
-                    layout["links"] = json!(links);
-                    composition = Some(Composition::Cluster { links });
                 }
                 let Some(wire) = outline::apply(&mut layout, key[6], &optional)? else {
                     rejected.push("missing cluster mount");
@@ -240,6 +226,9 @@ fn search(
                 };
                 (name, layout, wire, None)
             };
+            if automatic {
+                regions.insert(0, Region::root(distribution));
+            }
             let inspection = if let Some(reason) = shortage {
                 const FAILURE: &str =
                     "composition below detail threshold: no room for requested layer";
@@ -264,14 +253,14 @@ fn search(
                 Style::Frost
             };
             // Structured layers must survive export. Only optional detail may be pruned.
-            let wire = if layered {
+            let wire = if structured {
                 wire
             } else {
                 simplify(&mut layout, wire)?
             };
             let pose = wire.initial_pose();
             let camera = Camera::new(&pose, POSTER_SIZE);
-            let mut seals = dress_from(&mut layout, style, key[1], !layered).peekable();
+            let mut seals = dress_from(&mut layout, style, key[1], !structured).peekable();
             layout["assembled"] = true.into();
             let accent = (playback == Playback::Static).then(|| {
                 let emphasis = emphasis.flatten().unwrap_or(if key[0] & 2 == 0 {
@@ -281,7 +270,7 @@ fn search(
                 });
                 // A cluster leaf can carry an imprint too. Borrow its seal
                 // without advancing the existing stream for crescent seats.
-                let seal = if layered {
+                let seal = if structured {
                     seals.next().unwrap()
                 } else {
                     *seals.peek().unwrap()
@@ -300,6 +289,7 @@ fn search(
                 distribution,
                 composition,
                 adjustments,
+                regions,
                 rejected: std::mem::take(rejected),
                 skeleton,
             }));
@@ -629,9 +619,18 @@ fn node_id(i: usize) -> String {
     format!("node{i}")
 }
 
-fn compose(k: &[u8; 32], playback: Playback, cluster: bool) -> Result<(&'static str, Value)> {
+fn cluster_count(k: &[u8; 32]) -> usize {
     // Give sparse arrangements half weight since they pass screening more often.
-    let count = 3 + usize::from((k[2] % 9).div_ceil(2));
+    3 + usize::from((k[2] % 9).div_ceil(2))
+}
+
+fn compose(
+    k: &[u8; 32],
+    playback: Playback,
+    cluster: bool,
+    mut group: Option<(&mut layers::Frame, &mut [Option<Box<Composition>>])>,
+) -> Result<(&'static str, Value)> {
+    let count = cluster_count(k);
     let family = k[3] % 4;
     let axis = Vec2::from_angle((f32::from(k[4]) / 255. - 0.5) * 1.25);
     let hub = axis * (f32::from(k[5]) / 255. - 0.5) * 0.68;
@@ -710,17 +709,25 @@ fn compose(k: &[u8; 32], playback: Playback, cluster: bool) -> Result<(&'static 
         } else {
             0.16 + f32::from(c % 23) * 0.01
         };
-        // Only an ordinary static leaf can trade its local star or knot
-        // for an imprint. Keep the focal group and seats with a core.
-        let child = if i == count - 1 {
-            None
-        } else if playback == Playback::Static && i > 0 && a & 1 == 0 && b % 4 == 1 {
-            let key = blake3::keyed_hash(k, &[i as u8]);
-            Some(composition::imprint(key.as_bytes(), axis, 3 + c % 6, None))
+        let id = node_id(i);
+        let seat = if let Some((frame, plans)) = &mut group {
+            frame.place(&mut base, &id, at, axis, [radius; 2], &mut plans[i])?;
+            let seat = &mut base["children"][i];
+            seat["offset"][2] = json!(0.06);
+            seat
         } else {
-            Some(subtree(i == 0, radius, [a, b, c])?)
+            // Only an ordinary static leaf can trade its local star or knot
+            // for an imprint. Keep the focal group and seats with a core.
+            let child = if i == count - 1 {
+                None
+            } else if playback == Playback::Static && i > 0 && a & 1 == 0 && b % 4 == 1 {
+                let key = blake3::keyed_hash(k, &[i as u8]);
+                Some(composition::imprint(key.as_bytes(), axis, 3 + c % 6, None))
+            } else {
+                Some(subtree(i == 0, radius, [a, b, c])?)
+            };
+            mount(&mut base, &id, at, radius, 0.06, child)
         };
-        let seat = mount(&mut base, &node_id(i), at, radius, 0.06, child);
         let sign = if a & 2 == 0 { 1. } else { -1. };
         seat["speed"] = (sign * (0.08 + f32::from(c) * 0.001)).into();
         if playback == Playback::Lunar {
@@ -799,6 +806,14 @@ mod tests {
         Ok(())
     }
 
+    fn static_cluster(seed: u64, index: usize) -> Result<Sample> {
+        let (layout, _) = quality::cluster(seed, index as u64, Playback::Static);
+        let plan = Composition::Cluster {
+            links: serde_json::from_value(layout["links"].clone())?,
+        };
+        Ok(plan.select(seed, Some(index))?.winner)
+    }
+
     #[test]
     fn same_candidate_keeps_detail_only_where_it_fits() -> Result<()> {
         // 49.20 px clears the renderer's threshold but not the motion margin.
@@ -809,9 +824,8 @@ mod tests {
                 .is_some()
         );
         for (seed, index) in [(30, 2), (6, 1)] {
-            let still = first_candidate(seed, Playback::Static)?;
+            let still = static_cluster(seed, index)?;
             let lunar = first_candidate(seed, Playback::Lunar)?;
-            assert_eq!(still.rejected.len(), index);
             let a = still.wire.initial_pose();
             let b = if seed == 6 {
                 // This candidate now fails during the fold. Keep checking
@@ -886,8 +900,7 @@ mod tests {
             2
         );
         assert_eq!(band.seals.len(), 1);
-        let still =
-            Formation::parse(&first_candidate(20, Playback::Static)?.config)?.initial_pose();
+        let still = Formation::parse(&static_cluster(20, 4)?.config)?.initial_pose();
         assert_eq!(drawing(&still.instances[0].1).regions[0].seals, band.seals);
         assert!(drawing(small).regions[0].seals.is_empty());
         // The same band in isolation has room for four. At the smaller

@@ -14,7 +14,7 @@ use super::{
 use crate::{
     Camera, Formation, POSTER_SIZE, Playback, Pose, geometry::spiral, mesh::MIN_INSTANCE_RADIUS_PX,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use bevy::math::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -30,6 +30,11 @@ type Pair = [Option<Box<Composition>>; 2];
 pub enum Composition {
     /// Keep the seeded root plate distribution and specify only its bridges.
     Cluster { links: Vec<Value> },
+    /// The seeded distribution with an editable drawing at each node.
+    Group {
+        links: Vec<Value>,
+        seats: Vec<Option<Box<Self>>>,
+    },
     /// The existing seed-selected dial or strand.
     Insert,
     /// A drawing chosen from this seat's own stream.
@@ -94,10 +99,15 @@ fn socket(from: &str, to: &str, start: impl Serialize) -> Value {
 // Grow a graph over the existing mounts. Each new seat may start a
 // component, extend a prior edge, or join one or two distinct predecessors.
 // No containment, contact or crossing is interpreted as an edge.
-pub(super) fn connect(key: &[u8; 32], layout: &Value, rail: bool) -> Result<Vec<Value>> {
+fn connect(key: &[u8; 32], layout: &Value) -> Result<Vec<Value>> {
     let seats = Vec::<rig::Child>::deserialize(&layout["children"])?;
     let mut links = Vec::new();
     let mut trunk = None;
+    let clear = |seat: &rig::Child| {
+        layout["formations"][&seat.id]["children"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    };
     for (i, seat) in seats.iter().enumerate().skip(1) {
         let draw = blake3::Hasher::new()
             .update(b"links")
@@ -109,9 +119,11 @@ pub(super) fn connect(key: &[u8; 32], layout: &Value, rail: bool) -> Result<Vec<
         if op == 0 {
             continue;
         }
-        // A rail carries nested plates. Keep its sockets at their rims.
-        // Free clusters can instead rewrite a beam into a fork or an arc.
-        if let Some((beam, start, gap)) = trunk.take() {
+        // A curved route or fork runs to a center. Only expose it between
+        // sockets without nested mounts, regardless of how this group of mounts was laid out.
+        if let Some((beam, start, gap)) = trunk.take()
+            && clear(seat)
+        {
             let link: &mut Value = &mut links[beam];
             match op {
                 1 => {
@@ -134,7 +146,7 @@ pub(super) fn connect(key: &[u8; 32], layout: &Value, rail: bool) -> Result<Vec<
             let gap = span - other.scale - seat.scale;
             // Overlapping plates may coexist without an exposed beam.
             if gap > 0. {
-                if !rail {
+                if clear(seat) && clear(other) {
                     trunk = Some((links.len(), other.scale / span, gap / span));
                 }
                 links.push(socket(&other.id, &seat.id, 1));
@@ -228,6 +240,9 @@ fn shared_sweep(lo: f32, hi: f32, phase: f32, rates: &[f32]) -> f32 {
 impl Composition {
     fn child(&mut self, id: &str) -> &mut Option<Box<Self>> {
         match (self, id) {
+            (Self::Group { seats, .. }, id) => {
+                &mut seats[id["node".len()..].parse::<usize>().unwrap()]
+            }
             (Self::Band { seats, .. }, index) => {
                 let i = index.parse::<usize>().unwrap();
                 &mut seats[i / 2].as_mut().unwrap()[i % 2]
@@ -313,7 +328,7 @@ impl Composition {
         ))
     }
 
-    pub(super) fn orbit(k: &[u8; 32]) -> Self {
+    fn orbit(k: &[u8; 32]) -> Self {
         let count = 3 + usize::from(k[5] % 6);
         let material = if k[9] & 1 == 0 {
             Self::Insert
@@ -337,7 +352,7 @@ impl Composition {
         }
     }
 
-    pub(super) fn fractal(k: &[u8; 32]) -> Self {
+    fn fractal(k: &[u8; 32]) -> Self {
         // Even the largest incircle contracts by sqrt(2)-1. A third
         // generation is below 48 px even at the poster's full half-height.
         fn repeat(depth: u8) -> Option<Box<Composition>> {
@@ -350,7 +365,7 @@ impl Composition {
         }
         let mut branches = [
             match k[8] % 4 {
-                1 => Some(Box::new(Self::Local)),
+                1 => None,
                 2 => Some(Box::new(Self::Blank)),
                 3 => repeat(1),
                 _ => repeat(2),
@@ -368,32 +383,40 @@ impl Composition {
         }
     }
 
-    pub(super) fn radial(byte: u8) -> bool {
-        (0xc0..=0xdf).contains(&byte)
-    }
-
-    pub(super) const BAND: std::ops::RangeInclusive<u8> = 0x68..=0x6f;
-
-    fn seeded(k: &[u8; 32]) -> Self {
-        if Self::BAND.contains(&k[0]) {
-            Self::band(k)
-        } else if Self::radial(k[0]) {
-            Self::mixed(k)
-        } else if k[0] & 16 == 0 {
-            Self::Split {
+    // The same draw is available on any free disc. Only the root can
+    // distribute an unbounded group, and only a cell can repeat its walls.
+    fn seeded(k: &[u8; 32], scope: Scope) -> Option<Self> {
+        Some(match (k[0], scope) {
+            (0x40..=0x47, Scope::Root) => Self::fractal(k),
+            (0x40..=0x47, Scope::Cell(_)) => Self::Inherit {
+                north: None,
+                south: None,
+            },
+            (0x80..=0xaf, Scope::Root) => Self::Group {
+                links: Vec::new(),
+                seats: vec![None; super::cluster_count(k)],
+            },
+            (0x50..=0x5f, _) => Self::orbit(k),
+            (0x68..=0x6f, _) => Self::band(k),
+            (0xc0..=0xdf, _) => Self::mixed(k),
+            (0x20.., Scope::Root) => return None,
+            (byte, _) if byte & 16 == 0 => Self::Split {
                 tip: None,
                 north: None,
                 south: None,
-            }
-        } else {
-            Self::Rail {
+            },
+            _ => Self::Rail {
                 links: Vec::new(),
                 sweep: None,
                 start: None,
                 relay: None,
                 end: None,
-            }
-        }
+            },
+        })
+    }
+
+    pub(super) fn root(k: &[u8; 32]) -> Option<Self> {
+        Self::seeded(k, Scope::Root)
     }
 
     fn imprint(draw: u8) -> Self {
@@ -403,25 +426,39 @@ impl Composition {
         }
     }
 
-    fn occupant(k: &[u8; 32], pixels: f32) -> Option<Box<Self>> {
+    fn occupant(k: &[u8; 32], pixels: f32, scope: Scope) -> Option<Box<Self>> {
         // Draw within the available radius. Tight seats stop more often,
         // and below the renderer's minimum they can only be bare or sealed.
         if pixels * f32::from(k[1]) / 256. < MIN_INSTANCE_RADIUS_PX {
-            return (k[0] & 1 != 0).then(|| Box::new(Self::Blank));
+            // A missing orbit sector removes the arm and invalidates an inset.
+            return (matches!(scope, Scope::Arm) || k[0] & 1 != 0).then(|| Box::new(Self::Blank));
         }
         Some(Box::new(match k[0] & 3 {
             0 => Self::Insert,
             1 if k[2] & 1 != 0 => Self::imprint(k[3]),
             1 => Self::Local,
-            _ => Self::seeded(k),
+            _ => Self::seeded(k, scope)?,
         }))
     }
 
     fn layer(&mut self, mut frame: Frame, axis: Vec2) -> Result<(&'static str, Value)> {
-        let parent = frame.points.take();
+        let parent = std::mem::replace(&mut frame.scope, Scope::Disc);
         let k = frame.key;
         match self {
             Self::Cluster { .. } => anyhow::bail!("cluster requires the root frame"),
+            Self::Group { links, seats } => {
+                ensure!(
+                    matches!(parent, Scope::Root),
+                    "group requires the root frame"
+                );
+                let (name, mut layout) =
+                    super::compose(k, Playback::Static, true, Some((&mut frame, seats)))?;
+                if frame.trace.is_some() {
+                    *links = connect(k, &layout)?;
+                }
+                layout["links"] = json!(links);
+                Ok((name, layout))
+            }
             Self::Insert => Ok(("insert", insert(k))),
             Self::Local => Ok(("local", super::local(k[3] % 8, 4 + k[4] % 6, false))),
             Self::Imprint { sectors, gap } => {
@@ -491,8 +528,11 @@ impl Composition {
                 frame.split(axis, [top, bottom], north, south)
             }
             Self::Inherit { north, south } => {
-                let points = parent.context("inherit requires a parent split")?;
-                frame.split(axis, points, north, south)
+                let Scope::Cell(points) = parent else {
+                    anyhow::bail!("inherit requires a parent split")
+                };
+                let (_, layout) = frame.split(axis, points, north, south)?;
+                Ok(("inherit", layout))
             }
             Self::Rail {
                 links,
@@ -540,8 +580,8 @@ impl Composition {
                         mount(&mut layout, seats[i], point, bare, 0., None)["face"] = json!("dot");
                     }
                 }
-                if frame.pixels.is_some() {
-                    *links = connect(k, &layout, true)?;
+                if frame.trace.is_some() {
+                    *links = connect(k, &layout)?;
                 }
                 layout["links"] = json!(links);
                 layout["relations"] = json!([{"on_arc":{"seats":seats,"path":0,
@@ -552,21 +592,87 @@ impl Composition {
     }
 }
 
-struct Frame<'a> {
+/// A free draw in the unit frame of one mount. The estimate is an upper
+/// budget, not the projected radius checked during fitting.
+#[derive(Debug, Serialize)]
+pub struct Region {
+    pub path: String,
+    pub budget_px: f32,
+    pub available: &'static [&'static str],
+    pub selected: &'static str,
+}
+
+impl Region {
+    pub(super) fn root(selected: &'static str) -> Self {
+        Self {
+            path: String::new(),
+            budget_px: POSTER_SIZE[1] as f32 * 0.5,
+            available: &[
+                "split", "rail", "strand", "shell", "orbit", "packing", "tiling", "mixed",
+                "spiral", "zigzag", "scatter", "flanks",
+            ],
+            selected,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Scope {
+    Root,
+    Disc,
+    Cell([Vec2; 2]),
+    Arm,
+}
+
+impl Scope {
+    fn operations(self, pixels: f32, free: bool) -> &'static [&'static str] {
+        const OPS: &[&str] = &[
+            "stop", "blank", "insert", "local", "imprint", "split", "rail", "orbit", "packing",
+            "tiling", "mixed", "inherit",
+        ];
+        // Shared material is already bound. Small mounts can only stop.
+        let first = usize::from(matches!(self, Self::Arm));
+        if pixels < MIN_INSTANCE_RADIUS_PX {
+            &OPS[first..2]
+        } else if !free {
+            &[]
+        } else if matches!(self, Self::Cell(_)) {
+            OPS
+        } else {
+            &OPS[first..OPS.len() - 1]
+        }
+    }
+}
+
+pub(super) struct Frame<'a> {
     key: &'a [u8; 32],
-    // None when replaying an explicit tree, including all stops.
-    pixels: Option<f32>,
-    // Only a split supplies maps to its immediate children.
-    points: Option<[Vec2; 2]>,
+    pixels: f32,
+    path: &'a str,
+    // Only the first automatic pass can make new choices.
+    trace: Option<&'a mut Vec<Region>>,
+    scope: Scope,
 }
 
 fn static_layout(
     key: &[u8; 32],
-    plan: &mut Option<Composition>,
+    plan: &mut Composition,
+    trace: Option<&mut Vec<Region>>,
 ) -> Result<(&'static str, Value, Formation)> {
-    let (name, mut layout) = build(key, plan)?;
+    let axis = Vec2::from_angle((f32::from(key[2]) / 255. - 0.5) * 1.2);
+    let frame = Frame {
+        key,
+        pixels: POSTER_SIZE[1] as f32 * 0.5,
+        path: "",
+        trace,
+        scope: Scope::Root,
+    };
+    let (name, mut layout) = plan.layer(frame, axis)?;
     layout["playback"] = json!(Playback::Static);
-    let wire = Formation::deserialize(&layout)?;
+    let wire = if matches!(plan, Composition::Group { .. }) {
+        super::outline::apply(&mut layout, key[6], &[])?.unwrap()
+    } else {
+        Formation::deserialize(&layout)?
+    };
     Ok((name, layout, wire))
 }
 
@@ -575,21 +681,21 @@ fn static_layout(
 pub(super) fn fit(
     key: &[u8; 32],
     automatic: bool,
-    plan: &mut Option<Composition>,
+    current: &mut Composition,
     log: &mut Vec<String>,
+    regions: &mut Vec<Region>,
 ) -> Result<(&'static str, Value, Formation, Option<String>)> {
     let mut original = None;
-    let (name, mut layout, mut wire) = static_layout(key, plan)?;
+    let (name, mut layout, mut wire) = static_layout(key, current, automatic.then_some(regions))?;
     'fit: loop {
         let mut pose = wire.initial_pose();
-        let current = plan.as_mut().unwrap();
         if let Err(missing) = quality::readable(&pose, Camera::new(&pose, POSTER_SIZE)) {
             let source = original.get_or_insert_with(|| current.clone());
             match current.adjust(source, &missing, automatic) {
                 Ok(record) => log.push(record),
                 Err(reason) => return Ok((name, layout, wire, Some(reason))),
             }
-            (_, layout, wire) = static_layout(key, plan)?;
+            (_, layout, wire) = static_layout(key, current, None)?;
             continue;
         }
 
@@ -608,14 +714,13 @@ pub(super) fn fit(
                     continue;
                 }
             };
-            let mut trial = Some(trial);
-            let (_, candidate, next) = static_layout(key, &mut trial)?;
+            let (_, candidate, next) = static_layout(key, &mut trial, None)?;
             if let Err(reason) = clearance(next.initial_pose(), &pose, &missing) {
                 log.push(format!("38°: {change}, {reason}, keep static"));
                 continue;
             }
             log.push(format!("38°: {change}"));
-            *plan = trial;
+            *current = trial;
             layout = candidate;
             wire = next;
             continue 'fit;
@@ -668,24 +773,6 @@ fn clearance(mut pose: Pose, rest: &Pose, request: &Shortfall<'_>) -> Result<(),
     Ok(())
 }
 
-pub(super) fn build(
-    key: &[u8; 32],
-    plan: &mut Option<Composition>,
-) -> Result<(&'static str, Value)> {
-    let axis = Vec2::from_angle((f32::from(key[2]) / 255. - 0.5) * 1.2);
-    // Budget against the poster's half-height. The final camera projection
-    // still has to pass readable, for both automatic and requested layers.
-    let pixels = plan.is_none().then_some(POSTER_SIZE[1] as f32 * 0.5);
-    plan.get_or_insert_with(|| Composition::seeded(key)).layer(
-        Frame {
-            key,
-            pixels,
-            points: None,
-        },
-        axis,
-    )
-}
-
 fn hub_score(n: usize, hub: f32, angle: f32) -> Value {
     let scale = hub / 0.27;
     score(
@@ -734,7 +821,7 @@ impl Frame<'_> {
         north: &mut Option<Box<Composition>>,
         south: &mut Option<Box<Composition>>,
     ) -> Result<(&'static str, Value)> {
-        self.points = Some([top, bottom]);
+        self.scope = Scope::Cell([top, bottom]);
         let wall = [-axis, axis.rotate(top), axis, axis.rotate(bottom), -axis];
         let mut layout = score(vec![], vec![line(&wall, 4.), line(&[-axis, axis], 3.)]);
         for (id, point, plan) in [("north", top, north), ("south", bottom, south)] {
@@ -757,13 +844,14 @@ impl Frame<'_> {
     }
 
     fn orbit(
-        &self,
+        &mut self,
         axis: Vec2,
         mirror: bool,
         inset: Option<usize>,
         seats: &mut [Option<Box<Composition>>],
         gaps: bool,
     ) -> Result<Value> {
+        self.scope = Scope::Arm;
         let n = seats.len();
         ensure!((2..=8).contains(&n), "orbit requires 2 to 8 sectors");
         if let Some(i) = inset {
@@ -786,15 +874,11 @@ impl Frame<'_> {
             let id = i.to_string();
             let radial = axis.rotate(Vec2::from_angle(2. * half * i as f32));
             let at = radial * if inset == Some(i) { 0.66 } else { 0.79 };
-            // Shared inserts use the parent's material in a rotated frame.
-            // Independent branches still draw from their own seat address.
-            let radius = 0.18;
-            if matches!(plan.as_deref(), Some(Composition::Insert)) {
-                let disc = insert_at(self.key, radial.to_angle().to_degrees());
-                mount(&mut layout, &id, at, radius, 0., Some(disc));
-            } else {
-                self.place(&mut layout, &id, at, radial, [radius; 2], plan)?;
+            // A symmetry break frees one seat without moving its neighbors.
+            if self.trace.is_some() && matches!(plan.as_deref(), Some(Composition::Local)) {
+                *plan = None;
             }
+            self.place(&mut layout, &id, at, radial, [0.18; 2], plan)?;
             let rim = 0.20;
             rims[i] = Some(Flank::new(at, rim, elbow.length() + joint));
             layout["rings"][0]["motif"]["drawing"]["regions"]
@@ -813,8 +897,8 @@ impl Frame<'_> {
         Ok(layout)
     }
 
-    fn place(
-        &self,
+    pub(super) fn place(
+        &mut self,
         layout: &mut Value,
         id: &str,
         center: Vec2,
@@ -827,23 +911,50 @@ impl Frame<'_> {
             .update(&self.key[2..])
             .update(id.as_bytes())
             .finalize();
-        let child = Frame {
-            key: key.as_bytes(),
-            pixels: self.pixels.map(|size| size * full),
-            points: self.points,
+        let pixels = self.pixels * full;
+        let path = if self.trace.is_none() {
+            String::new()
+        } else if self.path.is_empty() {
+            id.to_owned()
+        } else {
+            format!("{}/{id}", self.path)
         };
-        // A seeded imprint can reserve the outer seat, subject to the same budget.
-        if let Some(px) = child.pixels
-            && (plan.is_none() || px < MIN_INSTANCE_RADIUS_PX)
-        {
-            *plan = Composition::occupant(child.key, px);
+        let free = plan.is_none();
+        if self.trace.is_some() && (free || pixels < MIN_INSTANCE_RADIUS_PX) {
+            *plan = Composition::occupant(key.as_bytes(), pixels, self.scope);
         }
-        let local = match plan.as_deref_mut() {
-            None | Some(Composition::Blank) => None,
-            // Repeated inserts share the parent's material selection.
-            Some(Composition::Insert) => Some(insert(self.key)),
-            Some(node) => Some(node.layer(child, direction)?.1),
+        let (selected, local) = match plan.as_deref_mut() {
+            None => ("stop", None),
+            Some(Composition::Blank) => ("blank", None),
+            Some(Composition::Insert) => {
+                let angle = if matches!(self.scope, Scope::Arm) {
+                    direction.to_angle().to_degrees()
+                } else {
+                    0.
+                };
+                ("insert", Some(insert_at(self.key, angle)))
+            }
+            Some(node) => {
+                let child = Frame {
+                    key: key.as_bytes(),
+                    pixels,
+                    path: &path,
+                    trace: self.trace.as_deref_mut(),
+                    scope: self.scope,
+                };
+                let (name, drawing) = node.layer(child, direction)?;
+                (name, Some(drawing))
+            }
         };
+        if let Some(trace) = &mut self.trace {
+            let available = self.scope.operations(pixels, free);
+            trace.push(Region {
+                path,
+                budget_px: pixels,
+                available,
+                selected,
+            });
+        }
         let radius = if local.is_some() { full } else { bare };
         let seat = mount(layout, id, center, radius, 0., local);
         if matches!(plan.as_deref(), Some(Composition::Blank)) {

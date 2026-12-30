@@ -1,5 +1,5 @@
 use anyhow::Result;
-use draw::{Formation, Playback, Scene, candidates};
+use draw::{Formation, Playback, Scene};
 use serde_json::{Value, json};
 
 const ONE: &str = include_str!("../examples/one.json");
@@ -57,7 +57,7 @@ fn wrong_action_preserves_the_running_form_and_spin() -> Result<()> {
     for (seed, graph, wrong, reason) in [
         (1, GLIDE, FOLD, "requires a cell"),
         (15, FOLD, GLIDE, "requires on_arc"),
-        (16, ONE, FIVE, "unknown seat node0 (0 direct seats)"),
+        (4, ONE, FIVE, "unknown seat node0 (0 direct seats)"),
     ] {
         let spin = Some(serde_json::from_str(SPIN)?);
         let forms: draw::Forms = serde_json::from_str(graph)?;
@@ -90,7 +90,7 @@ fn wrong_action_preserves_the_running_form_and_spin() -> Result<()> {
 
 fn scene() -> Result<Scene> {
     Ok(Scene::from_formation(&Formation::parse(
-        &candidates(30, Playback::Static).next().unwrap()?.config,
+        &draw::select(30, Playback::Static, Some(2))?.winner.config,
     )?))
 }
 
@@ -240,8 +240,14 @@ fn rejected_cue_keeps_rotation_running() -> Result<()> {
 
 #[test]
 fn cast_keeps_the_focal_plate_above_the_flower() -> Result<()> {
-    let config = candidates(31, Playback::Static).next().unwrap()?.config;
-    let mut scene = Scene::from_formation(&Formation::parse(&config)?);
+    let mut scene = layered(
+        31,
+        1,
+        json!({"cluster":{"links":[
+            {"from":"node1","to":"node2","power":"always","bend":0.12},
+            {"from":"node2","to":"node3","power":"always","route":{"beam":{"gauge":0.035,"rim":true}}}
+        ]}}),
+    )?;
     let mut five: Value = serde_json::from_str(FIVE)?;
     five["front_of"] = json!([["node0", "node1"]]);
     let mut before = five.clone();
@@ -588,7 +594,7 @@ fn a_valid_still_can_fail_during_a_flight() -> Result<()> {
         "fan -> lean at 15/24: occluded center"
     );
     let cast = forms.select(42, Some(spin), None)?;
-    assert_eq!(cast.winner.index, 4);
+    assert_eq!(cast.winner.index, 13);
     assert_eq!(
         cast.trials[still.index].as_ref().unwrap_err(),
         &format!("{error:#}")
@@ -612,10 +618,10 @@ fn front_view_failures_are_replaced_without_diagnostics() -> Result<()> {
     let spin = serde_json::from_str(SPIN)?;
     five.select(36, None, Some(7))?;
     for (seed, index, reason) in [
-        (35, 8, "front fan: occluded center"),
+        (12, 19, "front fan: occluded center"),
         (36, 7, "front quarter turn: occluded center"),
-        (50, 2, "front fan: bridge through center"),
-        (5, 13, "front rest: clipped seat"),
+        (21, 2, "front fan: bridge through center"),
+        (74, 11, "front rest: clipped seat"),
     ] {
         let cast = five.select(seed, Some(spin), None)?;
         assert_eq!(cast.trials[index].as_ref().unwrap_err(), reason);
@@ -633,13 +639,13 @@ fn rotation_can_disqualify_a_candidate_after_form_validation() -> Result<()> {
         primary: 1,
         others: -2,
     });
-    let still = one.compare(6, None)?;
-    assert_eq!(still.trials[1].as_ref().unwrap().change, None);
+    let still = one.compare(54, None)?;
+    assert_eq!(still.trials[2].as_ref().unwrap().change, None);
 
-    let turning = one.select(6, spin, None)?;
-    let reason = turning.trials[1].as_ref().unwrap_err();
+    let turning = one.select(54, spin, None)?;
+    let reason = turning.trials[2].as_ref().unwrap_err();
     assert!(reason.contains("bridge through center"), "{reason}");
-    assert_ne!(turning.winner.index, 1);
+    assert_ne!(turning.winner.index, 2);
     let mut scene = Scene::from_formation(&Formation::parse(&turning.winner.config)?);
     scene.set_forms(one)?;
     scene.set_rotation(spin)?;
@@ -655,7 +661,7 @@ fn changing_diagnostics_does_not_change_a_compatible_cast() -> Result<()> {
     for report in [&unspun, &turning] {
         assert_eq!(report.winner.index, 2);
         assert_eq!(report.trials.iter().flatten().count(), 3);
-        assert!(report.trials[7].as_ref().unwrap().change.unwrap() > 0.);
+        assert!(report.trials[23].as_ref().unwrap().change.unwrap() > 0.);
     }
     assert_eq!(unspun.winner.config, turning.winner.config);
     assert_eq!(
@@ -663,7 +669,7 @@ fn changing_diagnostics_does_not_change_a_compatible_cast() -> Result<()> {
         five.select(30, spin, None)?.winner.config
     );
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    for index in [7, 4, 2] {
+    for index in [24, 23, 2] {
         let (pack, _) = native::forms_with_variant(
             &root.join("../../crates/draw/tests/fixture"),
             30,
@@ -692,9 +698,9 @@ fn auto_cast_keeps_the_static_pick_even_when_its_lift_is_rejected() -> Result<()
     assert!(scene.pose().satellites[0].center.z > original.satellites[0].center.z);
     scene.clear_forms();
     assert_eq!(*scene.pose(), original);
-    assert_eq!(draw::sample_for(2081003, Playback::Static)?.index, 9);
-    for variant in [None, Some(9)] {
-        let err = load(2081003, variant).err().unwrap();
+    assert_eq!(draw::sample_for(24, Playback::Static)?.index, 6);
+    for variant in [None, Some(6)] {
+        let err = load(24, variant).err().unwrap();
         assert_eq!(err.root_cause().to_string(), "intersecting plates");
     }
     Ok(())

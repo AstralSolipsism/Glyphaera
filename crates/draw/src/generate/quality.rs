@@ -453,7 +453,7 @@ pub(super) fn cluster(seed: u64, index: u64, playback: Playback) -> (serde_json:
     let mut key = [0; 32];
     stream.set_position(index * 32);
     stream.fill(&mut key);
-    let (_, mut layout) = super::compose(&key, playback, false).unwrap();
+    let (_, mut layout) = super::compose(&key, playback, false, None).unwrap();
     let wire = super::outline::apply(&mut layout, key[6], &[])
         .unwrap()
         .unwrap();
@@ -806,7 +806,7 @@ mod admission {
 
     #[test]
     fn a_strand_still_has_to_fit_the_frame() -> anyhow::Result<()> {
-        let strand = crate::sample_for(16, Playback::Static)?;
+        let strand = crate::select(16, Playback::Static, Some(0))?.winner;
         let mut layout: Value = serde_json::from_slice(&strand.config)?;
         layout["rings"][0]["motif"]["drawing"]["paths"][0]["scale"] = json!(2.);
         let score = Formation::parse(&serde_json::to_vec(&layout)?)?;
