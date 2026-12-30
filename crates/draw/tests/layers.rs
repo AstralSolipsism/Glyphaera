@@ -5,6 +5,29 @@ use rig::Relation;
 use serde_json::{Value, json};
 
 #[test]
+fn explicit_cluster_skips_only_variants_missing_its_anchors() -> Result<()> {
+    let plan = draw::sample_for(40, Playback::Static)?.composition.unwrap();
+    let selection = plan.select(40, None)?;
+    let accepted: Vec<_> = selection
+        .trials
+        .iter()
+        .enumerate()
+        .filter_map(|(i, trial)| trial.is_ok().then_some(i))
+        .collect();
+    assert_eq!(accepted, [1, 6, 16]);
+    assert_eq!(
+        selection.trials[3].as_ref().unwrap_err(),
+        "missing cluster mount"
+    );
+    let exact = plan.select(40, Some(3)).err().unwrap();
+    assert_eq!(
+        exact.to_string(),
+        "seed 40 variant 3 rejected: missing cluster mount"
+    );
+    Ok(())
+}
+
+#[test]
 fn seeded_layers_replay_from_the_saved_choices() -> Result<()> {
     for seed in [15, 320, 227, 1, 19, 40, 44] {
         let auto = draw::sample_for(seed, Playback::Static)?;

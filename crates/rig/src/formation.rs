@@ -587,16 +587,35 @@ pub struct Branch<T> {
 
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Connection {
-    pub from: String,
-    pub to: String,
-    pub power: Power,
+pub struct Connection {
+    pub(super) from: String,
+    pub(super) to: String,
+    pub(super) power: Power,
     #[serde(default)]
-    pub route: Route<String>,
+    pub(super) route: Route<String>,
     #[serde(default)]
-    pub bend: f32,
+    pub(super) bend: f32,
     #[serde(default)]
-    pub shell_add: f32,
+    pub(super) shell_add: f32,
+}
+
+impl Connection {
+    fn waypoints(&self) -> impl Iterator<Item = &String> {
+        let (via, branches) = match &self.route {
+            Route::Arc { via, .. } => (Some(via), &[][..]),
+            Route::Beam { branches, .. } => (None, branches.as_slice()),
+            _ => (None, &[][..]),
+        };
+        via.into_iter().chain(branches.iter().map(|b| &b.to))
+    }
+
+    /// All mounts needed before this connection can be resolved.
+    pub fn anchors(&self) -> impl Iterator<Item = &str> {
+        [&self.from, &self.to]
+            .into_iter()
+            .chain(self.waypoints())
+            .map(String::as_str)
+    }
 }
 
 fn register(mounts: &mut BTreeMap<String, Mount>, name: &str, mount: Mount) -> Result<()> {
@@ -729,21 +748,16 @@ impl TryFrom<Layout> for Formation {
                                 branches.is_empty() && r.iter().all(|&x| x > 0. && x <= 1.)
                             }
                         }
-                        && branches
-                            .iter()
-                            .all(|b| b.at > 0. && b.at < 1. && mounts.contains_key(&b.to))
+                        && branches.iter().all(|b| b.at > 0. && b.at < 1.)
                 }
                 Route::Rib(r) => [r.from_deg, r.to_deg].iter().all(|[a, b]| {
                     let span = (b - a).abs();
                     span > 0. && span < 180.
                 }),
-                Route::Arc { via, width } => {
-                    *width > 0. && mounts.contains_key(via) && via != &link.from && via != &link.to
-                }
+                Route::Arc { via, width } => *width > 0. && via != &link.from && via != &link.to,
             };
             ensure!(
-                mounts.contains_key(&link.from)
-                    && mounts.contains_key(&link.to)
+                link.anchors().all(|id| mounts.contains_key(id))
                     && link.from != link.to
                     && valid
                     && (matches!(link.route, Route::Tangent)
@@ -811,16 +825,12 @@ impl Formation {
     pub fn link_anchors(
         &self,
     ) -> impl Iterator<Item = ([Option<usize>; 2], impl Iterator<Item = Option<usize>>)> {
-        self.link_seats().zip(self.0.links.iter().map(|link| {
-            let (via, branches) = match &link.route {
-                Route::Arc { via, .. } => (Some(via), &[][..]),
-                Route::Beam { branches, .. } => (None, branches.as_slice()),
-                _ => (None, &[][..]),
-            };
-            via.into_iter()
-                .chain(branches.iter().map(|b| &b.to))
-                .map(|id| self.seat_index(id))
-        }))
+        self.link_seats().zip(
+            self.0
+                .links
+                .iter()
+                .map(|link| link.waypoints().map(|id| self.seat_index(id))),
+        )
     }
 
     pub fn children(&self) -> &[Child] {

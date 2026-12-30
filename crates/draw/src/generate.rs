@@ -183,9 +183,17 @@ fn search(
     stream.set_position(indices.start as u64 * 32);
     move |rejected| {
         let mut first_rejected = None;
+        let required = match requested {
+            Some(Composition::Cluster { links }) => required_seats(links)?,
+            _ => 0,
+        };
         for index in indices.by_ref() {
             let mut key = [0; 32];
             stream.fill(&mut key);
+            if seat_count(&key) < required {
+                rejected.push("missing cluster mount");
+                continue;
+            }
             let mut composition = requested.cloned();
             let mut adjustments = Vec::new();
             let (distribution, mut layout, wire, shortage) = if layered {
@@ -559,14 +567,39 @@ fn subtree(primary: bool, radius: f32, [a, b, c]: [u8; 3]) -> serde_json::Result
     }
 }
 
+// The key reserves eleven bytes for material and layout, then three per seat.
+const SEAT_OFFSET: usize = 11;
+
+fn seat_count(k: &[u8; 32]) -> usize {
+    // Give sparse arrangements half weight since they pass screening more often.
+    3 + usize::from((k[2] % 9).div_ceil(2))
+}
+
+// Only a valid cluster seat can be absent in one variant and present in
+// another. Other names (including ring IDs) still go through Formation.
+fn required_seats(links: &[Value]) -> Result<usize> {
+    const MAX_SEATS: usize = (32 - SEAT_OFFSET) / 3;
+    let mut required = 0;
+    for link in links {
+        for id in rig::Connection::deserialize(link)?.anchors() {
+            if let Some(i) = id
+                .strip_prefix("node")
+                .and_then(|n| n.parse::<usize>().ok())
+                && i < MAX_SEATS
+            {
+                required = required.max(i + 1);
+            }
+        }
+    }
+    Ok(required)
+}
+
 fn compose(
     k: &[u8; 32],
     playback: Playback,
     cluster: bool,
 ) -> serde_json::Result<(&'static str, Value)> {
-    // Two material bytes, nine layout choices, then three bytes per seat.
-    // Give sparse arrangements half weight since they pass screening more often.
-    let count = 3 + usize::from((k[2] % 9).div_ceil(2));
+    let count = seat_count(k);
     let family = k[3] % 4;
     let axis = Vec2::from_angle((f32::from(k[4]) / 255. - 0.5) * 1.25);
     let hub = axis * (f32::from(k[5]) / 255. - 0.5) * 0.68;
@@ -615,7 +648,7 @@ fn compose(
         [0.63, 1.07],
     );
     let main = 0.39 + f32::from(k[10] % 28) * 0.01;
-    let (seats, _) = k[11..].as_chunks::<3>();
+    let (seats, _) = k[SEAT_OFFSET..].as_chunks::<3>();
     for (i, &[a, b, c]) in seats.iter().take(count).enumerate() {
         let t = (i as f32 - 1.) / (count - 2) as f32;
         let reach = 0.62 + f32::from(b) * 0.0017;
