@@ -14,14 +14,21 @@ use std::{borrow::BorrowMut, f32::consts::TAU};
 pub enum Sector<T = Option<Box<Composition>>> {
     Pack([T; 2]),
     Tile([T; 2]),
-    Arm { mirror: bool, seat: T },
+    Arm {
+        mirror: bool,
+        seat: T,
+    },
+    Frieze {
+        ornament: Option<super::Ornament>,
+        seat: T,
+    },
 }
 
 impl<T> Sector<T> {
     pub(super) fn child(&mut self, index: usize) -> &mut T {
         match self {
             Self::Pack(p) | Self::Tile(p) => &mut p[index],
-            Self::Arm { seat, .. } => seat,
+            Self::Arm { seat, .. } | Self::Frieze { seat, .. } => seat,
         }
     }
 }
@@ -180,7 +187,7 @@ impl Frame<'_> {
             inv.check(&hole_vertices)?;
         }
         let mut paths = Vec::new();
-        let mut edge = |a, b, rim: bool| -> Result<_> {
+        let edge = |paths: &mut Vec<Value>, a, b, rim: bool| -> Result<_> {
             let mut path = match inversion {
                 Some(inv) => inv.edge(a, b)?,
                 None => line(&[a, b], 3.),
@@ -201,7 +208,7 @@ impl Frame<'_> {
                         .into_iter()
                         .flatten()
                         .any(|s| matches!(s, Sector::Tile(_)));
-                wall.then(|| edge(hole_vertices[i], rays[i] * rim[i], false))
+                wall.then(|| edge(&mut paths, hole_vertices[i], rays[i] * rim[i], false))
                     .transpose()
             })
             .collect::<Result<Vec<_>>>()?;
@@ -221,7 +228,7 @@ impl Frame<'_> {
                 hole_vertices[i],
             ];
             // Inversion exchanges the two boundaries. Never dress the opening.
-            let inner = edge(c, d, inversion.is_some() && sector.is_some())?;
+            let inner = edge(&mut paths, c, d, inversion.is_some() && sector.is_some())?;
             let Some(sector) = sector else { continue };
             if let Sector::Arm { mirror, seat } = sector {
                 let (dir, reach, r, elbow) = arm(a, b, [rays[i], rays[j]], hub);
@@ -240,9 +247,24 @@ impl Frame<'_> {
                 continue;
             }
             let bisector = (rays[i] + rays[j]).normalize();
-            let outer = edge(a, b, inversion.is_none())?;
+            if let Sector::Frieze { ornament, seat } = sector {
+                let id = (2 * i).to_string();
+                let outer = rim[i].min(rim[j]);
+                let (reach, r) =
+                    self.reserve(&mut paths, &id, *ornament, bisector, step, [hole, outer])?;
+                self.place(
+                    &mut layout,
+                    &id,
+                    bisector * reach,
+                    bisector,
+                    [r; 2],
+                    seat.borrow_mut(),
+                )?;
+                continue;
+            }
+            let outer = edge(&mut paths, a, b, inversion.is_none())?;
             let discs = if matches!(sector, Sector::Tile(_)) {
-                let diagonal = edge(a, c, false)?;
+                let diagonal = edge(&mut paths, a, c, false)?;
                 // Cell is a straight triangle contract, never bind it to arc chords.
                 if inversion.is_none() {
                     for (seat, walls) in [

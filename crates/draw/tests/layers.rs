@@ -1121,6 +1121,150 @@ fn drawing(pose: &Pose) -> &rig::Drawing {
     d
 }
 
+fn engraving_count(d: &rig::Drawing) -> usize {
+    d.paths.iter().filter(|p| d.engraving(p).is_some()).count()
+}
+
+#[test]
+fn a_frieze_reserves_only_its_own_arc_before_dressing() -> Result<()> {
+    let select = |request: Value, emphasis| -> Result<draw::Sample> {
+        let plan: Composition = serde_json::from_value(json!({"radial":{
+            "hole":0.21, "rim":[1.,0.98,0.97,0.94,1.], "sectors":[
+                {"frieze":{"ornament":request,"seat":"insert"}},
+                {"pack":["blank",null]}, null, {"frieze":{"seat":"blank"}}, null
+            ]
+        }}))?;
+        Ok(plan.select_with(15, Some(0), Some(emphasis))?.winner)
+    };
+    let build = |request| select(request, draw::Emphasis::Echo);
+    let bare = build(Value::Null)?;
+    let rest = bare.wire.initial_pose();
+    // Trace keeps the neighboring pack rim alongside the new script arc.
+    let rim = drawing(&rest).paths.iter().find(|p| p.engrave).unwrap();
+    let traced = select(json!("script"), draw::Emphasis::Trace)?;
+    let pose = Formation::parse(&traced.config)?.initial_pose();
+    let traced = drawing(&pose);
+    assert!(traced.edging.is_some());
+    assert!(traced.paths.contains(rim));
+    assert_eq!(engraving_count(traced), 2);
+
+    let short = build(json!({"stars":40}))?;
+    assert_eq!(short.config, bare.config);
+    assert!(short.adjustments[0].contains("below detail budget"));
+    assert!(
+        build(json!({"braid":0}))
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("positive repeat count")
+    );
+    let narrow: Composition = serde_json::from_value(json!({"radial":{
+        "hole":0.8, "rim":[1.,1.,1.],
+        "sectors":[{"frieze":{"ornament":"script","seat":"blank"}},null,null]
+    }}))?;
+    let strip = narrow.select(15, Some(0))?.winner;
+    assert!(strip.adjustments[0].contains("too narrow"));
+    let plate = strip.wire.initial_pose().satellites[0];
+    let reach = plate.center.truncate().length();
+    assert!(reach - plate.radius >= 0.8);
+    assert!(reach + plate.radius <= 1.);
+    let narrow_pose = Formation::parse(&strip.config)?.initial_pose();
+    assert_eq!(engraving_count(drawing(&narrow_pose)), 0);
+
+    for request in [json!("script"), json!({"stars":3}), json!({"braid":4})] {
+        let sample = build(request.clone())?;
+        let wire = sample.wire.initial_pose();
+        let full = Formation::parse(&sample.config)?.initial_pose();
+        let plate = wire.satellites[0];
+        assert!(plate.center.truncate().length() - plate.radius >= 0.21);
+        assert!(plate.radius < rest.satellites[0].radius);
+        assert!(plate.center.length() < rest.satellites[0].center.length());
+        assert_eq!(wire.satellites[1..], rest.satellites[1..]);
+        assert_eq!(wire.satellites, full.satellites);
+        assert_eq!(drawing(&wire).paths.len(), drawing(&rest).paths.len());
+        assert_eq!(drawing(&wire).regions, drawing(&rest).regions);
+        let d = drawing(&full);
+        assert!(d.edging.is_none());
+        assert!(d.paths.contains(rim));
+        let engraved = engraving_count(d);
+        if request == "script" {
+            assert_eq!(engraved, 1);
+            assert_eq!(d.paths.len(), drawing(&wire).paths.len());
+        } else if request.get("stars").is_some() {
+            assert_eq!(engraved, 3);
+            for p in d.paths.iter().filter(|p| d.engraving(p).is_some()) {
+                let rig::Shape::Star { center, .. } = p.shape else {
+                    panic!()
+                };
+                assert!(
+                    Vec2::from(center).distance(plate.center.truncate())
+                        > plate.radius + p.scale[0]
+                );
+            }
+        } else {
+            assert_eq!(
+                d.paths.last().unwrap().weave.as_ref().unwrap().with,
+                d.paths.len() - 2
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn undersized_frieze_reports_its_local_fallback() -> Result<()> {
+    let sample = draw::sample_for(2089003, Playback::Static)?;
+    assert_eq!(sample.index, 1);
+    let mount = sample.regions.iter().find(|r| r.path == "6").unwrap();
+    assert_eq!(mount.selected, "mixed");
+    assert!(mount.available.contains(&"mixed"));
+    assert!(!mount.available.contains(&"frieze"));
+    let mut fallback = sample
+        .adjustments
+        .iter()
+        .filter(|s| s.starts_with("6: frieze"));
+    let reason = fallback.next().unwrap();
+    assert!(reason.contains("below detail budget") && reason.contains("mixed"));
+    assert!(fallback.next().is_none());
+    Ok(())
+}
+
+#[test]
+fn ornament_led_draws_replay_at_the_root_and_on_a_nested_plate() -> Result<()> {
+    for (seed, variant, path, engraved) in [
+        (20, 1, "", 5),
+        (31, 1, "", 9),
+        (35, 4, "", 0),
+        (40, 5, "4", 5),
+    ] {
+        let sample = draw::select(seed, Playback::Static, Some(variant))?.winner;
+        let region = sample.regions.iter().find(|r| r.path == path).unwrap();
+        assert_eq!(region.selected, "frieze");
+        assert!(region.available.contains(&"frieze"));
+        let formation = Formation::parse(&sample.config)?;
+        let root = formation.initial_pose();
+        let local = if path.is_empty() {
+            assert_eq!(
+                draw::sample_for(seed, Playback::Static)?.config,
+                sample.config
+            );
+            &root
+        } else {
+            let seat = root.formation.seat_index(path).unwrap();
+            &root.instances.iter().find(|(i, _)| *i == seat).unwrap().1
+        };
+        let d = drawing(local);
+        assert_eq!(engraving_count(d), engraved, "{seed}/{variant}");
+        let plan: Composition = serde_json::from_value(json!(sample.composition))?;
+        assert_eq!(
+            plan.select(seed, Some(variant))?.winner.config,
+            sample.config
+        );
+        inspect(&formation).unwrap();
+    }
+    Ok(())
+}
+
 #[test]
 fn mixed_gap_follows_two_seats_and_reuses_the_tiled_wall() -> Result<()> {
     let sample = draw::select(2077001, Playback::Static, Some(0))?.winner;

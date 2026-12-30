@@ -170,9 +170,11 @@ pub struct Region {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Path {
-    /// Use the drawing's edging seal on this outer fold or star centre.
+    /// This outer fold or star centre can carry an impression.
     #[serde(default)]
     pub engrave: bool,
+    /// A local impression does not enable tracing on the rest of the drawing.
+    pub seal: Option<String>,
     /// Minimum projected radius of the containing drawing for this detail.
     #[serde(default)]
     pub min_radius_px: f32,
@@ -272,6 +274,12 @@ fn single_circuit(mut sides: u8, mut step: u8) -> bool {
 }
 
 impl Drawing {
+    pub fn engraving<'a>(&'a self, path: &'a Path) -> Option<&'a str> {
+        path.seal
+            .as_deref()
+            .or(self.edging.as_deref().filter(|_| path.engrave))
+    }
+
     fn validate(&self) -> Result<()> {
         ensure!(
             !self.regions.is_empty() || !self.paths.is_empty(),
@@ -346,7 +354,8 @@ impl Drawing {
             };
             ensure!(
                 valid
-                    && (!path.engrave || matches!(path.shape, Shape::Fold(_) | Shape::Star { .. }))
+                    && (!(path.engrave || path.seal.is_some())
+                        || matches!(path.shape, Shape::Fold(_) | Shape::Star { .. }))
                     && path.min_radius_px >= 0.
                     && path.width > 0.
                     && path.scale.iter().all(|&s| s > 0.)

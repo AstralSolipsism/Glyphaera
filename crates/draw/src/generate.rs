@@ -9,7 +9,7 @@ use composition::{
 };
 pub use composition::{dress, motions, studies, wireframes};
 pub use diagnostics::{Rating, compare};
-pub use layers::{Composition, Inversion, Region, Sector};
+pub use layers::{Composition, Inversion, Ornament, Region, Sector};
 pub use quality::inspect;
 
 use crate::{Camera, Formation, POSTER_SIZE, Phase, Playback, Style, geometry::spiral, mesh};
@@ -190,13 +190,13 @@ fn search(
             let mut key = [0; 32];
             stream.fill(&mut key);
             // A raw variant owns its entire construction, including the root.
+            let mut trace = layers::Trace::default();
             let mut composition = if automatic {
-                Composition::root(&key)
+                Composition::root(&key, &mut trace.adjustments)
             } else {
                 requested.cloned()
             };
-            let mut adjustments = Vec::new();
-            let mut regions = Vec::new();
+            let mut reservations = Vec::new();
             let layered = composition
                 .as_mut()
                 .filter(|plan| !matches!(plan, Composition::Cluster { .. }));
@@ -208,7 +208,7 @@ fn search(
                     rejected.push("group seat count mismatch");
                     continue;
                 }
-                layers::fit(&key, automatic, plan, &mut adjustments, &mut regions)?
+                layers::fit(&key, automatic, plan, &mut trace, &mut reservations)?
             } else if automatic
                 && let Some((name, mut layout)) = composition::structure(key[0] >> 4, &key)
             {
@@ -227,7 +227,7 @@ fn search(
                 (name, layout, wire, None)
             };
             if automatic {
-                regions.insert(0, Region::root(distribution));
+                trace.regions.insert(0, Region::root(distribution));
             }
             let inspection = if let Some(reason) = shortage {
                 const FAILURE: &str =
@@ -278,7 +278,10 @@ fn search(
                 (emphasis, seal)
             });
             assemble(&mut layout, &pose, camera, None, style, &mut seals, accent);
-            if playback == Playback::Static {
+            if let Some((_, seal)) = accent {
+                for strip in reservations {
+                    strip.dress(&mut layout, seal, &mut trace.adjustments);
+                }
                 single_pose(&mut layout);
             }
             return Ok(Some(Sample {
@@ -288,8 +291,8 @@ fn search(
                 first_rejected,
                 distribution,
                 composition,
-                adjustments,
-                regions,
+                adjustments: trace.adjustments,
+                regions: trace.regions,
                 rejected: std::mem::take(rejected),
                 skeleton,
             }));
