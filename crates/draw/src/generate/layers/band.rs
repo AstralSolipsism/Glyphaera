@@ -1,12 +1,61 @@
 //! Partition the strip between two star-shaped polygons in the same radial frame.
-use super::{Composition, Frame, Pair, line, score};
+use super::{Composition, Frame, connect_arm, hub_score, line, score};
 use crate::geometry::COPLANAR;
 use anyhow::{Result, ensure};
 use bevy::math::Vec2;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::f32::consts::TAU;
+use std::{borrow::BorrowMut, f32::consts::TAU};
+
+/// Slots can be owned by a radial plan or borrowed from a uniform band.
+/// Each rule keeps the outer address 2*i across edits.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Sector<T = Option<Box<Composition>>> {
+    Pack([T; 2]),
+    Tile([T; 2]),
+    Arm { mirror: bool, seat: T },
+}
+
+impl<T> Sector<T> {
+    pub(super) fn child(&mut self, index: usize) -> &mut T {
+        match self {
+            Self::Pack(p) | Self::Tile(p) => &mut p[index],
+            Self::Arm { seat, .. } => seat,
+        }
+    }
+}
 
 impl Composition {
+    // Some outer seats echo the same imprint order. Frame::place grows
+    // each seat in its own space, with a key independent of previous sectors.
+    pub(super) fn mixed(k: &[u8; 32]) -> Self {
+        let n = 4 + usize::from(k[5] % 5);
+        let sectors = k[18..18 + n]
+            .iter()
+            .map(|&v| {
+                let seat = (v & 0x30 == 0x10).then(|| Box::new(Self::imprint(k[6])));
+                match v % 8 {
+                    0 => None,
+                    1 | 2 => Some(Sector::Tile([seat, None])),
+                    3 | 4 => Some(Sector::Pack([seat, None])),
+                    _ => Some(Sector::Arm {
+                        mirror: v & 8 != 0,
+                        seat,
+                    }),
+                }
+            })
+            .collect();
+        Self::Radial {
+            hole: 0.12 + 0.001 * f32::from(k[8]),
+            rim: k[9..9 + n]
+                .iter()
+                .map(|&v| 1. - 0.0016 * f32::from(v))
+                .collect(),
+            sectors,
+        }
+    }
+
     pub(in crate::generate) fn band(k: &[u8; 32]) -> Self {
         let n = 6 + usize::from(k[5] % 4);
         let opening = usize::from(k[6]) % n;
@@ -60,14 +109,32 @@ fn pack(axis: Vec2, a: Vec2, b: Vec2, inner: Vec2) -> [(Vec2, f32); 2] {
     [(axis * x, r), (axis * (x - r - q * r), q * r)]
 }
 
+// Aim at the outer midpoint. A disc tangent to the outer wall retreats
+// r/slope from that point. Reserve another radius for the relay, then
+// bound both the disc and the reflected relay by the closer radial wall.
+fn arm(a: Vec2, b: Vec2, [left, right]: [Vec2; 2], hub: f32) -> (Vec2, f32, f32, Vec2) {
+    let mid = a.midpoint(b);
+    let dir = mid.normalize();
+    let slope = (a - b).perp().normalize().dot(dir);
+    let side = dir.perp_dot(right).min(left.perp_dot(dir));
+    let start = hub / dir.dot((left + right).normalize());
+    let r = ((mid.length() - start) / (2. + slope.recip()))
+        .min(mid.length() * side / (1. + side / slope));
+    let reach = mid.length() - r / slope;
+    let gap = reach - r - start;
+    let x = start + gap * 0.5;
+    let y = (x * side).min(gap) * 0.5;
+    (dir, reach, r, Vec2::new(x, y))
+}
+
 impl Frame<'_> {
-    pub(super) fn band(
+    pub(super) fn band<T: BorrowMut<Option<Box<Composition>>>>(
         &self,
         axis: Vec2,
-        tiled: bool,
         hole: f32,
         rim: &[f32],
-        seats: &mut [Option<Pair>],
+        seats: &mut [Option<Sector<T>>],
+        mixed: bool,
     ) -> Result<Value> {
         let n = rim.len();
         ensure!(
@@ -96,14 +163,24 @@ impl Frame<'_> {
         // One physical wall for both neighbors, including the wraparound seam.
         let spokes: Vec<_> = (0..n)
             .map(|i| {
-                let left = seats[(i + n - 1) % n].is_some();
-                let right = seats[i].is_some();
-                (left != right || (tiled && left)).then(|| edge(rays[i] * hole, rays[i] * rim[i]))
+                let left = &seats[(i + n - 1) % n];
+                let right = &seats[i];
+                let wall = left.is_some() != right.is_some()
+                    || [left, right]
+                        .into_iter()
+                        .flatten()
+                        .any(|s| matches!(s, Sector::Tile(_)));
+                wall.then(|| edge(rays[i] * hole, rays[i] * rim[i]))
             })
             .collect();
-        let mut layout = score(vec![], vec![]);
+        let hub = hole * (step * 0.5).cos();
+        let mut layout = if mixed {
+            hub_score(n, hub, axis.to_angle().to_degrees())
+        } else {
+            score(vec![], vec![])
+        };
         let mut relations = Vec::new();
-        for (i, pair) in seats.iter_mut().enumerate() {
+        for (i, sector) in seats.iter_mut().enumerate() {
             let j = (i + 1) % n;
             let [a, b, c, d] = [
                 rays[i] * rim[i],
@@ -112,10 +189,24 @@ impl Frame<'_> {
                 rays[i] * hole,
             ];
             let inner = edge(c, d);
-            let Some(pair) = pair else { continue };
-            let outer = edge(a, b);
+            let Some(sector) = sector else { continue };
+            if let Sector::Arm { mirror, seat } = sector {
+                let (dir, reach, r, elbow) = arm(a, b, [rays[i], rays[j]], hub);
+                let id = (2 * i).to_string();
+                self.place(
+                    &mut layout,
+                    &id,
+                    dir * reach,
+                    dir,
+                    [r; 2],
+                    seat.borrow_mut(),
+                )?;
+                connect_arm(&mut layout, &id, dir, hub, elbow, elbow.y * 0.36, *mirror);
+                continue;
+            }
             let bisector = (rays[i] + rays[j]).normalize();
-            let discs = if tiled {
+            let outer = edge(a, b);
+            let discs = if matches!(sector, Sector::Tile(_)) {
                 let diagonal = edge(a, c);
                 for (seat, walls) in [
                     (2 * i, [outer, spokes[j].unwrap(), diagonal]),
@@ -127,18 +218,20 @@ impl Frame<'_> {
             } else {
                 pack(bisector, a, b, d)
             };
-            for (k, ((center, r), plan)) in discs.into_iter().zip(pair).enumerate() {
+            for (k, (center, r)) in discs.into_iter().enumerate() {
                 self.place(
                     &mut layout,
                     &(2 * i + k).to_string(),
                     center,
                     bisector,
                     [r; 2],
-                    plan,
+                    sector.child(k).borrow_mut(),
                 )?;
             }
         }
-        layout["rings"][0]["motif"]["drawing"]["paths"] = paths.into();
+        let strokes = &mut layout["rings"][0]["motif"]["drawing"]["paths"];
+        paths.append(strokes.as_array_mut().unwrap());
+        *strokes = paths.into();
         layout["relations"] = relations.into();
         Ok(layout)
     }
