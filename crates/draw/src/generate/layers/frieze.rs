@@ -149,17 +149,18 @@ impl Frame<'_> {
             if reason.is_none() {
                 wall -= depth;
             }
-            self.reservations.push(Reservation {
-                path: self.path.to_owned(),
-                seat: id.to_owned(),
-                arc: paths.len(),
-                ornament,
-                axis,
-                step,
-                outer,
-                depth,
-                reason,
-            });
+            self.reservations
+                .push(super::Reservation::Strip(Reservation {
+                    path: self.path.to_owned(),
+                    seat: id.to_owned(),
+                    arc: paths.len(),
+                    ornament,
+                    axis,
+                    step,
+                    outer,
+                    depth,
+                    reason,
+                }));
         }
         // Keep the sagitta below half the available width on a thin strip.
         let pieces = ((step * 0.5 / ((wall + hole) / (2. * wall)).acos()).ceil() as usize).max(32);

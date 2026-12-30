@@ -299,7 +299,11 @@ impl Drawing {
                 "invalid region radius or fill"
             );
         }
-        for (i, path) in self.paths.iter().enumerate() {
+        Self::validate_paths(&self.paths, self.regions.len())
+    }
+
+    fn validate_paths(paths: &[Path], regions: usize) -> Result<()> {
+        for (i, path) in paths.iter().enumerate() {
             let valid = match &path.shape {
                 Shape::Polygon {
                     sides,
@@ -359,7 +363,7 @@ impl Drawing {
                     && path.min_radius_px >= 0.
                     && path.width > 0.
                     && path.scale.iter().all(|&s| s > 0.)
-                    && path.behind.iter().all(|&j| j < self.regions.len())
+                    && path.behind.iter().all(|&j| j < regions)
                     && path.weave.as_ref().is_none_or(|w| w.with < i && w.gap > 0.),
                 "invalid drawing path or reference at {i}"
             );
@@ -486,6 +490,9 @@ pub struct Child {
     #[serde(default)]
     pub speed: f32,
     pub instance: Option<Instance>,
+    /// Strokes on the solid plate itself, in its spinning unit frame.
+    #[serde(default)]
+    pub etch: Vec<Path>,
     pub seal: Option<String>,
     pub tile: Option<String>,
     pub finial: Option<Finial>,
@@ -719,6 +726,22 @@ impl Formation {
                     "invalid opening on {}",
                     child.id
                 );
+            }
+            if !child.etch.is_empty() {
+                ensure!(
+                    child.face == Face::Plate
+                        && child.instance.is_none()
+                        && child.seal.is_none()
+                        && child.etch.iter().all(|p| matches!(
+                            p.shape,
+                            Shape::Fold(_) | Shape::Star { .. }
+                        ) && p.weave.is_none()
+                            && !p.engrave
+                            && p.seal.is_none()),
+                    "expected plain strokes on a free plate at {}",
+                    child.id
+                );
+                Drawing::validate_paths(&child.etch, 0)?;
             }
             if let Some(instance) = &child.instance {
                 ensure!(

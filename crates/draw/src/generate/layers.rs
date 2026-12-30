@@ -1,12 +1,12 @@
 //! Each operator owns its boundary and passes an inscribed unit frame to
 //! the requested seats. Only ordinary local drawings and relations are saved.
 mod band;
+mod etch;
 mod frieze;
 mod gaps;
 mod inversion;
 pub use band::Sector;
 pub use frieze::Ornament;
-pub(super) use frieze::Reservation;
 use gaps::Flank;
 pub use inversion::Inversion;
 
@@ -15,7 +15,9 @@ use super::{
     quality::{self, Mount, Shortfall},
 };
 use crate::{
-    Camera, Formation, POSTER_SIZE, Playback, Pose, geometry::spiral, mesh::MIN_INSTANCE_RADIUS_PX,
+    Camera, Formation, POSTER_SIZE, Playback, Pose,
+    geometry::spiral,
+    mesh::{MIN_INSTANCE_RADIUS_PX, MIN_SEAL_PX},
 };
 use anyhow::{Result, ensure};
 use bevy::math::{Vec2, Vec3};
@@ -44,6 +46,8 @@ pub enum Composition {
     Local,
     /// Grow embedded marks within a single drawing. A gap keeps its angle.
     Imprint { sectors: u8, gap: Option<u8> },
+    /// Spend at most this many strokes on the supporting plate itself.
+    Etch { budget: u8 },
     /// Reserve the plate without a drawing or a seal.
     Blank,
     /// One radial sector per entry. A vacant sector keeps its angular address.
@@ -478,6 +482,7 @@ impl Composition {
                 ))
             }
             Self::Blank => anyhow::bail!("blank requires a parent seat"),
+            Self::Etch { .. } => anyhow::bail!("etch requires a parent seat"),
             Self::Orbit {
                 gaps,
                 mirror,
@@ -528,13 +533,7 @@ impl Composition {
                 Ok((name, layout))
             }
             Self::Split { tip, north, south } => {
-                let top = Vec2::new((f32::from(k[5]) / 255. - 0.5) * 1.1, 0.8);
-                // A mirrored pair shares the original draw, not subsequent tip edits.
-                let bottom = if k[3] & 1 != 0 {
-                    -top
-                } else {
-                    Vec2::new(f32::from(k[6]) / 255. - 0.5, -0.62)
-                };
+                let [top, bottom] = tips(k);
                 let top = tip.map(Vec2::from).unwrap_or(top);
                 ensure!(
                     top.y > 0. && top.length_squared() <= 1.,
@@ -607,12 +606,14 @@ impl Composition {
     }
 }
 
-/// A free draw in the unit frame of one mount. The estimate is an upper
-/// budget, not the projected radius checked during fitting.
+/// Mount decisions use the first-pass estimate. Plate strokes use the
+/// projected radius after fitting and their branch's remaining allowance.
 #[derive(Debug, Serialize)]
 pub struct Region {
     pub path: String,
     pub budget_px: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub budget_strokes: Option<u8>,
     pub available: &'static [&'static str],
     pub selected: &'static str,
 }
@@ -622,6 +623,7 @@ impl Region {
         Self {
             path: String::new(),
             budget_px: POSTER_SIZE[1] as f32 * 0.5,
+            budget_strokes: None,
             available: &[
                 "split", "rail", "strand", "shell", "orbit", "packing", "tiling", "mixed",
                 "frieze", "spiral", "zigzag", "scatter", "flanks",
@@ -640,10 +642,10 @@ enum Scope {
 }
 
 impl Scope {
-    fn operations(self, pixels: f32, frieze: bool) -> &'static [&'static str] {
+    fn operations(self, pixels: f32, plate: f32, frieze: bool) -> &'static [&'static str] {
         const OPS: &[&str] = &[
-            "inherit", "stop", "blank", "insert", "local", "imprint", "split", "rail", "orbit",
-            "packing", "tiling", "mixed", "frieze",
+            "inherit", "stop", "blank", "etch", "insert", "local", "imprint", "split", "rail",
+            "orbit", "packing", "tiling", "mixed", "frieze",
         ];
         // Only a split cell can inherit. An arm must retain its plate.
         let first = match self {
@@ -652,7 +654,7 @@ impl Scope {
             _ => 1,
         };
         if pixels < MIN_INSTANCE_RADIUS_PX {
-            &OPS[first.max(1)..3]
+            &OPS[first.max(1)..3 + usize::from(plate >= MIN_SEAL_PX)]
         } else {
             &OPS[first..OPS.len() - usize::from(!frieze)]
         }
@@ -663,6 +665,11 @@ impl Scope {
 pub(super) struct Trace {
     pub(super) regions: Vec<Region>,
     pub(super) adjustments: Vec<String>,
+}
+
+pub(super) enum Reservation {
+    Strip(frieze::Reservation),
+    Etch(etch::Etch),
 }
 
 pub(super) struct Frame<'a> {
@@ -842,6 +849,30 @@ fn connect_arm(
     }
 }
 
+fn tips(k: &[u8; 32]) -> [Vec2; 2] {
+    let top = Vec2::new((f32::from(k[5]) / 255. - 0.5) * 1.1, 0.8);
+    // A mirrored pair shares the original draw, not subsequent tip edits.
+    let bottom = if k[3] & 1 != 0 {
+        -top
+    } else {
+        Vec2::new(f32::from(k[6]) / 255. - 0.5, -0.62)
+    };
+    [top, bottom]
+}
+
+fn wall(axis: Vec2, [top, bottom]: [Vec2; 2]) -> [Vec2; 5] {
+    [-axis, axis.rotate(top), axis, axis.rotate(bottom), -axis]
+}
+
+fn cell(axis: Vec2, tip: Vec2) -> (Vec2, Vec2, f32) {
+    let (center, radius) = rig::incircle(tip);
+    (
+        axis.rotate(center),
+        axis.rotate((tip - center).normalize()),
+        radius,
+    )
+}
+
 impl Frame<'_> {
     fn split(
         mut self,
@@ -851,19 +882,11 @@ impl Frame<'_> {
         south: &mut Option<Box<Composition>>,
     ) -> Result<(&'static str, Value)> {
         self.scope = Scope::Cell([top, bottom]);
-        let wall = [-axis, axis.rotate(top), axis, axis.rotate(bottom), -axis];
+        let wall = wall(axis, [top, bottom]);
         let mut layout = score(vec![], vec![line(&wall, 4.), line(&[-axis, axis], 3.)]);
         for (id, point, plan) in [("north", top, north), ("south", bottom, south)] {
-            let (center, radius) = rig::incircle(point);
-            let heading = axis.rotate((point - center).normalize());
-            self.place(
-                &mut layout,
-                id,
-                axis.rotate(center),
-                heading,
-                [radius; 2],
-                plan,
-            )?;
+            let (center, heading, radius) = cell(axis, point);
+            self.place(&mut layout, id, center, heading, [radius; 2], plan)?;
         }
         layout["relations"] = json!([
             {"cell":{"seat":"north","walls":[[0,0],[0,1],[1,0]]}},
@@ -928,7 +951,11 @@ impl Frame<'_> {
 
     // Only the first automatic pass can fill a free seat or release a
     // binding too small to render. Report the same budget used for the draw.
-    fn choose(&mut self, plan: &mut Option<Box<Composition>>) -> &'static [&'static str] {
+    fn choose(
+        &mut self,
+        plan: &mut Option<Box<Composition>>,
+        plate: f32,
+    ) -> &'static [&'static str] {
         let Some(trace) = &mut self.trace else {
             return &[];
         };
@@ -937,10 +964,16 @@ impl Frame<'_> {
         }
         let k = self.key;
         let lead = frieze::Lead::new(k, self.pixels);
-        let available = self.scope.operations(self.pixels, lead.is_ok());
+        let available = self.scope.operations(self.pixels, plate, lead.is_ok());
         let choice = if self.pixels * f32::from(k[1]) / 256. < MIN_INSTANCE_RADIUS_PX {
-            // A missing orbit sector removes the arm and invalidates an inset.
-            (matches!(self.scope, Scope::Arm) || k[0] & 1 != 0).then_some(Composition::Blank)
+            if k[0] & 1 != 0 {
+                Some(Composition::Blank)
+            } else if plate >= MIN_SEAL_PX && k[10] & 1 != 0 {
+                Some(Composition::Etch { budget: 12 })
+            } else {
+                // A missing orbit sector removes the arm and invalidates an inset.
+                matches!(self.scope, Scope::Arm).then_some(Composition::Blank)
+            }
         } else {
             match k[0] & 3 {
                 0 => Some(Composition::Insert),
@@ -981,10 +1014,14 @@ impl Frame<'_> {
             scope: self.scope,
             reservations: self.reservations,
         };
-        let available = child.choose(plan);
+        let available = child.choose(plan, self.pixels * bare);
         let (selected, local) = match plan.as_deref_mut() {
             None => ("stop", None),
             Some(Composition::Blank) => ("blank", None),
+            Some(Composition::Etch { budget }) => {
+                child.reserve_etch(direction, *budget);
+                ("etch", None)
+            }
             Some(Composition::Insert) => {
                 let angle = if matches!(self.scope, Scope::Arm) {
                     direction.to_angle().to_degrees()
@@ -1002,13 +1039,17 @@ impl Frame<'_> {
             trace.regions.push(Region {
                 path,
                 budget_px: pixels,
+                budget_strokes: None,
                 available,
                 selected,
             });
         }
         let radius = if local.is_some() { full } else { bare };
         let seat = mount(layout, id, center, radius, 0., local);
-        if matches!(plan.as_deref(), Some(Composition::Blank)) {
+        if matches!(
+            plan.as_deref(),
+            Some(Composition::Blank | Composition::Etch { .. })
+        ) {
             seat["seal"] = Value::Null;
         }
         Ok(())

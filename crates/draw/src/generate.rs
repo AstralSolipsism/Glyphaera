@@ -34,7 +34,7 @@ pub struct Sample {
     pub composition: Option<Composition>,
     /// Local space requests made while retaining this variant.
     pub adjustments: Vec<String>,
-    /// First-pass decisions, before projection fitting or rollback.
+    /// Initial mount decisions and the strokes grown on the fitted plates.
     pub regions: Vec<Region>,
     pub rejected: Vec<&'static str>,
     pub skeleton: quality::Skeleton,
@@ -279,8 +279,15 @@ fn search(
             });
             assemble(&mut layout, &pose, camera, None, style, &mut seals, accent);
             if let Some((_, seal)) = accent {
-                for strip in reservations {
-                    strip.dress(&mut layout, seal, &mut trace.adjustments);
+                for reservation in reservations {
+                    match reservation {
+                        layers::Reservation::Strip(strip) => {
+                            strip.dress(&mut layout, seal, &mut trace.adjustments)
+                        }
+                        layers::Reservation::Etch(etch) => {
+                            etch.dress(&mut layout, &pose, &mut trace)
+                        }
+                    }
                 }
                 single_pose(&mut layout);
             }
@@ -316,6 +323,14 @@ fn single_pose(layout: &mut Value) {
             }
         }
     }
+    fn fix_paths(paths: &mut [Value]) {
+        for path in paths {
+            fix(path, &["scale", "angle_deg"]);
+            if let Some(knot) = path.pointer_mut("/shape/knot") {
+                fix(knot, &["inner"]);
+            }
+        }
+    }
     fix(layout, &["tilt_deg", "arc_turns"]);
     for ring in layout["rings"].as_array_mut().unwrap() {
         fix(ring, &["radius", "depth", "fold_deg"]);
@@ -329,12 +344,12 @@ fn single_pose(layout: &mut Value) {
             }
         }
         if let Some(paths) = drawing.get_mut("paths").and_then(Value::as_array_mut) {
-            for path in paths {
-                fix(path, &["scale", "angle_deg"]);
-                if let Some(knot) = path.pointer_mut("/shape/knot") {
-                    fix(knot, &["inner"]);
-                }
-            }
+            fix_paths(paths);
+        }
+    }
+    for child in layout["children"].as_array_mut().unwrap() {
+        if let Some(paths) = child.get_mut("etch").and_then(Value::as_array_mut) {
+            fix_paths(paths);
         }
     }
     if let Some(locals) = layout.get_mut("formations").and_then(Value::as_object_mut) {

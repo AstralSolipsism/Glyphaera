@@ -104,6 +104,18 @@ impl Ink {
         }
         let seats = &pose.satellites[pose.formation.chains().count()..];
         for (child, &disc) in pose.formation.children().iter().zip(seats) {
+            if !child.etch.is_empty() {
+                let mounted = camera.mounted(disc);
+                let pixels = mounted.pixel_radius(size);
+                for path in &child.etch {
+                    let width = stroke_width(path, pixels, true)
+                        * detail_weight(pixels, path.min_radius_px)
+                        * visibility.structure;
+                    for [a, b] in super::edges(path, pose) {
+                        self.line(screen(mounted, a), screen(mounted, b), width);
+                    }
+                }
+            }
             if child.seal.is_some() {
                 let mounted = camera.mounted(disc);
                 self.accent(

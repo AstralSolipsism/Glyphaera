@@ -781,6 +781,36 @@ fn legibility(width: f32) -> f32 {
 }
 
 impl Pen<'_> {
+    // Stay on the actual plate, even when its enclosing cell turns or folds.
+    // Spin advances the light along the same chords used to draw the ink.
+    pub(super) fn etch(&mut self, mut d: Disc, pose: &Pose, paths: &[Path], spin: f32) {
+        let pixels = self.camera.mounted(d).pixel_radius(self.size);
+        d.rotation *= bevy::math::Quat::from_rotation_z(d.spin);
+        let point = |p: Vec2| d.point(p * d.radius);
+        let phase = (self.turns + (spin + d.spin) / TAU).rem_euclid(1.);
+        for path in paths {
+            let alpha = d.opacity * detail_weight(pixels, path.min_radius_px);
+            if alpha == 0. {
+                continue;
+            }
+            let stroke = Stroke::sample(path, pose);
+            let width = stroke_width(path, pixels, true);
+            let length: f32 = stroke.segments().map(|(_, _, _, len)| len).sum();
+            let at = phase * length;
+            for (a, b, start, len) in stroke.segments() {
+                self.line(point(a), point(b), alpha, width);
+                if (start..start + len).contains(&at) {
+                    let head = a.lerp(b, (at - start) / len);
+                    self.flare(
+                        point(head),
+                        d.radius * length * 0.032,
+                        alpha * 4. * phase * (1. - phase),
+                    );
+                }
+            }
+        }
+    }
+
     // Work on the mounted drawing, in ring radii. Each repeat starts with
     // a seal and leaves room for one phrase. Keep the uncovered ends bare.
     fn edging(
