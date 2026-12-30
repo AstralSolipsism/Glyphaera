@@ -275,7 +275,7 @@ for index in [2, 4, 7] {
 }
 ```
 
-静态流首字节高四位为 0 或 1 时，每个候选用自身首字节的第 4 位（最低位为 0）选分舱或共弧，再由各挂点独立决定是否继续。高四位为 2、3 时仍从无直属盘的单带、正交环组起构（如 16、11 号）。首字节为 `0x40..=0x47` 时跨尺度分舱，高四位为 5 时按扇区旋转展开，首字节为 `0x68..=0x6f` 时在环带内填圆或铺砌，其余沿用盘群。四态继续走盘群。准入对首位、主次、重心、远近和重复定义没有要求。
+静态流首字节高四位为 0 或 1 时，每个候选用自身首字节的第 4 位（最低位为 0）选分舱或共弧，变体首字节在 `0xc0..=0xdf` 时改用混合分区，再由各挂点独立决定是否继续。高四位为 2、3 时仍从无直属盘的单带、正交环组起构（如 16、11 号）。首字节为 `0x40..=0x47` 时跨尺度分舱，高四位为 5 时按扇区旋转展开，首字节为 `0x68..=0x6f` 时在环带内填圆或铺砌，`0xc0..=0xdf` 可在盘群与混合分区间切换，其余沿用盘群。四态继续走盘群。准入对首位、主次、重心、远近和重复定义没有要求。
 
 视觉诊断默认关闭。显式调用 `draw::compare(seed, playback)` 或 `forms.compare(seed, spin)`，在默认结果确定后才测量本次通过的各项，`winner` 与关闭诊断时相同。单独诊断已保存的静态或四态配置用 `Rating::of(&formation)`。总分和分项均不参与准入、排序、选取或重试。
 
@@ -491,6 +491,28 @@ node -e '
   console.log(JSON.stringify(p))' > target/tiled/input.json
 target/debug/native target/tiled --samples 218 1 --static --composition target/tiled/input.json --variant 2
 ```
+
+### 同阵分区混用盘桥、相切圆和镶嵌
+
+`radial` 可以独立使用，也能放进分舱、共弧等已有挂位。`rim` 与 `hole` 沿用上节的环带边界。中心盘内切于孔边。每个 `sectors[i]` 独立选择关系，`null` 保留开口。下面固定 2072005/2，依次使用镜像双桥、共墙镶嵌、相切填圆、单桥和开口。
+
+```sh
+dir=target/radial
+mkdir -p "$dir"
+cp target/glyphaera/atlas.json target/glyphaera/atlas.png "$dir/"
+cat > "$dir/input.json" <<'JSON'
+{"radial":{"hole":0.22,"rim":[1,0.94,0.84,1,0.86],"sectors":[
+  {"arm":{"mirror":true,"seat":{"imprint":{"sectors":5}}}},
+  {"tile":["insert",null]}, {"pack":["insert",null]},
+  {"arm":{"mirror":false,"seat":"insert"}}, null
+]}}
+JSON
+target/debug/native "$dir" --samples 2072005 1 --static --composition "$dir/input.json" --variant 2
+```
+
+- `tile` 和 `pack` 仍用外、内两席。`arm` 只占外席 `2i`，沿指向外边中点的射线布盘。盘径受外边、两条侧边和中继空间共同限制，中继沿剩余间距居中。改 `rim[1]` 为 0.64，只有第 0 区的盘桥和第 1 区的分舱重排。再将首区 `mirror` 改为 `false`，只去掉 `right0` 和两条梁。每次用新目录复跑。
+- 不传构图时，静态种子流首字节在 `0xc0..=0xdf` 的组里，变体首字节也落在该范围才从混合分区开始，其余变体仍能出盘群。分舱、共弧等自动递进时，也按局部取数选择混合分区。自动取 4–8 向，外席可呼应同一阶盘内印纹，其余按挂点和空间选材或停止。各区独立选取，允许重复。`mixed` 只标记根操作，嵌套结果看 `composition.json`。
+- 用 `--samples 12 1 --static --variant 0` 看五向混合与桥端的共弧。18/0 同为五向，6 号席投影约 45.83 px，自动撤下该席印纹，保留 4 号席。29/1 在北舱继续分区。种子重算可能变化，旧版成品用原 `formation.json` 和配套图集重放。四态生成不变。
 
 ### 在同一骨架上换装
 

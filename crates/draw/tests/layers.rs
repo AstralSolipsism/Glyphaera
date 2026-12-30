@@ -804,3 +804,93 @@ fn imprints_share_the_drawing_but_nested_orbits_still_need_space() -> Result<()>
     assert_eq!(edit.instances[1..], wire.instances[1..]);
     Ok(())
 }
+
+#[test]
+fn a_shared_radial_vertex_refits_only_the_adjacent_arm_and_cell() -> Result<()> {
+    let mut input = json!({"radial":{"hole":0.22,"rim":[1,0.94,0.84,1,0.86],"sectors":[
+        {"arm":{"mirror":true,"seat":{"imprint":{"sectors":5}}}},
+        {"tile":["insert",null]},
+        {"pack":["insert",null]},
+        {"arm":{"mirror":false,"seat":"insert"}},
+        null
+    ]}});
+    let build = |plan: &Value| -> Result<Pose> {
+        let plan: Composition = serde_json::from_value(plan.clone())?;
+        Ok(plan.select(2072005, Some(2))?.winner.wire.initial_pose())
+    };
+    let before = build(&input)?;
+    input["radial"]["rim"][1] = 0.64.into();
+    let after = build(&input)?;
+    assert_eq!(before.instances.len(), 4);
+    assert_eq!(before.instances[1..], after.instances[1..]);
+    let disc = |pose: &Pose, id: &str| pose.satellites[pose.formation.seat_index(id).unwrap()];
+    for id in ["0", "left0", "right0", "2", "3"] {
+        assert_ne!(disc(&before, id), disc(&after, id), "{id}");
+    }
+    let outer = disc(&after, "0");
+    assert!(outer.radius < disc(&before, "0").radius);
+    let axis = outer.center.normalize();
+    assert!(axis.cross(disc(&before, "0").center).length() > 0.01);
+    let left = disc(&after, "left0").center;
+    let right = disc(&after, "right0").center;
+    assert!((2. * axis.dot(left) * axis - left).distance(right) < 1e-6);
+    for id in ["4", "5", "6", "left6"] {
+        assert_eq!(disc(&before, id), disc(&after, id), "{id}");
+    }
+    assert_eq!(
+        before
+            .links()
+            .zip(after.links())
+            .filter(|(a, b)| a != b)
+            .count(),
+        4
+    );
+    let [a, b] = ["4", "5"].map(|id| disc(&after, id));
+    assert!((a.center.distance(b.center) - a.radius - b.radius).abs() < 1e-6);
+    input["radial"]["sectors"][0]["arm"]["mirror"] = false.into();
+    let single = build(&input)?;
+    assert!(single.formation.seat_index("right0").is_none());
+    assert_eq!(single.links().len(), after.links().len() - 2);
+    for seat in single.formation.children() {
+        assert_eq!(disc(&single, &seat.id), disc(&after, &seat.id));
+    }
+    Ok(())
+}
+
+#[test]
+fn mixed_sectors_grow_and_stop_at_their_own_projected_sizes() -> Result<()> {
+    let sample = |seed| draw::select(seed, Playback::Static, Some(0));
+    let a = sample(12)?.winner;
+    let b = draw::sample_for(18, Playback::Static)?;
+    assert_eq!(b.index, 0);
+    let nested = draw::select(29, Playback::Static, Some(1))?.winner;
+    assert!(json!(&nested.composition)["split"]["north"]["radial"].is_object());
+    let pose = a.wire.initial_pose();
+    assert_eq!(pose.links().len(), 8);
+    assert_eq!(pose.formation.relations().len(), 2);
+    assert!(matches!(
+        pose.instances[1].1.formation.relations(),
+        [Relation::OnArc { .. }]
+    ));
+    assert!(b.adjustments[0].starts_with("6:"));
+    assert_eq!(sample(12)?.winner.config, a.config);
+    for (seed, saved) in [(29, &nested), (18, &b), (12, &a)] {
+        let plan: Composition = serde_json::from_value(json!(&saved.composition))?;
+        assert_eq!(
+            plan.select(seed, Some(saved.index))?.winner.config,
+            saved.config
+        );
+        let score = Formation::parse(&saved.config)?;
+        inspect(&score).unwrap();
+        assert_eq!(Scene::from_formation(&score).pose(), &score.initial_pose());
+    }
+    let mut plan = json!(b.composition);
+    let seats = &mut plan["radial"]["sectors"];
+    assert!(seats[2]["tile"][0]["imprint"].is_object());
+    assert_eq!(seats[3]["tile"][0], "blank");
+    seats[3]["tile"][0] = seats[2]["tile"][0].clone();
+    let locked: Composition = serde_json::from_value(plan)?;
+    let err = locked.select(18, Some(0)).err().unwrap();
+    assert!(err.to_string().contains("at 6: 45."));
+    Ok(())
+}

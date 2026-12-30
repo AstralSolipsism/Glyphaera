@@ -9,7 +9,7 @@ use composition::{
 };
 pub use composition::{dress, motions, studies, wireframes};
 pub use diagnostics::{Rating, compare};
-pub use layers::Composition;
+pub use layers::{Composition, Sector};
 pub use quality::inspect;
 
 use crate::{Camera, Formation, POSTER_SIZE, Phase, Playback, Style, geometry::spiral, mesh};
@@ -169,7 +169,7 @@ fn search(
     let mut stream = blake3::Hasher::new()
         .update(&seed.to_le_bytes())
         .finalize_xof();
-    // The seed selects a family. Each variant draws its own layer choices.
+    // Only presets fix the root operator. Other layered variants draw it per frame.
     let mut choice = [0];
     stream.clone().fill(&mut choice);
     let kind = choice[0] >> 4;
@@ -185,6 +185,9 @@ fn search(
         (_, Some(_)) => (true, false),
         (_, None) => (kind < 2 || preset.is_some(), (8..=10).contains(&kind)),
     };
+    // Keep cluster variants available to forms bound to node0, node1, ...
+    let adaptive =
+        playback == Playback::Static && requested.is_none() && Composition::radial(choice[0]);
     let exact = indices.len() == 1;
     stream.set_position(indices.start as u64 * 32);
     // A cluster can use two unnamed rings and one child per seat in the key.
@@ -202,6 +205,7 @@ fn search(
         for index in indices.by_ref() {
             let mut key = [0; 32];
             stream.fill(&mut key);
+            let layered = layered || (adaptive && Composition::radial(key[0]));
             let mut composition = requested.cloned();
             let mut adjustments = Vec::new();
             let (distribution, mut layout, wire, shortage) = if layered {

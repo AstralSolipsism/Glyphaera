@@ -1,6 +1,7 @@
 //! Each operator owns its boundary and passes an inscribed unit frame to
 //! the requested seats. Only ordinary local drawings and relations are saved.
 mod band;
+pub use band::Sector;
 
 use super::{
     composition::{circle, insert, insert_at, line, mount, offset_circle, path, polygon, score},
@@ -46,6 +47,12 @@ pub enum Composition {
         hole: f32,
         rim: Vec<f32>,
         seats: Vec<Option<Pair>>,
+    },
+    /// Each sector supplies its own operator on the shared radial boundaries.
+    Radial {
+        hole: f32,
+        rim: Vec<f32>,
+        sectors: Vec<Option<Sector>>,
     },
     /// Repeat the parent split in the incircle's own directed frame.
     Inherit {
@@ -219,6 +226,10 @@ impl Composition {
                 let i = index.parse::<usize>().unwrap();
                 &mut seats[i / 2].as_mut().unwrap()[i % 2]
             }
+            (Self::Radial { sectors, .. }, index) => {
+                let i = index.parse::<usize>().unwrap();
+                sectors[i / 2].as_mut().unwrap().child(i % 2)
+            }
             (Self::Orbit { seats, .. }, index) => &mut seats[index.parse::<usize>().unwrap()],
             (Self::Split { north, .. } | Self::Inherit { north, .. }, "north") => north,
             (Self::Split { south, .. } | Self::Inherit { south, .. }, "south") => south,
@@ -357,8 +368,14 @@ impl Composition {
         }
     }
 
+    pub(super) fn radial(byte: u8) -> bool {
+        (0xc0..=0xdf).contains(&byte)
+    }
+
     fn seeded(k: &[u8; 32]) -> Self {
-        if k[0] & 16 == 0 {
+        if Self::radial(k[0]) {
+            Self::mixed(k)
+        } else if k[0] & 16 == 0 {
             Self::Split {
                 tip: None,
                 north: None,
@@ -428,8 +445,18 @@ impl Composition {
                 rim,
                 seats,
             } => {
-                let layout = frame.band(axis, *tiled, *hole, rim, seats)?;
+                // Borrow the original slots so fitting still edits the input tree.
+                let op = if *tiled { Sector::Tile } else { Sector::Pack };
+                let mut sectors: Vec<_> = seats
+                    .iter_mut()
+                    .map(|s| s.as_mut().map(|p| op(p.each_mut())))
+                    .collect();
+                let layout = frame.band(axis, *hole, rim, &mut sectors, false)?;
                 Ok((if *tiled { "tiling" } else { "packing" }, layout))
+            }
+            Self::Radial { hole, rim, sectors } => {
+                let layout = frame.band(axis, *hole, rim, sectors, true)?;
+                Ok(("mixed", layout))
             }
             Self::Split { tip, north, south } => {
                 let top = Vec2::new((f32::from(k[5]) / 255. - 0.5) * 1.1, 0.8);
@@ -560,6 +587,46 @@ pub(super) fn build(
     )
 }
 
+fn hub_score(n: usize, hub: f32, angle: f32) -> Value {
+    let scale = hub / 0.27;
+    score(
+        vec![circle(hub), circle(0.24 * scale), circle(0.065 * scale)],
+        vec![
+            polygon(2 * n as u8, 0.22 * scale, angle),
+            path(
+                json!({"petals":{"lobes":2*n,"inner":0.42}}),
+                0.22 * scale,
+                angle,
+                2.4,
+            ),
+        ],
+    )
+}
+
+// Reflect the relay and its two rim beams across the local axis.
+fn connect_arm(
+    layout: &mut Value,
+    id: &str,
+    axis: Vec2,
+    hub: f32,
+    elbow: Vec2,
+    radius: f32,
+    mirror: bool,
+) {
+    for (side, sign) in [("left", 1.), ("right", -1.)]
+        .into_iter()
+        .take(1 + usize::from(mirror))
+    {
+        let joint = format!("{side}{id}");
+        let point = axis.rotate(Vec2::new(elbow.x, elbow.y * sign));
+        mount(layout, &joint, point, radius, 0., None);
+        layout["links"]
+            .as_array_mut()
+            .unwrap()
+            .extend([socket("base", &joint, hub), socket(&joint, id, 1)]);
+    }
+}
+
 impl Frame<'_> {
     fn split(
         mut self,
@@ -608,21 +675,8 @@ impl Frame<'_> {
         let half = std::f32::consts::PI / n as f32;
         let angle = axis.to_angle().to_degrees();
         let hub = 0.27;
-        let mut layout = score(
-            vec![circle(hub), circle(0.24), circle(0.065)],
-            vec![
-                polygon(2 * n as u8, 0.22, angle),
-                path(
-                    json!({"petals":{"lobes":2*n,"inner":0.42}}),
-                    0.22,
-                    angle,
-                    2.4,
-                ),
-            ],
-        );
+        let mut layout = hub_score(n, hub, angle);
         let elbow = Vec2::from_angle(half * 0.54) * 0.42;
-        let pair = [("left", elbow), ("right", Vec2::new(elbow.x, -elbow.y))];
-        let mut links = Vec::new();
         for (i, plan) in seats.iter_mut().enumerate() {
             if plan.is_none() {
                 continue;
@@ -644,15 +698,8 @@ impl Frame<'_> {
                 .unwrap()
                 .push(offset_circle(at, 0.20));
 
-            // Reflect the elbow and both incident beams in this sector's axis.
-            for &(side, point) in &pair[..=usize::from(mirror)] {
-                let joint = format!("{side}{i}");
-                mount(&mut layout, &joint, radial.rotate(point), 0.045, 0., None);
-                links.push(socket("base", &joint, hub));
-                links.push(socket(&joint, &id, 1));
-            }
+            connect_arm(&mut layout, &id, radial, hub, elbow, 0.045, mirror);
         }
-        layout["links"] = links.into();
         Ok(layout)
     }
 
@@ -675,7 +722,10 @@ impl Frame<'_> {
             pixels: self.pixels.map(|size| size * full),
             points: self.points,
         };
-        if let Some(px) = child.pixels {
+        // A seeded imprint can reserve the outer seat, subject to the same budget.
+        if let Some(px) = child.pixels
+            && (plan.is_none() || px < MIN_INSTANCE_RADIUS_PX)
+        {
             *plan = Composition::occupant(child.key, px);
         }
         let local = match plan.as_deref_mut() {
