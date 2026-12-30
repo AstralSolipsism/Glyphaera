@@ -696,7 +696,12 @@ mod tests {
 
     #[test]
     fn inherited_cell_keeps_its_detail_and_stays_inside_the_wall_on_release() -> Result<()> {
-        let sample = crate::select(2072057, Playback::Static, Some(1))?.winner;
+        // Keep the original 2072057/1 geometry across stream revisions.
+        let input: Composition = serde_json::from_value(json!({"split":{
+            "tip":[0.22533335,0.9], "north":"local",
+            "south":{"inherit":{"north":{"inherit":{}},"south":"blank"}}
+        }}))?;
+        let sample = input.select(2072057, Some(1))?.winner;
         let score = crate::Formation::parse(&sample.config)?;
         let mut scene = cast_scene(&score)?;
         let mut short = 0;

@@ -62,7 +62,7 @@ impl Composition {
         }
     }
 
-    pub(in crate::generate) fn band(k: &[u8; 32]) -> Self {
+    pub(super) fn band(k: &[u8; 32]) -> Self {
         let n = 6 + usize::from(k[5] % 4);
         let hole = 0.16 + 0.0015 * f32::from(k[8]);
         let inversion = Inversion::seeded(k, hole * (TAU / (2 * n) as f32).cos());
@@ -76,7 +76,11 @@ impl Composition {
                         Self::Local
                     };
                     let mut pair = [None, None];
-                    pair[usize::from(inversion.is_some())] = Some(Box::new(child));
+                    // Either echo the material or let the mapped seat draw
+                    // from its own frame, after inversion and packing.
+                    if k[18 + i] & 2 == 0 {
+                        pair[usize::from(inversion.is_some())] = Some(Box::new(child));
+                    }
                     pair
                 })
             })
@@ -140,7 +144,7 @@ fn arm(a: Vec2, b: Vec2, [left, right]: [Vec2; 2], hub: f32) -> (Vec2, f32, f32,
 
 impl Frame<'_> {
     pub(super) fn band<T: BorrowMut<Option<Box<Composition>>>>(
-        &self,
+        &mut self,
         axis: Vec2,
         hole: f32,
         rim: &[f32],

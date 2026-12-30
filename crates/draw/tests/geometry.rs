@@ -285,9 +285,7 @@ fn trine_loads_with_compatible_art_and_restores_its_own_ring_count() {
 #[test]
 fn standalone_score_roundtrips_without_a_clock_or_selection() -> anyhow::Result<()> {
     // This composition retains both nested inserts at poster size.
-    let sample = draw::candidates(30, draw::Playback::Static)
-        .next()
-        .unwrap()?;
+    let sample = draw::select(30, draw::Playback::Static, Some(2))?.winner;
     let pack = draw::Pack::with_formation(
         include_bytes!("fixture/atlas.json"),
         include_bytes!("fixture/atlas.png"),
@@ -458,7 +456,10 @@ fn accepted_candidates_replay_independently_of_request_order() -> anyhow::Result
             }
         }
         // Independent variant key chooses slot 0 for 30 and slot 1 for 16.
-        assert_eq!(ordered[0].index, 2);
+        assert_eq!(
+            ordered[0].config,
+            draw::candidates(30, playback).next().unwrap()?.config
+        );
         assert_eq!(
             ordered[1].config,
             draw::candidates(16, playback).nth(1).unwrap()?.config
@@ -471,9 +472,9 @@ fn accepted_candidates_replay_independently_of_request_order() -> anyhow::Result
 fn static_seeds_build_from_boundaries_paths_and_rims() -> anyhow::Result<()> {
     for (seed, name, count) in [
         (15, "split", 2),
-        (1, "rail", 4),
-        (16, "strand", 0),
-        (11, "shell", 1),
+        (29, "rail", 4),
+        (4, "strand", 0),
+        (36, "shell", 1),
     ] {
         let sample = draw::sample_for(seed, draw::Playback::Static)?;
         assert_eq!(sample.distribution, name);
@@ -484,7 +485,7 @@ fn static_seeds_build_from_boundaries_paths_and_rims() -> anyhow::Result<()> {
     }
 
     // Equal seats can still repeat the same insert even with independent choices.
-    let pair = draw::select(84, draw::Playback::Static, Some(2))?.winner;
+    let pair = draw::select(375, draw::Playback::Static, Some(2))?.winner;
     let f = draw::Formation::parse(&pair.config)?;
     assert_eq!(f.children()[0].scale, f.children()[1].scale);
     let mut defs = f.definitions();
@@ -496,7 +497,7 @@ fn static_seeds_build_from_boundaries_paths_and_rims() -> anyhow::Result<()> {
 fn decoration_and_tied_ratings_leave_every_variant_reachable() -> anyhow::Result<()> {
     use draw::{Formation, Rating};
     use rig::Playback::Static;
-    for (seed, indices, selected) in [(30, [2, 4, 7], 2), (16, [0, 1, 2], 1)] {
+    for (seed, indices, selected) in [(12, [0, 1, 3], 3), (13, [0, 4, 5], 4)] {
         let original = draw::select(seed, Static, None)?;
         let report = draw::compare(seed, Static)?;
         assert_eq!(original.winner.index, selected);
@@ -523,7 +524,7 @@ fn decoration_and_tied_ratings_leave_every_variant_reachable() -> anyhow::Result
             plain.push(Rating::measure(&pose, []).points);
         }
         let points = indices.map(|i| report.trials[i].as_ref().unwrap().points);
-        if seed == 30 {
+        if seed == 12 {
             assert_ne!(points[0].cmp(&points[2]), plain[0].cmp(&plain[2]));
         } else {
             assert_eq!(points, [points[0]; 3]);
@@ -536,7 +537,7 @@ fn decoration_and_tied_ratings_leave_every_variant_reachable() -> anyhow::Result
 fn an_explicit_variant_never_substitutes_a_neighbor() -> anyhow::Result<()> {
     use rig::Playback::Static;
     // Direct access extends beyond the default three.
-    let later = draw::select(30, Static, Some(8))?;
+    let later = draw::select(30, Static, Some(4))?;
     assert_eq!(
         later.winner.config,
         draw::candidates(30, Static).nth(3).unwrap()?.config

@@ -34,7 +34,17 @@ fn check_cluster(
 
 #[test]
 fn explicit_cluster_skips_only_variants_missing_its_anchors() -> Result<()> {
-    let plan = draw::sample_for(40, Playback::Static)?.composition.unwrap();
+    // Original 40/16 sockets, independent of the current free root.
+    let plan = Composition::Cluster {
+        links: [(0, 1), (0, 2), (1, 2), (1, 3), (0, 4), (2, 4)]
+            .map(|(from, to)| {
+                json!({
+                    "from":format!("node{from}"),"to":format!("node{to}"),"power":"always",
+                    "route":{"beam":{"gauge":0.035,"rim":[1,1]}}
+                })
+            })
+            .into(),
+    };
     check_cluster(plan, 40, [1, 6, 16], &[3])?;
     // 28/1 starts with one ring. On 28/2 the fitted outline removes the second.
     check_cluster(bridge("node0", 0.035), 28, [0, 15, 19], &[1, 2])
@@ -57,8 +67,57 @@ fn invalid_cluster_links_fail_even_when_the_ring_is_absent() {
 }
 
 #[test]
+fn free_variants_can_change_roots_and_edit_one_nested_partition() -> Result<()> {
+    let mut stream = draw::candidates(139, Playback::Static);
+    let first = stream.next().unwrap()?;
+    let group = stream.next().unwrap()?;
+    let last = stream.next().unwrap()?;
+    assert_eq!(
+        [first.distribution, group.distribution, last.distribution],
+        ["mixed", "flanks", "strand"]
+    );
+    assert_eq!(
+        draw::sample_for(139, Playback::Static)?.config,
+        group.config
+    );
+    assert_eq!(
+        draw::select(139, Playback::Static, Some(first.index))?
+            .winner
+            .config,
+        first.config
+    );
+    let region = |path| group.regions.iter().find(|r| r.path == path).unwrap();
+    for path in ["node2", "node3"] {
+        let seat = region(path);
+        assert!(seat.available.contains(&"orbit") && !seat.available.contains(&"inherit"));
+        assert_eq!(seat.selected, "mixed");
+    }
+    assert!(group.adjustments.iter().any(|s| s.starts_with("node6:")));
+    let mut plan = json!(group.composition);
+    plan["group"]["seats"][2] = json!("blank");
+    let edited = serde_json::from_value::<Composition>(plan)?
+        .select(139, Some(group.index))?
+        .winner;
+    let before = group.wire.initial_pose();
+    let after = edited.wire.initial_pose();
+    for index in [2, 3] {
+        assert!(before.instances.iter().any(|(i, _)| *i == index));
+    }
+    assert_eq!(after.satellites, before.satellites);
+    assert_eq!(
+        after.instances,
+        before
+            .instances
+            .into_iter()
+            .filter(|(i, _)| *i != 2)
+            .collect::<Vec<_>>()
+    );
+    Ok(())
+}
+
+#[test]
 fn seeded_layers_replay_from_the_saved_choices() -> Result<()> {
-    for seed in [15, 320, 227, 1, 7, 19, 40, 44, 46, 58, 59, 79, 80, 163, 218] {
+    for seed in [15, 320, 227, 29, 7, 19, 40, 44, 46, 59, 64, 80, 163, 26, 60] {
         let auto = draw::sample_for(seed, Playback::Static)?;
         let plan: Composition = serde_json::from_value(json!(auto.composition))?;
         let exact = draw::select(seed, Playback::Static, Some(auto.index))?.winner;
@@ -74,9 +133,20 @@ fn seeded_layers_replay_from_the_saved_choices() -> Result<()> {
     Ok(())
 }
 
+// Freeze the common eight-sector input for the wall and inversion tests.
+fn open_band() -> Result<draw::Sample> {
+    let mut seats = vec![json!(["insert", null]); 8];
+    seats[6] = Value::Null;
+    let plan: Composition = serde_json::from_value(json!({"band":{
+        "hole":0.235, "tiled":false, "seats":seats,
+        "rim":[0.909,0.987,0.862,0.876,0.954,0.758,0.792,0.969]
+    }}))?;
+    Ok(plan.select(218, Some(2))?.winner)
+}
+
 #[test]
 fn packing_and_tiling_share_the_opening_and_local_boundary() -> Result<()> {
-    let auto = draw::sample_for(218, Playback::Static)?;
+    let auto = open_band()?;
     assert_eq!(auto.distribution, "packing");
     let mut plan = json!(auto.composition);
     let build = |plan: &Value| -> Result<Pose> {
@@ -148,17 +218,17 @@ fn a_small_hole_leaves_the_radial_walls_in_control() -> Result<()> {
 
 #[test]
 fn a_tight_band_yields_only_automatic_seats() -> Result<()> {
-    let sample = draw::sample_for(7, Playback::Static)?;
+    let sample = draw::select(60, Playback::Static, Some(2))?.winner;
     assert_eq!(sample.distribution, "tiling");
     let mut plan = json!(sample.composition);
     let seats = &mut plan["band"]["seats"];
-    assert_eq!(seats[0][0], "local");
+    assert_eq!(seats[0][0], "insert");
     assert_eq!(seats[1][0], "blank");
-    assert!(seats[2].is_null());
+    assert!(seats[6].is_null());
     assert!(sample.adjustments[0].starts_with("2:"));
     seats[1][0] = json!("insert");
     let requested: Composition = serde_json::from_value(plan)?;
-    let err = requested.select(7, Some(sample.index)).err().unwrap();
+    let err = requested.select(60, Some(sample.index)).err().unwrap();
     assert!(
         err.to_string()
             .contains("no room for requested layer at 2:")
@@ -168,7 +238,10 @@ fn a_tight_band_yields_only_automatic_seats() -> Result<()> {
 
 #[test]
 fn mirrored_orbit_moves_only_the_selected_plate_and_its_two_bridge_ends() -> Result<()> {
-    let sample = draw::sample_for(80, Playback::Static)?;
+    let input: Composition = serde_json::from_value(json!({"orbit":{
+        "gaps":true,"mirror":true,"inset":4,"seats":vec!["insert";7]
+    }}))?;
+    let sample = input.select(80, Some(2))?.winner;
     let moved = sample.wire.initial_pose();
     let mut plan = json!(sample.composition);
     assert_eq!(plan["orbit"]["inset"], 4);
@@ -262,10 +335,13 @@ fn each_seat_can_subdivide_or_stop() -> Result<()> {
     assert!(matches!(&arc.instances[..], [(0, a), (2, _), (3, b)] if split(a) && split(b)));
 
     // Two local drawings on the same rail use different seat keys.
-    let pair = pose(1)?;
+    let pair = pose(29)?;
     assert!(matches!(&pair.instances[..], [(0, a), (3, b)] if a.formation != b.formation));
 
-    let nested = pose(227)?;
+    let plan: Composition = serde_json::from_value(json!({"split":{"north":{
+        "rail":{"start":"blank","relay":{"split":{}},"end":{"split":{}}}
+    }}}))?;
+    let nested = plan.select(227, Some(2))?.winner.wire.initial_pose();
     let north = &nested.instances[0].1;
     assert!(split(&nested) && rail(north));
     assert!(matches!(&north.instances[..], [(2, a), (3, b)] if split(a) && split(b)));
@@ -396,7 +472,7 @@ fn only_an_automatic_insert_can_yield_its_seat() -> Result<()> {
     let auto = draw::select(10073, Playback::Static, Some(0))?.winner;
     let mut plan = json!(auto.composition);
     assert_eq!(plan["rail"]["sweep"], Value::Null);
-    assert!(plan["rail"]["relay"]["rail"].is_object());
+    assert!(plan["rail"]["relay"]["orbit"]["inset"].is_number());
     let start = &plan["rail"]["start"]["rail"];
     assert_eq!(start["end"], "blank");
     assert_eq!(start["start"], "blank");
@@ -415,7 +491,10 @@ fn only_an_automatic_insert_can_yield_its_seat() -> Result<()> {
 #[test]
 fn a_full_size_plate_can_turn_toward_the_camera() -> Result<()> {
     for (seed, seat, original) in [(542272, "start", 236.6), (532895, "relay", 275.76)] {
-        let auto = draw::select(seed, Playback::Static, Some(0))?.winner;
+        let input: Composition = serde_json::from_value(json!({"split":{
+            "north":"insert", "south":{"rail":{(seat):{"rail":{}}}}
+        }}))?;
+        let auto = input.select(seed, Some(0))?.winner;
         assert_nested_visible(&auto.wire.initial_pose(), 1);
         let mut plan = json!(auto.composition);
         let rail = &mut plan["split"]["south"]["rail"];
@@ -596,7 +675,7 @@ fn cast_follows_the_resolved_sector_instead_of_the_seat_number() -> Result<()> {
         }
     }
 
-    let inverted = draw::select(2072005, Playback::Static, Some(2))?.winner;
+    let inverted = draw::select(33, Playback::Static, Some(2))?.winner;
     let reversed = cast(&inverted.wire)?;
     assert!(reversed["rise"]["tangent_fold"]["0"].as_f64().unwrap() < 0.);
     assert!(reversed["rise"]["tangent_fold"]["1"].as_f64().unwrap() > 0.);
@@ -605,7 +684,7 @@ fn cast_follows_the_resolved_sector_instead_of_the_seat_number() -> Result<()> {
 
 #[test]
 fn cast_replays_early_release_and_stops_on_the_original_frame() -> Result<()> {
-    for (seed, variant) in [(1, 1), (15, 0)] {
+    for (seed, variant) in [(1, 0), (15, 0)] {
         let sample = draw::select(seed, Playback::Static, Some(variant))?.winner;
         let score = Formation::parse(&sample.config)?;
         let start = score.initial_pose();
@@ -700,7 +779,7 @@ fn cast_preserves_declared_cover_while_the_other_cell_moves() -> Result<()> {
 
 #[test]
 fn tiled_seat_folds_about_its_own_tangent_without_moving_the_shared_wall() -> Result<()> {
-    let sample = draw::sample_for(7, Playback::Static)?;
+    let sample = draw::select(60, Playback::Static, Some(2))?.winner;
     let score = Formation::parse(&sample.config)?;
     let mut scene = Scene::from_formation(&score);
     let base = scene.pose().clone();
@@ -866,20 +945,19 @@ fn moving_cell_keeps_its_dial_tangent_to_all_three_walls() -> Result<()> {
 
 #[test]
 fn seeded_bridges_replay_as_edges_between_existing_mounts() -> Result<()> {
-    let sample = draw::sample_for(40, Playback::Static)?;
+    let sample = draw::select(54, Playback::Static, Some(6))?.winner;
     let formation = Formation::parse(&sample.config)?;
     let mut degrees = vec![0; formation.children().len()];
     for [from, to] in formation.link_seats() {
         degrees[from.unwrap()] += 1;
         degrees[to.unwrap()] += 1;
     }
-    // Six edges on five seats, including three distinct forks.
-    assert_eq!(degrees, [3, 3, 3, 1, 2]);
-    for (seed, index) in [(19, 9), (44, 4)] {
+    assert_eq!(degrees, [2, 2, 1, 3, 2]);
+    for (seed, index) in [(265, 2), (44, 4), (14, 2)] {
         let sample = draw::select(seed, Playback::Static, Some(index))?.winner;
         let pose = sample.wire.initial_pose();
         assert!(pose.routes().any(|(_, route)| match route {
-            rig::Route::Beam { branches, .. } => seed == 19 && !branches.is_empty(),
+            rig::Route::Beam { branches, .. } => matches!(seed, 265 | 14) && !branches.is_empty(),
             rig::Route::Arc { .. } => seed == 44,
             _ => false,
         }));
@@ -1004,7 +1082,7 @@ fn mixed_sectors_grow_and_stop_at_their_own_projected_sizes() -> Result<()> {
     let a = sample(12)?.winner;
     let b = draw::sample_for(18, Playback::Static)?;
     assert_eq!(b.index, 0);
-    let nested = draw::select(29, Playback::Static, Some(1))?.winner;
+    let nested = draw::select(216, Playback::Static, Some(0))?.winner;
     assert!(json!(&nested.composition)["split"]["north"]["radial"].is_object());
     let pose = a.wire.initial_pose();
     assert_eq!(pose.links().len(), 8);
@@ -1015,7 +1093,7 @@ fn mixed_sectors_grow_and_stop_at_their_own_projected_sizes() -> Result<()> {
     ));
     assert!(b.adjustments[0].starts_with("6:"));
     assert_eq!(sample(12)?.winner.config, a.config);
-    for (seed, saved) in [(29, &nested), (18, &b), (12, &a)] {
+    for (seed, saved) in [(216, &nested), (18, &b), (12, &a)] {
         let plan: Composition = serde_json::from_value(json!(&saved.composition))?;
         assert_eq!(
             plan.select(seed, Some(saved.index))?.winner.config,
@@ -1096,7 +1174,7 @@ fn mixed_gap_follows_two_seats_and_reuses_the_tiled_wall() -> Result<()> {
 
 #[test]
 fn inversion_preserves_contacts_and_turns_the_hole_into_the_outer_arc() -> Result<()> {
-    let source = draw::select(218, Playback::Static, Some(2))?.winner;
+    let source = open_band()?;
     let mut input = json!(source.composition);
     let original = source.wire.initial_pose();
     for pair in input["band"]["seats"].as_array_mut().unwrap() {
@@ -1162,7 +1240,7 @@ fn inversion_preserves_contacts_and_turns_the_hole_into_the_outer_arc() -> Resul
 
 #[test]
 fn inversion_checks_arc_interiors_and_excludes_the_pole_before_projection() -> Result<()> {
-    let source = draw::select(218, Playback::Static, Some(2))?.winner;
+    let source = open_band()?;
     let mut input = json!(source.composition);
     let first = source.wire.initial_pose().satellites[0];
     let pole = first.center.truncate() + first.radius * Vec2::X;
@@ -1190,7 +1268,7 @@ fn inversion_checks_arc_interiors_and_excludes_the_pole_before_projection() -> R
         }}))?;
         Ok(plan.select(218, Some(2))?.winner.wire.initial_pose())
     };
-    for radius in [0.0035535892, 0.003551326] {
+    for radius in [0.003_553_589, 0.003551326] {
         let err = near(radius).unwrap_err().to_string();
         assert!(err.contains("inverted boundary outside unit disc"), "{err}");
     }
@@ -1225,7 +1303,7 @@ fn seeded_inversion_reaches_nested_bands_and_replays_after_local_fallback() -> R
         }
     ));
     assert!(sample.wire.relations().is_empty());
-    assert_eq!(sample.adjustments.len(), 5);
+    assert_eq!(sample.adjustments.len(), 3);
     assert_eq!(sample.wire.initial_pose().instances.len(), 1);
     assert_eq!(plan.select(381, Some(0))?.winner.config, sample.config);
     Ok(())
