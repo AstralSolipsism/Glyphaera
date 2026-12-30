@@ -13,7 +13,7 @@ const TRACK: f32 = 24.;
 pub(crate) const BORDER_SCALE: f32 = 0.8;
 const LOBE_STEPS: usize = 48;
 const BORDER_SLOT: f32 = 0.125;
-const MIN_SEAL_PX: f32 = 8.;
+pub(crate) const MIN_SEAL_PX: f32 = 8.;
 
 #[derive(Clone, Copy)]
 struct Disk {
@@ -641,6 +641,121 @@ fn legibility(width: f32) -> f32 {
 }
 
 impl Pen<'_> {
+    // Work on the mounted drawing, in ring radii. Each repeat starts with
+    // a seal and leaves room for one phrase. Keep the uncovered ends bare.
+    fn edging(&mut self, d: Disc, pose: &Pose, strokes: &[Stroke], key: &str, pixels: f32) {
+        let clear = clearance(self.camera, self.size, pose, d, false, self.parent);
+        // The frame gives the baseline, direction of travel and outer lip.
+        let mut band = |length: f32, height: f32, at: &dyn Fn(f32) -> (Vec2, Vec2, Vec2)| {
+            let ink = legibility(height * pixels);
+            if height * pixels < 2. || length < 3. * height {
+                return;
+            }
+            // Keep a fine lip at scales where there is no longer room for script.
+            let count = (length / (7. * height)).ceil().clamp(1., 32.) as usize;
+            let steps = count * 20;
+            let mut last = None;
+            for n in 0..=steps {
+                let (p, _, lip) = at(n as f32 / steps as f32);
+                let edge = d.point(lip * d.radius);
+                if let Some(prev) = last {
+                    self.line(prev, edge, 0.72, 1.2);
+                }
+                if ink > 0. && n % 2 == 0 {
+                    let h = if n % 10 == 0 { 0.32 } else { 0.16 };
+                    let tip = lip + (lip - p).normalize_or_zero() * (height * h);
+                    self.line(edge, d.point(tip * d.radius), ink, 1.2);
+                }
+                last = Some(edge);
+            }
+            if ink == 0. {
+                return;
+            }
+            let step = length / count as f32;
+            for i in 0..count {
+                let start = i as f32 * step;
+                let (p, tangent, _) = at((start + height) / length);
+                let alpha = ink * clear(p, 0.8 * height);
+                self.stamp(
+                    key,
+                    d,
+                    p * d.radius,
+                    tangent.to_angle(),
+                    Vec2::splat(height * d.radius),
+                    alpha,
+                );
+                if step > 4. * height {
+                    self.ribbon(
+                        d,
+                        super::RUNES,
+                        1,
+                        0.,
+                        |s| {
+                            let (p, tangent, _) = at((start + 2. * height + s / d.radius) / length);
+                            (p * d.radius, tangent, ink * clear(p, 0.62 * height))
+                        },
+                        (step - 2.5 * height) * d.radius,
+                    );
+                }
+            }
+        };
+        for rule in pose.formation.relations() {
+            match rule {
+                rig::Relation::OnArc {
+                    hub,
+                    radius,
+                    start,
+                    sweep,
+                    ..
+                } => {
+                    let height = 0.14 * radius;
+                    let orbit = radius + height;
+                    let span = sweep.to_radians().abs() * orbit;
+                    band(span, height, &|t| {
+                        let up = Vec2::from_angle((start + sweep * t).to_radians());
+                        // Draw the lip back to the seats at both open ends.
+                        let taper = (t.min(1. - t) * span / (2. * height)).min(1.);
+                        let p = Vec2::from(*hub) + up * orbit;
+                        (
+                            p,
+                            up.perp() * sweep.signum(),
+                            p + up * (0.8 * height * taper),
+                        )
+                    });
+                }
+                rig::Relation::Cell { seat, walls } => {
+                    let Some(i) = pose.formation.seat_index(seat) else {
+                        continue;
+                    };
+                    let disc = pose.satellites[i];
+                    let center =
+                        (d.rotation.inverse() * (disc.center - d.center)).truncate() / d.radius;
+                    // Scaling the triangle toward its incircle offsets all
+                    // walls equally, including both faces of a shared chord.
+                    for &[path, segment] in walls {
+                        let Some(edge) = strokes.get(path).and_then(|s| s.edges.get(segment))
+                        else {
+                            continue;
+                        };
+                        const INSET: f32 = 0.19;
+                        let [a, b] = edge.map(|v| v.lerp(center, INSET));
+                        let tangent = (b - a).normalize_or_zero();
+                        // One height from the angle bisector. The inradius
+                        // divided by the vertex distance is sin(half-angle).
+                        let [left, right] = edge.map(|v| INSET * v.distance(center));
+                        let length = a.distance(b) - left - right;
+                        band(length, INSET * disc.radius / d.radius, &|t| {
+                            let p = a + tangent * (left + length * t);
+                            let lip = edge[0].lerp(edge[1], t).lerp(center, 2. * INSET);
+                            (p, tangent, lip)
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn channel(
         &mut self,
         mut d: Disc,
@@ -773,6 +888,9 @@ impl Pen<'_> {
             self.channel(Disc { spin: 0., ..d }, pose, outer, ticks, slot, &sockets);
         }
         let strokes = Stroke::trace(drawing, pose);
+        if assemble && let Some(key) = &drawing.edging {
+            self.edging(d, pose, &strokes, key, pixels);
+        }
         let point = |xy: Vec2| d.point(xy * d.radius);
         for (stroke, path) in strokes.iter().zip(&drawing.paths) {
             let masks: Vec<_> = path.behind.iter().map(|&i| areas[i]).collect();
@@ -923,6 +1041,68 @@ mod tests {
 
     fn window() -> Value {
         serde_json::from_slice(include_bytes!("../../../rig/drawings/window.json")).unwrap()
+    }
+
+    #[test]
+    fn one_seal_can_guide_the_arc_or_pair_its_ends() -> anyhow::Result<()> {
+        use crate::{Composition, Emphasis};
+        let plan: Composition = serde_json::from_value(json!({"rail":{"sweep":-250}}))?;
+        let make = |mode| -> anyhow::Result<Formation> {
+            let sample = plan.select_with(15, Some(0), Some(mode))?.winner;
+            Ok(load(&sample.config)?.formation)
+        };
+        let trace = make(Emphasis::Trace)?.initial_pose();
+        let echo = make(Emphasis::Echo)?.initial_pose();
+        assert_eq!(trace.satellites, echo.satellites);
+        assert_eq!(trace.formation.relations(), echo.formation.relations());
+        let seats = echo.formation.children();
+        let seal = seats[0].seal.as_deref().unwrap();
+        assert_eq!(seats[3].seal.as_deref(), Some(seal));
+        assert!(seats[2].seal.is_none() && trace.formation.children()[0].seal.is_none());
+
+        let mut batch = fixture_batch();
+        let arc = *batch
+            .build(&echo, POSTER_SIZE)
+            .iter()
+            .find(|v| v.params[0] == 0.)
+            .unwrap();
+        assert!(super::super::sprite_params(&batch, seal, 5.).is_none());
+        let same_arc = batch
+            .build(&trace, POSTER_SIZE)
+            .iter()
+            .find(|v| v.params[0] == 0. && v.clip == arc.clip)
+            .unwrap();
+        assert!(same_arc.params[2] > arc.params[2]);
+        assert!(super::super::sprite_params(&batch, seal, 5.).is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn adjacent_walls_leave_the_acute_tip_clear() -> anyhow::Result<()> {
+        let plan: crate::Composition =
+            serde_json::from_value(json!({"split":{"north":{"rail":{}}}}))?;
+        let sample = plan
+            .select_with(15, Some(0), Some(crate::Emphasis::Trace))?
+            .winner;
+        let pose = load(&sample.config)?.formation.initial_pose();
+        let mut batch = fixture_batch();
+        batch.build(&pose, POSTER_SIZE);
+        let Some(rig::Motif::Drawing(drawing)) = pose.formation.motifs().next() else {
+            unreachable!()
+        };
+        let marks: Vec<_> = stamps(&batch, &pose, drawing.edging.as_deref().unwrap())
+            .filter(|&(_, _, alpha)| alpha > 0.5)
+            .collect();
+        assert!(marks.len() >= 2);
+        for (i, &(p, r, _)) in marks.iter().enumerate() {
+            for &(q, s, _) in &marks[..i] {
+                assert!(
+                    p.distance(q) >= r + s,
+                    "adjacent stamps overlap at {p} and {q}"
+                );
+            }
+        }
+        Ok(())
     }
 
     fn assembled_batch() -> Batch {

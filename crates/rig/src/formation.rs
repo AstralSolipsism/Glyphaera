@@ -126,6 +126,8 @@ pub struct Drawing {
     pub wireframe: bool,
     /// Scale pigment and emission together without weakening an opaque mask.
     pub intensity: Option<f32>,
+    /// Positive seal repeated along the declared cell walls or open arc.
+    pub edging: Option<String>,
     /// Reserve the outer fifth for a border, leaving the interior paths intact.
     #[serde(default)]
     pub border: bool,

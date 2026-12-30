@@ -676,7 +676,7 @@ fn transfers(vault: &Value, tide: &Value) -> Vec<(&'static str, Value)> {
 pub fn dress(score: &mut Value, style: rig::Style) -> Result<()> {
     use serde::Deserialize;
     rig::Formation::deserialize(&*score)?;
-    let _ = dress_from(score, style, 0);
+    let _ = dress_from(score, style, 0, true);
     Ok(())
 }
 
@@ -685,6 +685,7 @@ pub(super) fn dress_from(
     score: &mut Value,
     style: rig::Style,
     start: u8,
+    fill_plates: bool,
 ) -> impl Iterator<Item = &'static str> + use<> {
     use crate::mesh::SEALS;
     let mut seals = SEALS.into_iter().cycle().skip(
@@ -694,7 +695,12 @@ pub(super) fn dress_from(
                 rig::Style::Amber => SEALS.len() / 2,
             },
     );
-    fn apply(score: &mut Value, style: rig::Style, seals: &mut impl Iterator<Item = &'static str>) {
+    fn apply(
+        score: &mut Value,
+        style: rig::Style,
+        seals: &mut impl Iterator<Item = &'static str>,
+        fill_plates: bool,
+    ) {
         score["style"] = json!(style);
         for ring in score["rings"].as_array_mut().unwrap() {
             let Some(d) = ring.pointer_mut("/motif/drawing") else {
@@ -711,7 +717,9 @@ pub(super) fn dress_from(
                 }
             }
         }
-        if let Some(children) = score.get_mut("children").and_then(Value::as_array_mut) {
+        if fill_plates
+            && let Some(children) = score.get_mut("children").and_then(Value::as_array_mut)
+        {
             for seat in children {
                 if seat["face"] == "plate"
                     && seat["instance"].is_null()
@@ -723,11 +731,11 @@ pub(super) fn dress_from(
         }
         if let Some(locals) = score.get_mut("formations").and_then(Value::as_object_mut) {
             for local in locals.values_mut() {
-                apply(local, style, seals);
+                apply(local, style, seals, fill_plates);
             }
         }
     }
-    apply(score, style, &mut seals);
+    apply(score, style, &mut seals, fill_plates);
     seals
 }
 

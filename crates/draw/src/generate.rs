@@ -55,8 +55,32 @@ pub fn select(seed: u64, playback: Playback, variant: Option<usize>) -> Result<S
 impl Composition {
     /// Generate a static asset using the same candidate stream as automatic selection.
     pub fn select(&self, seed: u64, variant: Option<usize>) -> Result<Selection<()>> {
-        choose(seed, Playback::Static, variant, Some(self), |_| Ok(()))
+        self.select_with(seed, variant, None)
     }
+
+    /// Override the seed's emphasis without changing the construction stream.
+    pub fn select_with(
+        &self,
+        seed: u64,
+        variant: Option<usize>,
+        emphasis: Option<Emphasis>,
+    ) -> Result<Selection<()>> {
+        choose(
+            seed,
+            Playback::Static,
+            variant,
+            Some((self, emphasis)),
+            |_| Ok(()),
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Emphasis {
+    /// Follow the boundary in positive ink and close the arc with a cut seal.
+    Trace,
+    /// Pair the impressions across a chord or an open sector.
+    Echo,
 }
 
 pub struct Selection<T = Rating> {
@@ -70,7 +94,7 @@ pub(crate) fn choose<T>(
     seed: u64,
     playback: Playback,
     variant: Option<usize>,
-    composition: Option<&Composition>,
+    composition: Option<(&Composition, Option<Emphasis>)>,
     admit: impl Fn(Formation) -> Result<T>,
 ) -> Result<Selection<T>> {
     let indices = match variant {
@@ -137,8 +161,9 @@ fn search(
     seed: u64,
     playback: Playback,
     mut indices: std::ops::Range<usize>,
-    requested: Option<&Composition>,
+    requested: Option<(&Composition, Option<Emphasis>)>,
 ) -> impl FnMut(&mut Vec<&'static str>) -> Result<Option<Sample>> {
+    let (requested, emphasis) = requested.unzip();
     let mut stream = blake3::Hasher::new()
         .update(&seed.to_le_bytes())
         .finalize_xof();
@@ -197,9 +222,17 @@ fn search(
                 rejected.push("composition below detail threshold");
                 continue;
             }
-            let mut seals = dress_from(&mut layout, style, key[1]);
+            let mut seals = dress_from(&mut layout, style, key[1], composition.is_none());
             layout["assembled"] = true.into();
-            assemble(&mut layout, &pose, camera, None, style, &mut seals);
+            let accent = composition.as_ref().map(|_| {
+                let emphasis = emphasis.flatten().unwrap_or(if key[0] & 2 == 0 {
+                    Emphasis::Trace
+                } else {
+                    Emphasis::Echo
+                });
+                (emphasis, seals.next().unwrap())
+            });
+            assemble(&mut layout, &pose, camera, None, style, &mut seals, accent);
             if playback == Playback::Static {
                 single_pose(&mut layout);
             }
@@ -325,6 +358,44 @@ fn simplify(layout: &mut Value, wire: Formation) -> serde_json::Result<Formation
     Formation::deserialize(&*layout)
 }
 
+impl Emphasis {
+    // One impression travels with the structure. Leaving a seat empty in
+    // one branch must never advance the material sequence in another.
+    fn dress(self, layout: &mut Value, pose: &crate::Pose, camera: Camera, seal: &str) {
+        use rig::Relation;
+        let size = Vec2::from(POSTER_SIZE.map(|n| n as f32));
+        let drawing = &mut layout["rings"][0]["motif"]["drawing"];
+        match self {
+            Self::Trace => drawing["edging"] = seal.into(),
+            Self::Echo => drawing["intensity"] = 0.46.into(),
+        }
+        for (i, seat) in pose.formation.children().iter().enumerate() {
+            if seat.instance.is_some() || seat.face != rig::Face::Plate {
+                continue;
+            }
+            let marked = pose.formation.relations().iter().any(|rule| match rule {
+                Relation::Cell { seat: id, .. } => self == Self::Echo && id == &seat.id,
+                Relation::OnArc { seats, .. } => {
+                    seats.last() == Some(&seat.id)
+                        || (self == Self::Echo && seats.first() == Some(&seat.id))
+                }
+                _ => false,
+            });
+            if marked
+                && camera.mounted(pose.satellites[i]).pixel_radius(size) * quality::INK
+                    >= mesh::MIN_SEAL_PX
+            {
+                // Respect an explicit plate treatment, including a reserved blank.
+                layout["children"][i]
+                    .as_object_mut()
+                    .unwrap()
+                    .entry("seal")
+                    .or_insert_with(|| seal.into());
+            }
+        }
+    }
+}
+
 // Generated seats own their definition. Choose accents in the mounted frame,
 // after screening, without changing paths or advancing the candidate stream.
 fn assemble(
@@ -334,7 +405,13 @@ fn assemble(
     parent: Option<mesh::Parent>,
     style: Style,
     seals: &mut impl Iterator<Item = &'static str>,
+    accent: Option<(Emphasis, &'static str)>,
 ) {
+    if let Some((emphasis, seal)) = accent
+        && !pose.formation.relations().is_empty()
+    {
+        emphasis.dress(layout, pose, camera, seal);
+    }
     // Leave a crossing halo and partition tips clear. Only a single
     // difference of circles provides a continuous seat-bearing strip.
     if pose.rings.len() == 1
@@ -364,6 +441,7 @@ fn assemble(
             Some((pose, camera, *index)),
             style,
             seals,
+            accent,
         );
     }
 }
