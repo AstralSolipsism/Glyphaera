@@ -173,6 +173,12 @@ fn search(
     let mut choice = [0];
     stream.clone().fill(&mut choice);
     let kind = choice[0] >> 4;
+    let (layered, cluster) = match (playback, requested) {
+        (Playback::Lunar, _) => (false, false),
+        (_, Some(Composition::Cluster { .. })) => (false, true),
+        (_, Some(_)) => (true, false),
+        (_, None) => (kind < 2, (8..=10).contains(&kind)),
+    };
     let exact = indices.len() == 1;
     stream.set_position(indices.start as u64 * 32);
     move |rejected| {
@@ -182,20 +188,27 @@ fn search(
             stream.fill(&mut key);
             let mut composition = requested.cloned();
             let mut adjustments = Vec::new();
-            let (distribution, mut layout, wire, shortage) =
-                if playback == Playback::Static && (kind < 2 || composition.is_some()) {
-                    layers::fit(&key, &mut composition, &mut adjustments)?
-                } else if playback == Playback::Static
-                    && let Some((name, mut layout)) = composition::structure(kind, &key)
-                {
-                    layout["playback"] = json!(playback);
-                    let wire = Formation::deserialize(&layout)?;
-                    (name, layout, wire, None)
-                } else {
-                    let (name, mut layout) = compose(&key, playback)?;
-                    let wire = outline::apply(&mut layout, key[6])?;
-                    (name, layout, wire, None)
-                };
+            let (distribution, mut layout, wire, shortage) = if layered {
+                layers::fit(&key, &mut composition, &mut adjustments)?
+            } else if playback == Playback::Static
+                && !cluster
+                && let Some((name, mut layout)) = composition::structure(kind, &key)
+            {
+                layout["playback"] = json!(playback);
+                let wire = Formation::deserialize(&layout)?;
+                (name, layout, wire, None)
+            } else {
+                let (name, mut layout) = compose(&key, playback, cluster)?;
+                if let Some(Composition::Cluster { links }) = &composition {
+                    layout["links"] = json!(links);
+                } else if cluster {
+                    let links = layers::connect(&key, &layout, false)?;
+                    layout["links"] = json!(links);
+                    composition = Some(Composition::Cluster { links });
+                }
+                let wire = outline::apply(&mut layout, key[6])?;
+                (name, layout, wire, None)
+            };
             let inspection = if let Some(reason) = shortage {
                 const FAILURE: &str =
                     "composition below detail threshold: no room for requested layer";
@@ -220,16 +233,16 @@ fn search(
                 Style::Frost
             };
             // Structured layers must survive export. Only optional detail may be pruned.
-            let wire = if composition.is_none() {
-                simplify(&mut layout, wire)?
-            } else {
+            let wire = if layered {
                 wire
+            } else {
+                simplify(&mut layout, wire)?
             };
             let pose = wire.initial_pose();
             let camera = Camera::new(&pose, POSTER_SIZE);
-            let mut seals = dress_from(&mut layout, style, key[1], composition.is_none());
+            let mut seals = dress_from(&mut layout, style, key[1], !layered);
             layout["assembled"] = true.into();
-            let accent = composition.as_ref().map(|_| {
+            let accent = layered.then(|| {
                 let emphasis = emphasis.flatten().unwrap_or(if key[0] & 2 == 0 {
                     Emphasis::Trace
                 } else {
@@ -546,7 +559,11 @@ fn subtree(primary: bool, radius: f32, [a, b, c]: [u8; 3]) -> serde_json::Result
     }
 }
 
-fn compose(k: &[u8; 32], playback: Playback) -> serde_json::Result<(&'static str, Value)> {
+fn compose(
+    k: &[u8; 32],
+    playback: Playback,
+    cluster: bool,
+) -> serde_json::Result<(&'static str, Value)> {
     // Two material bytes, nine layout choices, then three bytes per seat.
     // Give sparse arrangements half weight since they pass screening more often.
     let count = 3 + usize::from((k[2] % 9).div_ceil(2));
@@ -644,7 +661,7 @@ fn compose(k: &[u8; 32], playback: Playback) -> serde_json::Result<(&'static str
                 [0, 0, 0]
             ]);
         }
-        if i > 0 && a % 4 != 0 {
+        if !cluster && i > 0 && a % 4 != 0 {
             let from = if a & 4 == 0 { 0 } else { i - 1 };
             let mut link =
                 json!({"from":format!("node{from}"),"to":format!("node{i}"),"power":"always"});

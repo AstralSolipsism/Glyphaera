@@ -807,6 +807,22 @@ impl Formation {
             .map(|link| [self.seat_index(&link.from), self.seat_index(&link.to)])
     }
 
+    /// Endpoints and additional anchors (arc guide or branch targets) in route order.
+    pub fn link_anchors(
+        &self,
+    ) -> impl Iterator<Item = ([Option<usize>; 2], impl Iterator<Item = Option<usize>>)> {
+        self.link_seats().zip(self.0.links.iter().map(|link| {
+            let (via, branches) = match &link.route {
+                Route::Arc { via, .. } => (Some(via), &[][..]),
+                Route::Beam { branches, .. } => (None, branches.as_slice()),
+                _ => (None, &[][..]),
+            };
+            via.into_iter()
+                .chain(branches.iter().map(|b| &b.to))
+                .map(|id| self.seat_index(id))
+        }))
+    }
+
     pub fn children(&self) -> &[Child] {
         &self.0.children
     }

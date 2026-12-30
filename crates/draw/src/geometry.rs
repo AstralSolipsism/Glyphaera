@@ -15,6 +15,66 @@ pub(crate) fn rail_steps() -> impl Iterator<Item = f32> {
     (0..=40).map(|i| i as f32 / 40.)
 }
 
+/// The same chords for rendering, screening and inscription clearance.
+/// Only the renderer extends the ends by a pixel to cover seams.
+pub(crate) fn arc_segments(
+    a: Vec3,
+    via: Vec3,
+    b: Vec3,
+    height: Option<f32>,
+) -> impl Iterator<Item = [Vec3; 2]> {
+    let u = via - a;
+    let v = b - a;
+    let n = u.cross(v);
+    let flat = n.length_squared() <= 1e-8 * u.length_squared() * v.length_squared();
+    // Circumcenter in the three moving mounts' plane. Split at the
+    // middle seat so even the major arc passes through it exactly.
+    let center = if flat {
+        a
+    } else {
+        a + (v.cross(n) * u.length_squared() + n.cross(u) * v.length_squared())
+            / (2. * n.length_squared())
+    };
+    // The renderer draws collinear mounts with two lines. Clearance still
+    // needs samples along the full length of each straight segment.
+    let steps = match (flat, height) {
+        (false, _) => 48,
+        (true, Some(_)) => 1,
+        (true, None) => 40,
+    };
+    [(a, via, b), (via, b, a)]
+        .into_iter()
+        .flat_map(move |(start, end, opposite)| {
+            let radius = start - center;
+            let tangent = n.normalize_or_zero().cross(radius);
+            // Twice the inscribed angle stays positive even when roundoff
+            // would wrap a tiny signed central angle to a full turn.
+            let sweep = 2. * n.length().atan2((start - opposite).dot(end - opposite));
+            let mut prev = start;
+            (1..=steps).map(move |i| {
+                let next = if i == steps {
+                    end
+                } else if flat {
+                    start.lerp(end, i as f32 / steps as f32)
+                } else {
+                    let (sin, cos) = (sweep * i as f32 / steps as f32).sin_cos();
+                    start + radius * (cos - 1.) + tangent * sin
+                };
+                let fringe = match height {
+                    Some(h) if !flat => (next - prev).normalize_or_zero() / h,
+                    _ => Vec3::ZERO,
+                };
+                let segment = [prev - fringe, next + fringe];
+                prev = next;
+                segment
+            })
+        })
+}
+
+pub(crate) fn arc_points(a: Vec3, via: Vec3, b: Vec3) -> impl Iterator<Item = Vec3> {
+    std::iter::once(a).chain(arc_segments(a, via, b, None).map(|[_, p]| p))
+}
+
 /// Follow both seats, including their folds. Both rails share the same
 /// outward deflection so the interval ends control the taper.
 pub(crate) fn rib(link: rig::Link, spec: rig::Rib) -> impl Fn(f32) -> [Vec3; 2] {

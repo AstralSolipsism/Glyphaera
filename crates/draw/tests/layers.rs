@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 #[test]
 fn seeded_layers_replay_from_the_saved_choices() -> Result<()> {
-    for seed in [15, 320, 227, 1] {
+    for seed in [15, 320, 227, 1, 19, 40, 44] {
         let auto = draw::sample_for(seed, Playback::Static)?;
         let plan: Composition = serde_json::from_value(json!(auto.composition))?;
         let exact = draw::select(seed, Playback::Static, Some(auto.index))?.winner;
@@ -413,5 +413,46 @@ fn moving_cell_keeps_its_dial_tangent_to_all_three_walls() -> Result<()> {
     scene.select_form("lean")?;
     scene.advance(1.5);
     assert_eq!(&base, scene.pose());
+    Ok(())
+}
+
+#[test]
+fn seeded_bridges_replay_as_edges_between_existing_mounts() -> Result<()> {
+    let sample = draw::sample_for(40, Playback::Static)?;
+    let formation = Formation::parse(&sample.config)?;
+    let mut degrees = vec![0; formation.children().len()];
+    for [from, to] in formation.link_seats() {
+        degrees[from.unwrap()] += 1;
+        degrees[to.unwrap()] += 1;
+    }
+    // Six edges on five seats, including three distinct forks.
+    assert_eq!(degrees, [3, 3, 3, 1, 2]);
+    for (seed, index) in [(19, 9), (44, 4)] {
+        let sample = draw::select(seed, Playback::Static, Some(index))?.winner;
+        let pose = sample.wire.initial_pose();
+        assert!(pose.routes().any(|(_, route)| match route {
+            rig::Route::Beam { branches, .. } => seed == 19 && !branches.is_empty(),
+            rig::Route::Arc { .. } => seed == 44,
+            _ => false,
+        }));
+    }
+    Ok(())
+}
+
+#[test]
+fn rerouting_one_socket_preserves_the_track_and_both_subarrays() -> Result<()> {
+    let sample = draw::select(320, Playback::Static, Some(0))?.winner;
+    let mut input = json!(sample.composition);
+    let mut original: Value = serde_json::from_slice(&sample.config)?;
+    input["rail"]["links"][3]["from"] = json!("relay");
+    let plan: Composition = serde_json::from_value(input)?;
+    let result = plan.select(320, Some(0))?.winner;
+    original["links"][3]["from"] = json!("relay");
+    assert_eq!(serde_json::from_slice::<Value>(&result.config)?, original);
+    let redirected = result.wire.initial_pose();
+    let link = redirected.links().nth(3).unwrap();
+    assert_eq!(link.start, redirected.satellites[2]);
+    assert_eq!(link.end, redirected.satellites[3]);
+    assert_eq!(redirected.satellites, sample.wire.initial_pose().satellites);
     Ok(())
 }
