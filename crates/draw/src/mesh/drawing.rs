@@ -559,6 +559,7 @@ fn clearance(
     }
     // Sample the same rails as layout screening. A fading bridge releases
     // the inscription continuously during a reroute.
+    let plane = camera.plane_projector()(&d);
     let mut rails = Vec::new();
     let mut walls = Vec::new();
     let mut reserve = |pose: &Pose, camera: crate::Camera, own: Option<usize>| {
@@ -584,7 +585,14 @@ fn clearance(
             }
         }
         for (link, route) in pose.routes() {
-            let mut add = |p| rails.push((screen(camera.clip(p)), link.weight));
+            // Compare on the rail's ray so even a tilted, coplanar bridge
+            // reserves space. Parent and child share clip coordinates.
+            let mut add = |p| {
+                let clip = camera.clip(p);
+                if clip.w > 0. && plane.dot(clip) >= -super::COPLANAR {
+                    rails.push((screen(clip), link.weight));
+                }
+            };
             let steps = crate::geometry::rail_steps();
             match route {
                 rig::Route::Tangent => {
@@ -1486,6 +1494,33 @@ mod tests {
                 .find(|(p, _, _)| p.y > 0.6)
                 .unwrap();
             assert_eq!(alpha, expected, "wall at {z}");
+        }
+    }
+
+    #[test]
+    fn letters_ignore_only_the_rails_behind_their_plane() {
+        let mut config = window();
+        config["style"] = "frost".into();
+        config["rings"][0]["motif"]["drawing"] =
+            json!({"border":true,"regions":[{"outer":{"radius":1}}]});
+        config["children"] = json!([
+            {"id":"west","parent":"base","offset":[-1.2,-0.84,0],"scale":0.08},
+            {"id":"east","parent":"base","offset":[1.2,-0.84,0],"scale":0.08}
+        ]);
+        config["links"] = json!([{"from":"west","to":"east","power":"always","route":{"beam":{}}}]);
+        let mut batch = assembled_batch();
+        for (z, expected) in [(-0.1, 1.), (0., 0.), (0.1, 0.)] {
+            for end in config["children"].as_array_mut().unwrap() {
+                end["offset"][2] = z.into();
+            }
+            let pose =
+                Rig::with_formation(Phase::New, serde_json::from_value(config.clone()).unwrap())
+                    .pose(0.);
+            batch.build(&pose, POSTER_SIZE);
+            let (_, _, alpha) = stamps(&batch, &pose, "quill")
+                .find(|(p, _, _)| p.y < -0.8)
+                .unwrap();
+            assert_eq!(alpha, expected, "beam at {z}");
         }
     }
 
