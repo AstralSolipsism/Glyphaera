@@ -4,9 +4,61 @@ use draw::{Camera, Composition, Formation, POSTER_SIZE, Playback, Pose, Scene, i
 use rig::Relation;
 use serde_json::{Value, json};
 
+fn check_cluster(
+    plan: Composition,
+    seed: u64,
+    accepted: [usize; 3],
+    missing: &[usize],
+) -> Result<()> {
+    let selection = plan.select(seed, None)?;
+    let passed: Vec<_> = selection
+        .trials
+        .iter()
+        .enumerate()
+        .filter_map(|(i, trial)| trial.is_ok().then_some(i))
+        .collect();
+    assert_eq!(passed, accepted);
+    for &i in missing {
+        assert_eq!(
+            selection.trials[i].as_ref().unwrap_err(),
+            "missing cluster mount"
+        );
+        let exact = plan.select(seed, Some(i)).err().unwrap();
+        assert_eq!(
+            exact.to_string(),
+            format!("seed {seed} variant {i} rejected: missing cluster mount")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn explicit_cluster_skips_only_variants_missing_its_anchors() -> Result<()> {
+    let plan = draw::sample_for(40, Playback::Static)?.composition.unwrap();
+    check_cluster(plan, 40, [1, 6, 16], &[3])?;
+    // 28/1 starts with one ring. On 28/2 the fitted outline removes the second.
+    check_cluster(bridge("node0", 0.035), 28, [0, 15, 19], &[1, 2])
+}
+
+fn bridge(to: &str, gauge: f32) -> Composition {
+    Composition::Cluster {
+        links: vec![json!({
+            "from":"meridian", "to":to, "power":"always", "route":{"beam":{"gauge":gauge}}
+        })],
+    }
+}
+
+#[test]
+fn invalid_cluster_links_fail_even_when_the_ring_is_absent() {
+    for plan in [bridge("node7", 0.035), bridge("node0", -1.)] {
+        let error = plan.select(28, Some(1)).err().unwrap();
+        assert_eq!(error.to_string(), "invalid bridge endpoints or sweep");
+    }
+}
+
 #[test]
 fn seeded_layers_replay_from_the_saved_choices() -> Result<()> {
-    for seed in [15, 320, 227, 1] {
+    for seed in [15, 320, 227, 1, 19, 40, 44] {
         let auto = draw::sample_for(seed, Playback::Static)?;
         let plan: Composition = serde_json::from_value(json!(auto.composition))?;
         let exact = draw::select(seed, Playback::Static, Some(auto.index))?.winner;
@@ -413,5 +465,46 @@ fn moving_cell_keeps_its_dial_tangent_to_all_three_walls() -> Result<()> {
     scene.select_form("lean")?;
     scene.advance(1.5);
     assert_eq!(&base, scene.pose());
+    Ok(())
+}
+
+#[test]
+fn seeded_bridges_replay_as_edges_between_existing_mounts() -> Result<()> {
+    let sample = draw::sample_for(40, Playback::Static)?;
+    let formation = Formation::parse(&sample.config)?;
+    let mut degrees = vec![0; formation.children().len()];
+    for [from, to] in formation.link_seats() {
+        degrees[from.unwrap()] += 1;
+        degrees[to.unwrap()] += 1;
+    }
+    // Six edges on five seats, including three distinct forks.
+    assert_eq!(degrees, [3, 3, 3, 1, 2]);
+    for (seed, index) in [(19, 9), (44, 4)] {
+        let sample = draw::select(seed, Playback::Static, Some(index))?.winner;
+        let pose = sample.wire.initial_pose();
+        assert!(pose.routes().any(|(_, route)| match route {
+            rig::Route::Beam { branches, .. } => seed == 19 && !branches.is_empty(),
+            rig::Route::Arc { .. } => seed == 44,
+            _ => false,
+        }));
+    }
+    Ok(())
+}
+
+#[test]
+fn rerouting_one_socket_preserves_the_track_and_both_subarrays() -> Result<()> {
+    let sample = draw::select(320, Playback::Static, Some(0))?.winner;
+    let mut input = json!(sample.composition);
+    let mut original: Value = serde_json::from_slice(&sample.config)?;
+    input["rail"]["links"][3]["from"] = json!("relay");
+    let plan: Composition = serde_json::from_value(input)?;
+    let result = plan.select(320, Some(0))?.winner;
+    original["links"][3]["from"] = json!("relay");
+    assert_eq!(serde_json::from_slice::<Value>(&result.config)?, original);
+    let redirected = result.wire.initial_pose();
+    let link = redirected.links().nth(3).unwrap();
+    assert_eq!(link.start, redirected.satellites[2]);
+    assert_eq!(link.end, redirected.satellites[3]);
+    assert_eq!(redirected.satellites, sample.wire.initial_pose().satellites);
     Ok(())
 }

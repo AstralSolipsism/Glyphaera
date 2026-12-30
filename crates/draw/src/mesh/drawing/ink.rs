@@ -35,8 +35,14 @@ fn detachment(pose: &Pose, camera: Camera, frame: &[Vec2]) -> f32 {
         if child.seal.is_none()
             || pose
                 .links()
-                .zip(pose.formation.link_seats())
-                .any(|(link, pair)| link.weight > 0. && pair.contains(&Some(first + i)))
+                .zip(pose.formation.link_anchors())
+                .any(|(link, (pair, extra))| {
+                    link.weight > 0.
+                        && pair
+                            .into_iter()
+                            .chain(extra)
+                            .any(|seat| seat == Some(first + i))
+                })
         {
             continue;
         }

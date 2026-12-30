@@ -599,14 +599,26 @@ fn clearance(
                         add(p);
                     }
                 }
-                rig::Route::Beam { rim, .. } => {
+                rig::Route::Beam { rim, branches, .. } => {
+                    for branch in branches {
+                        let root = link.start.center.lerp(link.end.center, branch.at);
+                        for t in crate::geometry::rail_steps() {
+                            add(root.lerp(branch.to.center, t));
+                        }
+                    }
                     if let Some([a, b]) = camera.beam_span(link.start, link.end, rim) {
                         for t in steps {
                             add(a.lerp(b, t));
                         }
                     }
                 }
-                rig::Route::Arc { .. } => {}
+                rig::Route::Arc { via, .. } => {
+                    for p in
+                        crate::geometry::arc_points(link.start.center, via.center, link.end.center)
+                    {
+                        add(p);
+                    }
+                }
             }
         }
     };

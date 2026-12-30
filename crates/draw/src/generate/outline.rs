@@ -5,7 +5,6 @@ use super::{
 };
 use crate::{Camera, Formation, POSTER_SIZE};
 use bevy::math::Vec2;
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::f32::consts::{PI, TAU};
 
@@ -44,10 +43,16 @@ fn widest_gap(blocked: &mut [(f32, f32)]) -> (f32, f32) {
     best
 }
 
-pub(super) fn apply(layout: &mut Value, key: u8) -> serde_json::Result<Formation> {
-    let score = Formation::deserialize(&*layout)?;
+pub(super) fn apply(
+    layout: &mut Value,
+    key: u8,
+    optional: &[String],
+) -> anyhow::Result<Option<Formation>> {
+    let Some(score) = Formation::candidate(layout, optional)? else {
+        return Ok(None);
+    };
     let Some(drawing) = fit(&score, key) else {
-        return Ok(score);
+        return Ok(Some(score));
     };
     // The contour and its partition share one plane. A complete second
     // halo would close the gap again.
@@ -65,7 +70,7 @@ pub(super) fn apply(layout: &mut Value, key: u8) -> serde_json::Result<Formation
         }
         layout["children"][i]["unfold"] = unfold.into();
     }
-    Formation::deserialize(&*layout)
+    Formation::candidate(layout, optional)
 }
 
 fn fit(score: &Formation, key: u8) -> Option<Value> {
@@ -158,6 +163,7 @@ fn chamber(angle: f32, half: f32, sides: u8, companion: Option<u8>) -> Option<Va
 mod tests {
     use super::*;
     use rig::{Motif, Phase, Rig, Shape};
+    use serde::Deserialize;
 
     #[test]
     fn shadow_ends_at_rim_intersections_or_outer_tangents() {

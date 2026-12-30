@@ -19,6 +19,8 @@ const RAIL_FILL: f32 = 0.94;
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Composition {
+    /// Keep the seeded root plate distribution and specify only its bridges.
+    Cluster { links: Vec<Value> },
     /// The existing seed-selected dial or strand.
     Insert,
     /// A drawing chosen from this seat's own stream.
@@ -32,12 +34,73 @@ pub enum Composition {
         south: Option<Box<Self>>,
     },
     Rail {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        links: Vec<Value>,
         /// Signed angle in degrees. The unoccupied sector faces the parent opening.
         sweep: Option<f32>,
         start: Option<Box<Self>>,
         relay: Option<Box<Self>>,
         end: Option<Box<Self>>,
     },
+}
+
+// Grow a graph over the existing mounts. Each new seat may start a
+// component, extend a prior edge, or join one or two distinct predecessors.
+// No containment, contact or crossing is interpreted as an edge.
+pub(super) fn connect(key: &[u8; 32], layout: &Value, rail: bool) -> Result<Vec<Value>> {
+    let seats = Vec::<rig::Child>::deserialize(&layout["children"])?;
+    let mut links = Vec::new();
+    let mut trunk = None;
+    for (i, seat) in seats.iter().enumerate().skip(1) {
+        let draw = blake3::Hasher::new()
+            .update(b"links")
+            .update(key)
+            .update(seat.id.as_bytes())
+            .finalize();
+        let &[op, a, b, ..] = draw.as_bytes();
+        let op = op % 8;
+        if op == 0 {
+            continue;
+        }
+        // A rail carries nested plates. Keep its sockets at their rims.
+        // Free clusters can instead rewrite a beam into a fork or an arc.
+        if let Some((beam, start, gap)) = trunk.take() {
+            let link: &mut Value = &mut links[beam];
+            match op {
+                1 => {
+                    let at = start + gap * (0.35 + 0.3 * f32::from(a) / 255.);
+                    link["route"]["beam"] =
+                        json!({"gauge":0.035,"branches":[{"at":at,"to":seat.id}]});
+                    continue;
+                }
+                2 => {
+                    link["route"] = json!({"arc":{"via":link["to"],"width":3}});
+                    link["to"] = json!(seat.id);
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        let mut join = |j: usize| {
+            let other = &seats[j];
+            let span = Vec3::from(other.offset).distance(seat.offset.into());
+            let gap = span - other.scale - seat.scale;
+            // Overlapping plates may coexist without an exposed beam.
+            if gap > 0. {
+                if !rail {
+                    trunk = Some((links.len(), other.scale / span, gap / span));
+                }
+                links.push(json!({"from":other.id,"to":seat.id,"power":"always",
+                    "route":{"beam":{"gauge":0.035,"rim":[1,1]}}}));
+            }
+        };
+        let first = usize::from(a) % i;
+        join(first);
+        if i > 1 && op >= 5 {
+            join((first + 1 + usize::from(b) % (i - 1)) % i);
+        }
+    }
+    Ok(links)
 }
 
 impl Mount<'_> {
@@ -215,6 +278,7 @@ impl Composition {
             }
         } else {
             Self::Rail {
+                links: Vec::new(),
                 sweep: None,
                 start: None,
                 relay: None,
@@ -239,6 +303,7 @@ impl Composition {
     fn layer(&mut self, frame: Frame, axis: Vec2) -> Result<(&'static str, Value)> {
         let k = frame.key;
         match self {
+            Self::Cluster { .. } => anyhow::bail!("cluster requires the root frame"),
             Self::Insert => Ok(("insert", insert(k))),
             Self::Local => Ok(("local", super::local(k[3] % 8, 4 + k[4] % 6, false))),
             Self::Blank => anyhow::bail!("blank requires a parent seat"),
@@ -276,6 +341,7 @@ impl Composition {
                 Ok(("split", layout))
             }
             Self::Rail {
+                links,
                 sweep,
                 start,
                 relay,
@@ -320,6 +386,10 @@ impl Composition {
                         mount(&mut layout, seats[i], point, bare, 0., None)["face"] = json!("dot");
                     }
                 }
+                if frame.pixels.is_some() {
+                    *links = connect(k, &layout, true)?;
+                }
+                layout["links"] = json!(links);
                 layout["relations"] = json!([{"on_arc":{"seats":seats,"path":0,
                     "hub":[0,0],"radius":radius,"start":angle,"sweep":sweep}}]);
                 Ok(("rail", layout))

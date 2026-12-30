@@ -1066,39 +1066,8 @@ impl Pen<'_> {
     }
 
     fn arc(&mut self, a: Vec3, via: Vec3, b: Vec3, weight: f32, width: f32) {
-        let u = via - a;
-        let v = b - a;
-        let n = u.cross(v);
-        if n.length_squared() <= 1e-8 * u.length_squared() * v.length_squared() {
-            self.line(a, via, weight, width);
-            self.line(via, b, weight, width);
-            return;
-        }
-        // Circumcenter in the three moving mounts' plane. Split at the
-        // middle seat so even the major arc passes through it exactly.
-        let center = a
-            + (v.cross(n) * u.length_squared() + n.cross(u) * v.length_squared())
-                / (2. * n.length_squared());
-        let twice_area = n.length();
-        let normal = n / twice_area;
-        for (start, end, opposite) in [(a, via, b), (via, b, a)] {
-            let radius = start - center;
-            let tangent = normal.cross(radius);
-            // Twice the inscribed angle stays positive even when roundoff
-            // would wrap a tiny signed central angle to a full turn.
-            let sweep = 2. * twice_area.atan2((start - opposite).dot(end - opposite));
-            let mut prev = start;
-            for i in 1..=48 {
-                let (sin, cos) = (sweep * i as f32 / 48.).sin_cos();
-                let next = if i == 48 {
-                    end
-                } else {
-                    start + radius * (cos - 1.) + tangent * sin
-                };
-                let fringe = (next - prev).normalize_or_zero() / self.size.y;
-                self.line(prev - fringe, next + fringe, weight, width);
-                prev = next;
-            }
+        for [p, q] in crate::geometry::arc_segments(a, via, b, Some(self.size.y)) {
+            self.line(p, q, weight, width);
         }
     }
 

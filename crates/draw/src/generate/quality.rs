@@ -284,9 +284,10 @@ fn screen(
 pub(super) fn visit_bridges(
     pose: &crate::Pose,
     cam: Camera,
-    mut clear: impl FnMut(Vec3, [Option<usize>; 2]) -> Result<(), &'static str>,
+    mut clear: impl FnMut(Vec3, &[Option<usize>]) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
-    for ((link, route), seats) in pose.routes().zip(pose.formation.link_seats()) {
+    for ((link, route), (seats, mut waypoints)) in pose.routes().zip(pose.formation.link_anchors())
+    {
         let required = matches!(
             route,
             Route::Beam {
@@ -305,12 +306,12 @@ pub(super) fn visit_bridges(
             Route::Tangent => {
                 let bridge = Bridge::arc(link.start, link.end, link.bend);
                 for point in steps.flat_map(|t| bridge.rails(t)) {
-                    clear(point, [None; 2])?;
+                    clear(point, &[])?;
                 }
             }
             Route::Rib(spec) => {
                 for point in steps.flat_map(crate::geometry::rib(link, spec)) {
-                    clear(point, [None; 2])?;
+                    clear(point, &[])?;
                 }
             }
             Route::Beam {
@@ -318,8 +319,13 @@ pub(super) fn visit_bridges(
                 gauge,
                 branches,
             } => {
-                if !branches.is_empty() {
-                    return Err("unscreened route");
+                // Only the spur's own target is a socket. Its root must
+                // clear both end plates, and the trunk must clear the target.
+                for (branch, target) in branches.into_iter().zip(waypoints) {
+                    let root = link.start.center.lerp(link.end.center, branch.at);
+                    for t in crate::geometry::rail_steps() {
+                        clear(root.lerp(branch.to.center, t), &[target])?;
+                    }
                 }
                 // Center-to-center beams and physical sockets intentionally
                 // enter the attached plates. Rim-trimmed beams stop outside.
@@ -350,15 +356,21 @@ pub(super) fn visit_bridges(
                     let side = crate::geometry::beam_side(link.start, link.end, gauge);
                     for t in steps {
                         let p = a.lerp(b, t);
-                        clear(p, sockets)?;
-                        clear(p + side, sockets)?;
-                        clear(p - side, sockets)?;
+                        clear(p, &sockets)?;
+                        clear(p + side, &sockets)?;
+                        clear(p - side, &sockets)?;
                     }
                 } else if required {
                     return Err("missing socket beam");
                 }
             }
-            Route::Arc { .. } => return Err("unscreened route"),
+            Route::Arc { via, .. } => {
+                let sockets = [seats[0], waypoints.next().unwrap(), seats[1]];
+                for p in crate::geometry::arc_points(link.start.center, via.center, link.end.center)
+                {
+                    clear(p, &sockets)?;
+                }
+            }
         }
     }
     Ok(())
@@ -383,8 +395,10 @@ pub(super) fn cluster(seed: u64, index: u64, playback: Playback) -> (serde_json:
     let mut key = [0; 32];
     stream.set_position(index * 32);
     stream.fill(&mut key);
-    let (_, mut layout) = super::compose(&key, playback).unwrap();
-    let wire = super::outline::apply(&mut layout, key[6]).unwrap();
+    let (_, mut layout) = super::compose(&key, playback, false).unwrap();
+    let wire = super::outline::apply(&mut layout, key[6], &[])
+        .unwrap()
+        .unwrap();
     (layout, wire)
 }
 
@@ -709,9 +723,15 @@ mod admission {
         mount(&mut layout, "c", Vec2::ZERO, 0.2, 0., None);
         check_standalone_and_mounted(&layout, Some("bridge through center"));
         layout["links"][0]["route"]["beam"]["branches"] = json!([{"at":0.4,"to":"c"}]);
-        assert_eq!(rejection(&layout), Some("unscreened route"));
-        layout["links"][0]["route"] = json!({"arc":{"via":"c","width":0.02}});
-        check_standalone_and_mounted(&layout, Some("unscreened route"));
+        check_standalone_and_mounted(&layout, Some("bridge through center"));
+        layout["children"][2]["offset"][1] = json!(0.7);
+        check_standalone_and_mounted(&layout, None);
+        mount(&mut layout, "block", Vec2::new(-0.07, 0.35), 0.1, 0., None);
+        check_standalone_and_mounted(&layout, Some("bridge through center"));
+        layout["links"][0]["route"] = json!({"arc":{"via":"c","width":3}});
+        check_standalone_and_mounted(&layout, None);
+        layout["children"][3]["offset"] = json!([0.495, 0.495, 0.]);
+        check_standalone_and_mounted(&layout, Some("bridge through center"));
     }
 
     #[test]

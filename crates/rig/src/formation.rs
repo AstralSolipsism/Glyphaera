@@ -599,6 +599,25 @@ pub(super) struct Connection {
     pub shell_add: f32,
 }
 
+impl Connection {
+    fn waypoints(&self) -> impl Iterator<Item = &String> {
+        let (via, branches) = match &self.route {
+            Route::Arc { via, .. } => (Some(via), &[][..]),
+            Route::Beam { branches, .. } => (None, branches.as_slice()),
+            _ => (None, &[][..]),
+        };
+        via.into_iter().chain(branches.iter().map(|b| &b.to))
+    }
+
+    /// All mounts needed before this connection can be resolved.
+    fn anchors(&self) -> impl Iterator<Item = &str> {
+        [&self.from, &self.to]
+            .into_iter()
+            .chain(self.waypoints())
+            .map(String::as_str)
+    }
+}
+
 fn register(mounts: &mut BTreeMap<String, Mount>, name: &str, mount: Mount) -> Result<()> {
     ensure!(
         !name.is_empty() && mounts.insert(name.into(), mount).is_none(),
@@ -610,9 +629,22 @@ fn register(mounts: &mut BTreeMap<String, Mount>, name: &str, mount: Mount) -> R
 impl TryFrom<Layout> for Formation {
     type Error = anyhow::Error;
 
-    fn try_from(mut data: Layout) -> Result<Self> {
-        // Unnamed slots retain the original four-phase score's identities.
-        let rings = ["base", "meridian", "crown", "weave", "nest", "bezel"];
+    fn try_from(data: Layout) -> Result<Self> {
+        Ok(Self::resolve(data, &[])?.expect("no optional mounts"))
+    }
+}
+
+impl Formation {
+    /// Unnamed slots retain the original four-phase score's identities.
+    pub const RING_IDS: [&'static str; 6] = ["base", "meridian", "crown", "weave", "nest", "bezel"];
+
+    /// A missing optional link anchor rules out this layout. Malformed links
+    /// and references outside the declared set remain errors.
+    pub fn candidate(layout: &serde_json::Value, optional: &[String]) -> Result<Option<Self>> {
+        Self::resolve(Layout::deserialize(layout)?, optional)
+    }
+
+    fn resolve(mut data: Layout, optional: &[String]) -> Result<Option<Self>> {
         let satellites = ["tip", "eye", "west", "island", "glass"];
         ensure!(!data.rings.is_empty(), "missing lunar ring");
         ensure!(
@@ -630,7 +662,7 @@ impl TryFrom<Layout> for Formation {
             let name = ring
                 .id
                 .as_deref()
-                .or_else(|| rings.get(i).copied())
+                .or_else(|| Self::RING_IDS.get(i).copied())
                 .ok_or_else(|| anyhow::anyhow!("missing ring id at {i}"))?;
             register(mounts, name, Mount::Ring(i))?;
         }
@@ -712,6 +744,7 @@ impl TryFrom<Layout> for Formation {
                 "invalid band mount or length"
             );
         }
+        let mut missing = false;
         for link in &data.links {
             let valid = match &link.route {
                 Route::Tangent => [link.bend, link.bend + link.shell_add]
@@ -729,33 +762,32 @@ impl TryFrom<Layout> for Formation {
                                 branches.is_empty() && r.iter().all(|&x| x > 0. && x <= 1.)
                             }
                         }
-                        && branches
-                            .iter()
-                            .all(|b| b.at > 0. && b.at < 1. && mounts.contains_key(&b.to))
+                        && branches.iter().all(|b| b.at > 0. && b.at < 1.)
                 }
                 Route::Rib(r) => [r.from_deg, r.to_deg].iter().all(|[a, b]| {
                     let span = (b - a).abs();
                     span > 0. && span < 180.
                 }),
-                Route::Arc { via, width } => {
-                    *width > 0. && mounts.contains_key(via) && via != &link.from && via != &link.to
-                }
+                Route::Arc { via, width } => *width > 0. && via != &link.from && via != &link.to,
             };
             ensure!(
-                mounts.contains_key(&link.from)
-                    && mounts.contains_key(&link.to)
-                    && link.from != link.to
+                link.from != link.to
                     && valid
                     && (matches!(link.route, Route::Tangent)
                         || (link.bend == 0. && link.shell_add == 0.)),
                 "invalid bridge endpoints or sweep"
             );
+            for id in link.anchors().filter(|id| !mounts.contains_key(*id)) {
+                ensure!(
+                    optional.iter().any(|name| name == id),
+                    "invalid bridge endpoints or sweep"
+                );
+                missing = true;
+            }
         }
-        Ok(Self(Arc::new(data)))
+        Ok((!missing).then(|| Self(Arc::new(data))))
     }
-}
 
-impl Formation {
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         Ok(serde_json::from_slice(bytes)?)
     }
@@ -805,6 +837,18 @@ impl Formation {
             .links
             .iter()
             .map(|link| [self.seat_index(&link.from), self.seat_index(&link.to)])
+    }
+
+    /// Endpoints and additional anchors (arc guide or branch targets) in route order.
+    pub fn link_anchors(
+        &self,
+    ) -> impl Iterator<Item = ([Option<usize>; 2], impl Iterator<Item = Option<usize>>)> {
+        self.link_seats().zip(
+            self.0
+                .links
+                .iter()
+                .map(|link| link.waypoints().map(|id| self.seat_index(id))),
+        )
     }
 
     pub fn children(&self) -> &[Child] {

@@ -173,8 +173,24 @@ fn search(
     let mut choice = [0];
     stream.clone().fill(&mut choice);
     let kind = choice[0] >> 4;
+    let (layered, cluster) = match (playback, requested) {
+        (Playback::Lunar, _) => (false, false),
+        (_, Some(Composition::Cluster { .. })) => (false, true),
+        (_, Some(_)) => (true, false),
+        (_, None) => (kind < 2, (8..=10).contains(&kind)),
+    };
     let exact = indices.len() == 1;
     stream.set_position(indices.start as u64 * 32);
+    // A cluster can use two unnamed rings and one child per seat in the key.
+    // Resolve against the actual mounts both before and after fitting the outline.
+    let optional = match requested {
+        Some(Composition::Cluster { .. }) => Formation::RING_IDS[..2]
+            .iter()
+            .map(|&id| id.to_owned())
+            .chain((0..(32 - SEAT_OFFSET) / 3).map(node_id))
+            .collect(),
+        _ => Vec::new(),
+    };
     move |rejected| {
         let mut first_rejected = None;
         for index in indices.by_ref() {
@@ -182,20 +198,30 @@ fn search(
             stream.fill(&mut key);
             let mut composition = requested.cloned();
             let mut adjustments = Vec::new();
-            let (distribution, mut layout, wire, shortage) =
-                if playback == Playback::Static && (kind < 2 || composition.is_some()) {
-                    layers::fit(&key, &mut composition, &mut adjustments)?
-                } else if playback == Playback::Static
-                    && let Some((name, mut layout)) = composition::structure(kind, &key)
-                {
-                    layout["playback"] = json!(playback);
-                    let wire = Formation::deserialize(&layout)?;
-                    (name, layout, wire, None)
-                } else {
-                    let (name, mut layout) = compose(&key, playback)?;
-                    let wire = outline::apply(&mut layout, key[6])?;
-                    (name, layout, wire, None)
+            let (distribution, mut layout, wire, shortage) = if layered {
+                layers::fit(&key, &mut composition, &mut adjustments)?
+            } else if playback == Playback::Static
+                && !cluster
+                && let Some((name, mut layout)) = composition::structure(kind, &key)
+            {
+                layout["playback"] = json!(playback);
+                let wire = Formation::deserialize(&layout)?;
+                (name, layout, wire, None)
+            } else {
+                let (name, mut layout) = compose(&key, playback, cluster)?;
+                if let Some(Composition::Cluster { links }) = &composition {
+                    layout["links"] = json!(links);
+                } else if cluster {
+                    let links = layers::connect(&key, &layout, false)?;
+                    layout["links"] = json!(links);
+                    composition = Some(Composition::Cluster { links });
+                }
+                let Some(wire) = outline::apply(&mut layout, key[6], &optional)? else {
+                    rejected.push("missing cluster mount");
+                    continue;
                 };
+                (name, layout, wire, None)
+            };
             let inspection = if let Some(reason) = shortage {
                 const FAILURE: &str =
                     "composition below detail threshold: no room for requested layer";
@@ -220,16 +246,16 @@ fn search(
                 Style::Frost
             };
             // Structured layers must survive export. Only optional detail may be pruned.
-            let wire = if composition.is_none() {
-                simplify(&mut layout, wire)?
-            } else {
+            let wire = if layered {
                 wire
+            } else {
+                simplify(&mut layout, wire)?
             };
             let pose = wire.initial_pose();
             let camera = Camera::new(&pose, POSTER_SIZE);
-            let mut seals = dress_from(&mut layout, style, key[1], composition.is_none());
+            let mut seals = dress_from(&mut layout, style, key[1], !layered);
             layout["assembled"] = true.into();
-            let accent = composition.as_ref().map(|_| {
+            let accent = layered.then(|| {
                 let emphasis = emphasis.flatten().unwrap_or(if key[0] & 2 == 0 {
                     Emphasis::Trace
                 } else {
@@ -515,7 +541,7 @@ fn local(kind: u8, n: u8, nested: bool) -> Value {
     disc
 }
 
-fn subtree(primary: bool, radius: f32, [a, b, c]: [u8; 3]) -> serde_json::Result<Value> {
+fn subtree(primary: bool, radius: f32, [a, b, c]: [u8; 3]) -> Result<Value> {
     let n = 4 + c % 6;
     if primary && a & 1 == 1 {
         // A second, local trajectory inside the focal plate.
@@ -539,15 +565,21 @@ fn subtree(primary: bool, radius: f32, [a, b, c]: [u8; 3]) -> serde_json::Result
                 gauge,
             );
         }
-        outline::apply(&mut group, c)?;
+        outline::apply(&mut group, c, &[])?;
         Ok(group)
     } else {
         Ok(local(b % 8, n, primary || (radius > 0.3 && a & 1 == 1)))
     }
 }
 
-fn compose(k: &[u8; 32], playback: Playback) -> serde_json::Result<(&'static str, Value)> {
-    // Two material bytes, nine layout choices, then three bytes per seat.
+// The key reserves eleven bytes for material and layout, then three per seat.
+const SEAT_OFFSET: usize = 11;
+
+fn node_id(i: usize) -> String {
+    format!("node{i}")
+}
+
+fn compose(k: &[u8; 32], playback: Playback, cluster: bool) -> Result<(&'static str, Value)> {
     // Give sparse arrangements half weight since they pass screening more often.
     let count = 3 + usize::from((k[2] % 9).div_ceil(2));
     let family = k[3] % 4;
@@ -598,7 +630,7 @@ fn compose(k: &[u8; 32], playback: Playback) -> serde_json::Result<(&'static str
         [0.63, 1.07],
     );
     let main = 0.39 + f32::from(k[10] % 28) * 0.01;
-    let (seats, _) = k[11..].as_chunks::<3>();
+    let (seats, _) = k[SEAT_OFFSET..].as_chunks::<3>();
     for (i, &[a, b, c]) in seats.iter().take(count).enumerate() {
         let t = (i as f32 - 1.) / (count - 2) as f32;
         let reach = 0.62 + f32::from(b) * 0.0017;
@@ -631,7 +663,7 @@ fn compose(k: &[u8; 32], playback: Playback) -> serde_json::Result<(&'static str
         let child = (i != count - 1)
             .then(|| subtree(i == 0, radius, [a, b, c]))
             .transpose()?;
-        let seat = mount(&mut base, &format!("node{i}"), at, radius, 0.06, child);
+        let seat = mount(&mut base, &node_id(i), at, radius, 0.06, child);
         let sign = if a & 2 == 0 { 1. } else { -1. };
         seat["speed"] = (sign * (0.08 + f32::from(c) * 0.001)).into();
         if playback == Playback::Lunar {
@@ -644,10 +676,9 @@ fn compose(k: &[u8; 32], playback: Playback) -> serde_json::Result<(&'static str
                 [0, 0, 0]
             ]);
         }
-        if i > 0 && a % 4 != 0 {
+        if !cluster && i > 0 && a % 4 != 0 {
             let from = if a & 4 == 0 { 0 } else { i - 1 };
-            let mut link =
-                json!({"from":format!("node{from}"),"to":format!("node{i}"),"power":"always"});
+            let mut link = json!({"from":node_id(from),"to":node_id(i),"power":"always"});
             if playback == Playback::Lunar && a & 8 != 0 {
                 link["power"] = json!({"lace":[true,false,true,false]});
             }
