@@ -31,6 +31,33 @@ const ARRANGE: f64 = 1.3;
 const OPEN: f64 = 1.35;
 const INSTANCE_PLANES: usize = 48;
 
+/// Per-seat interpretation of the same Hermite channels throughout a flight.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Joint {
+    Offset,
+    Arc {
+        hub: Vec2,
+        sweep: f32,
+        origin: f32,
+    },
+    Cell {
+        path: usize,
+        vertex: usize,
+        axis: Vec2,
+        tip: Vec2,
+    },
+}
+
+/// Incircle of the triangle with a diameter from -X to X as its base.
+/// Work before rotation so mirrored chambers retain exactly equal radii.
+pub fn incircle(point: Vec2) -> (Vec2, f32) {
+    let x = Vec2::X.distance(point);
+    let y = Vec2::NEG_X.distance(point);
+    let perimeter = x + y + 2.;
+    let center = (Vec2::X * (y - x) + point * 2.) / perimeter;
+    (center, 2. * point.y.abs() / perimeter)
+}
+
 fn sample_radius(layout: Vec4, radii: [f32; 4], pull: f32) -> f32 {
     let radii = Vec4::from_array(radii);
     positive_radius(layout.dot(radii) - pull, radii.min_element() - pull)
@@ -72,6 +99,21 @@ impl Track {
         let position = self.position + delta * (u * u * (3. - 2. * u)) + tangent * (u * v * v);
         let velocity = (delta * (6. * u * v) + tangent * (v * (1. - 3. * u))) / duration as f32;
         Self { position, velocity }
+    }
+
+    /// The derivative of one channel is (1-u) * (v + (6*delta - 3*v)*u).
+    /// A redirect can therefore have at most one interior extremum per channel.
+    pub fn turning_point(self, end: Vec4, duration: f64, channel: usize) -> Option<Vec4> {
+        let v = self.velocity[channel] * duration as f32;
+        if v == 0. {
+            return None;
+        }
+        let delta = end[channel] - self.position[channel];
+        let u = v / (3. * v - 6. * delta);
+        (u > 0. && u < 1.).then(|| {
+            self.towards(end, duration * f64::from(u), duration)
+                .position
+        })
     }
 }
 
@@ -191,6 +233,10 @@ impl Rig {
 
     /// Parent-local XYZ and extra hinge angle in degrees, in child order.
     pub fn pose_with_offsets(&self, now: f64, offsets: &[Vec4]) -> Pose {
+        self.pose_with_joints(now, offsets, &[])
+    }
+
+    pub fn pose_with_joints(&self, now: f64, offsets: &[Vec4], joints: &[Option<Joint>]) -> Pose {
         let now = match self.formation.playback() {
             Playback::Static => STATIC_TIME,
             Playback::Lunar => now,
@@ -198,8 +244,14 @@ impl Rig {
         // Bound fan-out by the additional sorting planes, including repeated
         // references. A collapsed seat still participates in the parent's links.
         let mut remaining = INSTANCE_PLANES;
-        self.formation
-            .evaluate(now, self.target, self.sample(now), &mut remaining, offsets)
+        self.formation.evaluate(
+            now,
+            self.target,
+            self.sample(now),
+            &mut remaining,
+            offsets,
+            joints,
+        )
     }
 }
 
@@ -216,6 +268,7 @@ impl Formation {
         sample: Sample,
         remaining: &mut usize,
         offsets: &[Vec4],
+        joints: &[Option<Joint>],
     ) -> Pose {
         let crests = sample.crests.position.clamp(Vec4::ZERO, Vec4::ONE);
         let extrude = crests.element_sum();
@@ -345,6 +398,8 @@ impl Formation {
             light_turn: (now / ARRANGE).fract() as f32,
             rings,
             satellites,
+            hinges: Vec::new(),
+            boundary: None,
             bowl,
             iris,
             split,
@@ -369,7 +424,7 @@ impl Formation {
             let parent = pose.mount(&child.parent);
             // Orbit carries the hinge, not the engraving or the flat bridge frame.
             let bearing = parent.spin + time * child.orbit_speed;
-            let axis = Vec2::from_angle(bearing + child.axis_deg.to_radians());
+            let mut axis = Vec2::from_angle(bearing + child.axis_deg.to_radians());
             let [x, y, z] = child.offset;
             let xy = Vec2::new(x, y)
                 + Vec2::new(
@@ -383,7 +438,46 @@ impl Formation {
                 local += Vec3::from_array(*delta) * weight;
             }
             let extra = offsets.get(i).copied().unwrap_or_default();
-            local += extra.truncate();
+            let mut scale = child.scale;
+            let joint = joints.get(i).copied().flatten().unwrap_or(Joint::Offset);
+            match joint {
+                Joint::Offset => local += extra.truncate(),
+                Joint::Arc { hub, sweep, .. } => {
+                    let radial = Vec2::from_angle((extra.x * sweep).to_radians())
+                        .rotate(local.truncate() - hub);
+                    if extra.x != 0. {
+                        local = (hub + radial).extend(local.z);
+                    }
+                    axis = Vec2::from_angle(bearing).rotate(radial.normalize().perp());
+                }
+                Joint::Cell {
+                    path,
+                    vertex,
+                    axis: chord,
+                    tip,
+                } => {
+                    axis = Vec2::from_angle(bearing).rotate(chord);
+                    if extra.xy() != Vec2::ZERO {
+                        let point = tip + extra.xy();
+                        let (center, radius) = incircle(point);
+                        local = chord.rotate(center).extend(local.z);
+                        scale = radius;
+                        let motif = pose
+                            .boundary
+                            .get_or_insert_with(|| Box::new(data.rings[0].motif.clone()));
+                        if let Motif::Drawing(d) = motif.as_mut()
+                            && let Shape::Fold(v) = &mut d.paths[path].shape
+                        {
+                            // The stored endpoint is the chord axis before the path's scale and turn.
+                            v[vertex] = Vec2::from(v[vertex + 1]).rotate(point).into();
+                        }
+                    }
+                }
+            }
+            if joint != Joint::Offset && extra.w != 0. {
+                pose.hinges
+                    .push((pose.satellites.len(), parent.rotation * Vec3::Z));
+            }
             let offset = Vec2::from_angle(bearing)
                 .rotate(local.truncate())
                 .extend(local.z);
@@ -393,7 +487,7 @@ impl Formation {
             pose.satellites.push(Disc {
                 center: parent.center + parent.rotation * (offset * parent.radius),
                 rotation: parent.rotation * Quat::from_axis_angle(axis.extend(0.), fold),
-                radius: parent.radius * child.scale,
+                radius: parent.radius * scale,
                 spin: parent.spin + time * child.speed,
                 opacity: parent.opacity,
             });
@@ -411,7 +505,7 @@ impl Formation {
                 let time = now * f64::from(instance.rate.unwrap_or(1.));
                 pose.instances.push((
                     pose.satellites.len() - 1,
-                    local.evaluate(time, target, sample, remaining, &[]),
+                    local.evaluate(time, target, sample, remaining, &[], &[]),
                 ));
             }
         }
@@ -441,6 +535,10 @@ pub struct Pose {
     pub beat: Beat,
     pub rings: Vec<Disc>,
     pub satellites: Vec<Disc>,
+    /// Stationary mounting normals for seats hinged through their center.
+    pub hinges: Vec<(usize, Vec3)>,
+    /// First-ring geometry when a wall moves. The saved score stays immutable.
+    pub boundary: Option<Box<Motif>>,
     /// Satellite index and pose in that spinning seat's unit frame.
     pub instances: Vec<(usize, Pose)>,
     pub bowl: Option<Disc>,
@@ -476,6 +574,16 @@ pub struct Link {
 }
 
 impl Pose {
+    pub fn motifs(&self) -> impl Iterator<Item = &Motif> {
+        self.formation.motifs().enumerate().map(|(i, motif)| {
+            if i == 0 {
+                self.boundary.as_deref().unwrap_or(motif)
+            } else {
+                motif
+            }
+        })
+    }
+
     pub fn radius(&self, values: [f32; 4]) -> f32 {
         sample_radius(self.layout, values, 0.)
     }

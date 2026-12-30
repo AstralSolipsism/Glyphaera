@@ -1,0 +1,9 @@
+{
+  "initial": "rest", "redirect": "target", "seconds": 1.5,
+  "forms": {
+    "rest": {"to": ["rise"]},
+    "rise": {"along_arc": {"start": [0, 22], "traveller": [-0.125, 0], "relay": [-0.12, 8]}, "to": ["fan"]},
+    "fan": {"along_arc": {"traveller": [0.16, 0], "relay": [0.04, 42], "end": [0, 29]}, "to": ["lean"]},
+    "lean": {}
+  }
+}

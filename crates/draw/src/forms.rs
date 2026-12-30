@@ -1,7 +1,7 @@
-use crate::{Frame, Playback, Pose, Rotation, Scene, rotation::check};
+use crate::{Frame, Playback, Pose, Rotation, Scene, generate::relations, rotation::check};
 use anyhow::{Context, Result, ensure};
-use bevy::math::Vec4;
-use rig::{Rig, Track};
+use bevy::math::{Vec2, Vec4};
+use rig::{Joint, Rig, Track};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,6 +17,10 @@ enum Redirect {
 struct Form {
     #[serde(default)]
     offsets: BTreeMap<String, [f32; 4]>,
+    #[serde(default)]
+    along_arc: BTreeMap<String, [f32; 2]>,
+    #[serde(default)]
+    cell_tip: BTreeMap<String, [f32; 3]>,
     #[serde(default)]
     to: Vec<String>,
 }
@@ -51,6 +55,24 @@ pub(super) struct Player {
     duration: f64,
     flight: Flight,
     layers: Vec<[usize; 2]>,
+    joints: Vec<Option<Joint>>,
+}
+
+// Screen the signed parameters before projection can hide a wrap through
+// the missing sector or an inverted triangle on the far side of the chord.
+fn check_joint(joint: Joint, value: Vec4) -> Result<()> {
+    match joint {
+        Joint::Arc { origin, sweep, .. } if sweep.abs() < 360. => {
+            let epsilon = crate::geometry::COPLANAR;
+            ensure!(
+                (-epsilon..=1. + epsilon).contains(&(origin + value.x)),
+                "off arc"
+            );
+        }
+        Joint::Cell { tip, .. } => ensure!(tip.y + value.y > 0., "inverted cell"),
+        _ => {}
+    }
+    Ok(())
 }
 
 impl Player {
@@ -69,7 +91,7 @@ impl Player {
             children
                 .iter()
                 .position(|c| c.id == id)
-                .with_context(|| format!("unknown seat {id}"))
+                .with_context(|| format!("unknown seat {id} ({} direct seats)", children.len()))
         };
         let mut layers = Vec::new();
         let first = base.formation.chains().count();
@@ -82,6 +104,7 @@ impl Player {
             );
             layers.push(pair.map(|i| first + i));
         }
+        let mut joints = vec![None; children.len()];
         let mut nodes = BTreeMap::new();
         let mut pending = BTreeSet::from([asset.initial.clone()]);
         while let Some(name) = pending.pop_first() {
@@ -93,9 +116,44 @@ impl Player {
                 .get(&name)
                 .with_context(|| format!("unknown form {name}"))?;
             let mut offsets = vec![Vec4::ZERO; children.len()];
-            for (seat, delta) in &form.offsets {
+            let mut bind = |seat: &str, joint: Joint, value: Vec4| -> Result<()> {
                 let i = seat_index(seat).with_context(|| format!("form {name}"))?;
-                offsets[i] = Vec4::from_array(*delta);
+                if joint != Joint::Offset {
+                    check_joint(joint, value).with_context(|| format!("form {name}: {seat}"))?;
+                    let child = &children[i];
+                    ensure!(
+                        base.formation.ring_index(&child.parent) == Some(0)
+                            && child.orbit_speed == 0.,
+                        "form {name}: {seat} requires a direct drawing mount"
+                    );
+                }
+                ensure!(
+                    joints[i].is_none_or(|prior| prior == joint),
+                    "form {name}: conflicting motion for {seat}"
+                );
+                joints[i] = Some(joint);
+                offsets[i] = value;
+                Ok(())
+            };
+            for (seat, delta) in &form.offsets {
+                bind(seat, Joint::Offset, Vec4::from_array(*delta))?;
+            }
+            for (seat, &[travel, fold]) in &form.along_arc {
+                let joint = relations::arc(base, seat)
+                    .map_err(anyhow::Error::msg)
+                    .with_context(|| format!("form {name}: {seat}"))?;
+                bind(seat, joint, Vec4::new(travel, 0., 0., fold))?;
+            }
+            for (seat, &[x, y, fold]) in &form.cell_tip {
+                let (joint, tip) = relations::cell(base, seat)
+                    .map_err(anyhow::Error::msg)
+                    .with_context(|| format!("form {name}: {seat}"))?;
+                let target = Vec2::new(x, y);
+                ensure!(
+                    target.length_squared() <= 1.,
+                    "form {name}: {seat} tip outside upper half-disc"
+                );
+                bind(seat, joint, (target - tip).extend(0.).extend(fold))?;
             }
             pending.extend(form.to.iter().cloned());
             nodes.insert(
@@ -108,6 +166,7 @@ impl Player {
         }
         Ok(Self {
             nodes,
+            joints,
             layers,
             redirect: asset.redirect,
             duration,
@@ -132,16 +191,20 @@ impl Player {
             .collect()
     }
 
+    fn evaluate(&self, rig: &Rig, offsets: &[Vec4]) -> Pose {
+        rig.pose_with_joints(rig::STATIC_TIME, offsets, &self.joints)
+    }
+
     fn pose_at(&self, rig: &Rig, f: &Flight, t: f64) -> Pose {
         if t >= self.duration {
-            return rig.pose_with_offsets(rig::STATIC_TIME, &self.nodes[&f.target].offsets);
+            return self.evaluate(rig, &self.nodes[&f.target].offsets);
         }
         let offsets = self
             .sample(f, t)
             .into_iter()
             .map(|v| v.position)
             .collect::<Vec<_>>();
-        rig.pose_with_offsets(rig::STATIC_TIME, &offsets)
+        self.evaluate(rig, &offsets)
     }
 
     pub(super) fn pose(&self, rig: &Rig) -> Pose {
@@ -172,6 +235,19 @@ impl Player {
 
     fn check_path(&self, rig: &Rig, f: &Flight, rotation: Option<(Rotation, f64)>) -> Result<()> {
         // A redirect inherits velocity. Screen that exact curve before committing.
+        let end = &self.nodes[&f.target].offsets;
+        for ((&joint, from), &to) in self.joints.iter().zip(&f.from).zip(end) {
+            let Some(joint) = joint else { continue };
+            let channel = match joint {
+                Joint::Cell { .. } => 1,
+                Joint::Arc { .. } => 0,
+                _ => continue,
+            };
+            if let Some(point) = from.turning_point(to, self.duration, channel) {
+                check_joint(joint, point)
+                    .with_context(|| format!("{} -> {} at reversal", f.settled, f.target))?;
+            }
+        }
         let remaining = self.duration - f.elapsed;
         let steps = rotation.map_or(24, |(r, _)| {
             // Bound the per-input screen to one cycle worth of rotation samples.
@@ -193,7 +269,7 @@ impl Player {
 
     pub(super) fn validate(&self, rig: &Rig, rotation: Option<(Rotation, f64)>) -> Result<()> {
         for (name, node) in &self.nodes {
-            let pose = rig.pose_with_offsets(rig::STATIC_TIME, &node.offsets);
+            let pose = self.evaluate(rig, &node.offsets);
             self.check(&pose).with_context(|| format!("form {name}"))?;
             if let Some((r, _)) = rotation {
                 r.validate(&pose)
@@ -261,7 +337,7 @@ impl Forms {
         let mut others = Vec::with_capacity(player.nodes.len());
         for (name, node) in &player.nodes {
             if name != &self.initial {
-                let pose = rig.pose_with_offsets(rig::STATIC_TIME, &node.offsets);
+                let pose = player.evaluate(&rig, &node.offsets);
                 others.push(front(name, pose)?);
             }
         }
@@ -276,7 +352,7 @@ impl Forms {
 
 impl Scene {
     pub fn set_forms(&mut self, asset: Forms) -> Result<()> {
-        let player = Player::bind(&asset, self.pose())?;
+        let player = Player::bind(&asset, &self.pose().formation.initial_pose())?;
         player.validate(self.0.world().resource::<Rig>(), self.frame().rotation)?;
         self.0.world_mut().resource_mut::<Frame>().forms = Some(player);
         self.0.update();

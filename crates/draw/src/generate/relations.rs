@@ -4,12 +4,12 @@ use crate::{
     mesh,
 };
 use bevy::math::{Vec2, Vec3};
-use rig::{Motif, Relation};
+use rig::{Joint, Motif, Relation};
 
 const UNKNOWN: &str = "unscreened relation";
 
 fn edges(pose: &Pose, i: usize) -> Result<Vec<[Vec2; 2]>, &'static str> {
-    let Some(Motif::Drawing(d)) = pose.formation.motifs().next() else {
+    let Some(Motif::Drawing(d)) = pose.motifs().next() else {
         return Err(UNKNOWN);
     };
     let path = d.paths.get(i).ok_or(UNKNOWN)?;
@@ -29,12 +29,20 @@ fn edges(pose: &Pose, i: usize) -> Result<Vec<[Vec2; 2]>, &'static str> {
 // Work in the same rotating, unit-radius frame as the actual drawing.
 fn local(pose: &Pose, id: &str) -> Result<(Vec2, f32), &'static str> {
     let base = pose.rings[0];
-    let seat = pose.satellites[pose.formation.seat_index(id).ok_or(UNKNOWN)?];
+    let index = pose.formation.seat_index(id).ok_or(UNKNOWN)?;
+    let seat = pose.satellites[index];
     let delta = base.rotation.inverse() * (seat.center - base.center) / base.radius;
     if delta.z.abs() > COPLANAR {
         return Err("off drawing plane");
     }
-    let normal = base.rotation.inverse() * (seat.rotation * Vec3::Z);
+    // A centered hinge keeps the pin flat. The full radius below still
+    // bounds its footprint at every angle, including during a redirect.
+    let normal = pose
+        .hinges
+        .iter()
+        .find(|(i, _)| *i == index)
+        .map_or_else(|| seat.rotation * Vec3::Z, |(_, n)| *n);
+    let normal = base.rotation.inverse() * normal;
     if normal.truncate().length() > COPLANAR {
         return Err(UNKNOWN);
     }
@@ -44,9 +52,101 @@ fn local(pose: &Pose, id: &str) -> Result<(Vec2, f32), &'static str> {
     ))
 }
 
+fn arc_position(
+    center: Vec2,
+    hub: Vec2,
+    radius: f32,
+    start: f32,
+    sweep: f32,
+) -> Result<f32, &'static str> {
+    let radial = center - hub;
+    if (radial.length() - radius).abs() > COPLANAR {
+        return Err("off arc");
+    }
+    let at = crate::geometry::spiral(hub, start, sweep, [radius; 2]);
+    let angle = (radial.to_angle().to_degrees() - start) * sweep.signum();
+    let distance = angle.rem_euclid(360.);
+    if center.distance(at(0.)) <= COPLANAR {
+        Ok(0.)
+    } else if distance <= sweep.abs() {
+        Ok(distance / sweep.abs())
+    } else if center.distance(at(1.)) <= COPLANAR {
+        Ok(1.)
+    } else {
+        Err("off arc")
+    }
+}
+
+pub(crate) fn arc(pose: &Pose, id: &str) -> Result<Joint, &'static str> {
+    for rule in pose.formation.relations() {
+        if let Relation::OnArc {
+            seats,
+            hub,
+            radius,
+            start,
+            sweep,
+            ..
+        } = rule
+            && seats.iter().any(|s| s == id)
+        {
+            let (center, _) = local(pose, id)?;
+            let hub = Vec2::from(*hub);
+            if *radius <= COPLANAR || *sweep == 0. {
+                return Err("off arc");
+            }
+            return Ok(Joint::Arc {
+                hub,
+                sweep: *sweep,
+                origin: arc_position(center, hub, *radius, *start, *sweep)?,
+            });
+        }
+    }
+    Err("requires on_arc")
+}
+
+// Moving the shared vertex of two consecutive strokes must also move the
+// incircle they carry. A smaller, freely placed seat has no such binding.
+pub(crate) fn cell(pose: &Pose, id: &str) -> Result<(Joint, Vec2), &'static str> {
+    let [[path, before], [second, vertex], _] = pose
+        .formation
+        .relations()
+        .iter()
+        .find_map(|rule| match rule {
+            Relation::Cell { seat, walls } if seat == id => Some(*walls),
+            _ => None,
+        })
+        .ok_or("requires a cell")?;
+    let outline = edges(pose, path)?;
+    let &[a, point] = outline.get(before).ok_or(UNKNOWN)?;
+    let &[_, axis] = outline.get(vertex).ok_or(UNKNOWN)?;
+    if second != path
+        || vertex != before + 1
+        || (axis.length() - 1.).abs() > COPLANAR
+        || (a + axis).length() > COPLANAR
+    {
+        return Err("requires two adjacent walls on a diameter");
+    }
+    let tip = Vec2::new(axis.dot(point), axis.perp_dot(point));
+    let (center, radius) = rig::incircle(tip);
+    let (pin, r) = local(pose, id)?;
+    if tip.y <= 0. || pin.distance(axis.rotate(center)) > COPLANAR || (r - radius).abs() > COPLANAR
+    {
+        return Err("requires an incircle");
+    }
+    Ok((
+        Joint::Cell {
+            path,
+            vertex,
+            axis,
+            tip,
+        },
+        tip,
+    ))
+}
+
 fn rim(pose: &Pose, id: &str) -> Result<rig::Disc, &'static str> {
     let i = pose.formation.ring_index(id).ok_or(UNKNOWN)?;
-    let Some(Motif::Drawing(d)) = pose.formation.motifs().nth(i) else {
+    let Some(Motif::Drawing(d)) = pose.motifs().nth(i) else {
         return Err(UNKNOWN);
     };
     let [region] = d.regions.as_slice() else {
@@ -133,14 +233,7 @@ pub(super) fn check(pose: &Pose, cam: crate::Camera) -> Result<Vec<[usize; 2]>, 
                 }
                 for id in seats {
                     let (center, _) = local(pose, id)?;
-                    let radial = center - hub;
-                    let angle = (radial.to_angle().to_degrees() - start) * sweep.signum();
-                    if (radial.length() - radius).abs() > COPLANAR
-                        || (angle.rem_euclid(360.) > sweep.abs()
-                            && center.distance(at(0.)).min(center.distance(at(1.))) > COPLANAR)
-                    {
-                        return Err("off arc");
-                    }
+                    arc_position(center, hub, *radius, *start, *sweep)?;
                 }
             }
             Relation::Cell { seat, walls } => {

@@ -3,7 +3,7 @@ mod diagnostics;
 mod layers;
 mod outline;
 pub(crate) mod quality;
-mod relations;
+pub(crate) mod relations;
 use composition::{
     chain, circle, dial, dress_from, knot, mount, offset_circle, path, plane, polygon, score,
 };

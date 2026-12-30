@@ -54,6 +54,14 @@ struct Area {
 }
 
 impl Area {
+    fn masks(path: &Path, areas: &[Self], holes: &[Self]) -> Vec<Self> {
+        path.behind
+            .iter()
+            .map(|&i| areas[i])
+            .chain(holes.iter().copied())
+            .collect()
+    }
+
     fn sample(region: &rig::Region, pose: &Pose) -> Self {
         Self {
             outer: Disk::sample(&region.outer, pose),
@@ -447,33 +455,65 @@ impl Stroke {
                     cuts.push(((lo - start) / len, (hi - start) / len));
                 }
             }
-            for mask in masks {
-                if let Some((lo, hi)) = mask.outer.chord(a, b) {
-                    if let Some((x, y)) = mask.cut.and_then(|c| c.chord(a, b)) {
-                        if x > lo {
-                            cuts.push((lo, x.min(hi)));
-                        }
-                        if y < hi {
-                            cuts.push((y.max(lo), hi));
-                        }
-                    } else {
-                        cuts.push((lo, hi));
-                    }
-                }
-            }
             cuts.extend(self.anchors.iter().filter_map(|c| c.chord(a, b)));
-            cuts.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-            let mut cursor: f32 = 0.;
-            for &(lo, hi) in &cuts {
-                if lo > cursor {
-                    line(a.lerp(b, cursor), a.lerp(b, lo));
-                }
-                cursor = hi.max(cursor);
+            exposed(a, b, masks, &mut cuts, &mut line);
+        }
+    }
+}
+
+// Cut a socket in the original drawing plane. A depth mask on that plane
+// would also hide the back half of the rotating plate and its engraving.
+fn hinges(pose: &Pose, host: Disc) -> Vec<Area> {
+    if host != pose.rings[0] {
+        return Vec::new();
+    }
+    pose.hinges
+        .iter()
+        .map(|&(i, _)| {
+            let seat = pose.satellites[i];
+            let local = host.rotation.inverse() * (seat.center - host.center) / host.radius;
+            Area {
+                outer: Disk {
+                    center: Vec2::from_angle(-host.spin).rotate(local.truncate()),
+                    radius: seat.radius / host.radius,
+                },
+                cut: None,
             }
-            if cursor < 1. {
-                line(a.lerp(b, cursor), b);
+        })
+        .collect()
+}
+
+fn exposed(
+    a: Vec2,
+    b: Vec2,
+    masks: &[Area],
+    cuts: &mut Vec<(f32, f32)>,
+    mut line: impl FnMut(Vec2, Vec2),
+) {
+    for mask in masks {
+        if let Some((lo, hi)) = mask.outer.chord(a, b) {
+            if let Some((x, y)) = mask.cut.and_then(|c| c.chord(a, b)) {
+                if x > lo {
+                    cuts.push((lo, x.min(hi)));
+                }
+                if y < hi {
+                    cuts.push((y.max(lo), hi));
+                }
+            } else {
+                cuts.push((lo, hi));
             }
         }
+    }
+    cuts.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let mut cursor: f32 = 0.;
+    for &(lo, hi) in cuts.iter() {
+        if lo > cursor {
+            line(a.lerp(b, cursor), a.lerp(b, lo));
+        }
+        cursor = hi.max(cursor);
+    }
+    if cursor < 1. {
+        line(a.lerp(b, cursor), b);
     }
 }
 
@@ -492,7 +532,7 @@ fn clearance(
     let mut keep_out = Vec::new();
     // The companion ring can cross the open frame on another plane.
     if avoid_corners {
-        for (ring, motif) in pose.rings.iter().zip(pose.formation.motifs()) {
+        for (ring, motif) in pose.rings.iter().zip(pose.motifs()) {
             let rig::Motif::Drawing(frame) = motif else {
                 continue;
             };
@@ -643,7 +683,15 @@ fn legibility(width: f32) -> f32 {
 impl Pen<'_> {
     // Work on the mounted drawing, in ring radii. Each repeat starts with
     // a seal and leaves room for one phrase. Keep the uncovered ends bare.
-    fn edging(&mut self, d: Disc, pose: &Pose, strokes: &[Stroke], key: &str, pixels: f32) {
+    fn edging(
+        &mut self,
+        d: Disc,
+        pose: &Pose,
+        strokes: &[Stroke],
+        key: &str,
+        pixels: f32,
+        holes: &[Area],
+    ) {
         let clear = clearance(self.camera, self.size, pose, d, false, self.parent);
         // The frame gives the baseline, direction of travel and outer lip.
         let mut band = |length: f32, height: f32, at: &dyn Fn(f32) -> (Vec2, Vec2, Vec2)| {
@@ -654,19 +702,30 @@ impl Pen<'_> {
             // Keep a fine lip at scales where there is no longer room for script.
             let count = (length / (7. * height)).ceil().clamp(1., 32.) as usize;
             let steps = count * 20;
+            let mut cuts = Vec::new();
+            let mut mark = |a, b, alpha| {
+                cuts.clear();
+                exposed(a, b, holes, &mut cuts, |start, end| {
+                    self.line(
+                        d.point(start * d.radius),
+                        d.point(end * d.radius),
+                        alpha,
+                        1.2,
+                    );
+                });
+            };
             let mut last = None;
             for n in 0..=steps {
                 let (p, _, lip) = at(n as f32 / steps as f32);
-                let edge = d.point(lip * d.radius);
                 if let Some(prev) = last {
-                    self.line(prev, edge, 0.72, 1.2);
+                    mark(prev, lip, 0.72);
                 }
-                if ink > 0. && n % 2 == 0 {
+                if ink > 0. && n % 2 == 0 && lip != p {
                     let h = if n % 10 == 0 { 0.32 } else { 0.16 };
                     let tip = lip + (lip - p).normalize_or_zero() * (height * h);
-                    self.line(edge, d.point(tip * d.radius), ink, 1.2);
+                    mark(lip, tip, ink);
                 }
-                last = Some(edge);
+                last = Some(lip);
             }
             if ink == 0. {
                 return;
@@ -861,6 +920,7 @@ impl Pen<'_> {
 
     pub(super) fn drawing(&mut self, mut d: Disc, drawing: &Drawing, pose: &Pose) {
         let sockets: Vec<_> = pose.sockets(d, drawing).collect();
+        let holes = hinges(pose, d);
         let mut pixels = self.camera.mounted(d).pixel_radius(self.size);
         let assemble = self.assembled && self.style.is_some() && !drawing.wireframe;
         if drawing.border {
@@ -889,11 +949,11 @@ impl Pen<'_> {
         }
         let strokes = Stroke::trace(drawing, pose);
         if assemble && let Some(key) = &drawing.edging {
-            self.edging(d, pose, &strokes, key, pixels);
+            self.edging(d, pose, &strokes, key, pixels, &holes);
         }
         let point = |xy: Vec2| d.point(xy * d.radius);
         for (stroke, path) in strokes.iter().zip(&drawing.paths) {
-            let masks: Vec<_> = path.behind.iter().map(|&i| areas[i]).collect();
+            let masks = Area::masks(path, &areas, &holes);
             let width = stroke_width(path, pixels, self.style.is_some() && !drawing.wireframe);
             stroke.visible(&masks, |a, b| {
                 // Cover the subpixel wedges between consecutive chords of a curve.
@@ -1094,6 +1154,33 @@ mod tests {
             .unwrap();
         assert!(same_arc.params[2] > arc.params[2]);
         assert!(sprite_params(&batch, seal, 5.).is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn folded_seat_cuts_both_arc_and_graduations_at_the_rim() -> anyhow::Result<()> {
+        let pose = dressed(json!({"rail":{"sweep":197}}), Emphasis::Trace)?;
+        let mut scene = crate::Scene::from_formation(&pose.formation);
+        scene.set_forms(serde_json::from_value(json!({
+            "initial":"a","seconds":1,"redirect":"target",
+            "forms":{"a":{"along_arc":{"start":[0.,22.]}}}
+        }))?)?;
+        let pose = scene.pose();
+        let inverse = Camera::new(pose, POSTER_SIZE)
+            .plate(pose.rings[0])
+            .inverse();
+        let seat = pose.satellites[0];
+        let mut batch = fixture_batch();
+        let nearest = batch
+            .build(pose, POSTER_SIZE)
+            .iter()
+            .filter(|v| v.params[0] == 0.)
+            .map(|v| {
+                let p = inverse * Vec4::from(v.clip).xyw();
+                (p.truncate() / p.z).distance(seat.center.truncate()) / seat.radius
+            })
+            .fold(f32::INFINITY, f32::min);
+        assert!((nearest - 1.).abs() < 0.05, "{nearest}");
         Ok(())
     }
 
