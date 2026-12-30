@@ -275,7 +275,7 @@ for index in [2, 4, 7] {
 }
 ```
 
-静态流首字节高四位为 0 或 1 时，每个候选用自身首字节的第 4 位（最低位为 0）选分舱或共弧，再由各挂点独立决定是否继续。高四位为 2、3 时仍从无直属盘的单带、正交环组起构（如 16、11 号），5 时按扇区旋转展开，其余沿用盘群。四态继续走盘群。准入对首位、主次、重心、远近和重复定义没有要求。
+静态流首字节高四位为 0 或 1 时，每个候选用自身首字节的第 4 位（最低位为 0）选分舱或共弧，再由各挂点独立决定是否继续。高四位为 2、3 时仍从无直属盘的单带、正交环组起构（如 16、11 号）。首字节为 `0x40..=0x47` 时跨尺度分舱，高四位为 5 时按扇区旋转展开，其余沿用盘群。四态继续走盘群。准入对首位、主次、重心、远近和重复定义没有要求。
 
 视觉诊断默认关闭。显式调用 `draw::compare(seed, playback)` 或 `forms.compare(seed, spin)`，在默认结果确定后才测量本次通过的各项，`winner` 与关闭诊断时相同。单独诊断已保存的静态或四态配置用 `Rating::of(&formation)`。总分和分项均不参与准入、排序、选取或重试。
 
@@ -431,6 +431,27 @@ let scene = draw::Scene::from_formation(&formation);
 ```
 
 运行时编辑与预生成调用同一入口。改上顶点可将第一份输入改为 `{"split":{"tip":[0.36,0.85],"north":{"rail":{}}}}`，北舱内心、半径和局部开口随之重算。每次构建完整配置，成功后再替换静态场景。手改成品只改变写入的字段，提交前用 `draw::inspect` 检查旧挂点是否越壁或脱轨。连续演出沿用独立的形态接口。
+
+### 跨尺度分舱与选择性展开
+
+在 `split` 或 `inherit` 的子位填 `{"inherit":{}}`，就把直接母层弦坐标系里的**两个顶点**带入本席。以本席内心为原点，内切圆半径为缩放比，从内心指向舱顶的方向为新弦的正向。每层继续用这两组相似变换重建墙、内切圆和 `cell` 关系。每座子阵都有自己的挂点和实例，继续填 `north` 或 `south` 才再迭代一层。换成 `split` 从该席重新取顶点，换成 `rail` 则改走共弧。根层、共弧和扇区不能直接使用 `inherit`。
+
+静态流首字节在 `0x40..=0x47` 时，由变体决定两侧都迭代两次，或让其中一侧只迭代一次、独立选材或留空。三角舱内切圆半径最多是母盘的 √2 − 1 倍，按 480 px 半高预算，第三次迭代最多约 34 px。前两次仍按实际投影检查。自动出样空间不足时在 `quality.json` 记录回退。指定树优先调未锁定的边界，仍放不下就报错。继承会跟随母层几何变化，独立分支只跟随自己的挂点。此分组旧种子重抽会改变挂点，旧成品直接加载 `formation.json`，四态不变。
+
+从仓库根目录复跑。46/0 的 `south/south` 只有 46.65 px，自动退为空盘。79/1 的北舱独立选材，南舱继续继承。固定 46/0 后只换南舱，比较两份 `wire.png`、`static.png` 和 `formations.north`。
+
+```sh
+for seed in 46 79; do
+  target/debug/native target/glyphaera --samples "$seed" 1 --static
+done
+mkdir -p target/selective
+cp target/glyphaera/atlas.* target/selective/
+node -e '
+  const plan = require("./target/glyphaera/samples/46/composition.json")
+  plan.split.south = {rail:{sweep:241}}
+  console.log(JSON.stringify(plan))' > target/selective/input.json
+target/debug/native target/selective --samples 46 1 --static --composition target/selective/input.json --variant 0
+```
 
 ### 在同一骨架上换装
 
