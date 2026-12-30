@@ -173,6 +173,9 @@ pub(crate) fn edges(path: &Path, pose: &Pose) -> Vec<[Vec2; 2]> {
     Stroke::sample(path, pose).edges
 }
 
+// Position, unit tangent and outer lip at a fraction of the frame.
+type Baseline<'a> = dyn Fn(f32) -> (Vec2, Vec2, Vec2) + 'a;
+
 #[derive(Default)]
 struct Stroke {
     edges: Vec<[Vec2; 2]>,
@@ -409,6 +412,42 @@ impl Stroke {
             offset += len;
             (len > 0.).then_some((a, b, start, len))
         })
+    }
+
+    // Trim the corners in arc length. The unit circle and both end rays
+    // bound a convex sector, so the endpoints of every retained chord
+    // suffice, even when a bulge is closer to the rim than either corner.
+    fn rim(&self, mut band: impl FnMut(f32, f32, &Baseline<'_>)) {
+        let spans: Vec<_> = self.segments().collect();
+        let Some(&(_, end, offset, len)) = spans.last() else {
+            return;
+        };
+        let start = spans[0].0;
+        let side = start.perp_dot(end).signum();
+        let left = start.normalize_or_zero().perp() * side;
+        let right = -end.normalize_or_zero().perp() * side;
+        let length = offset + len;
+        let trim = length * 0.18;
+        let span = length - 2. * trim;
+        let at = |t: f32| {
+            let s = trim + span * t;
+            let i = spans.partition_point(|&(_, _, base, n)| base + n < s);
+            let (a, b, base, n) = spans[i];
+            (a.lerp(b, (s - base) / n), (b - a) / n)
+        };
+        let room = |p: Vec2| (1. - p.length()).min(p.dot(left)).min(p.dot(right));
+        let free = spans
+            .iter()
+            .filter(|&&(_, _, s, _)| s > trim && s < length - trim)
+            .map(|&(p, ..)| room(p))
+            .fold(room(at(0.).0).min(room(at(1.).0)), f32::min);
+        // Budget the baseline, fine lip and longest graduation together.
+        let height = (free / 2.2).min(span / 6.).min(0.062);
+        band(span, height, &|t| {
+            let (p, tangent) = at(t);
+            let up = -tangent.perp() * side * height;
+            (p + up, tangent, p + up * 1.8)
+        });
     }
 
     fn interrupt(&mut self, at: f32, gap: f32, length: f32) {
@@ -726,20 +765,52 @@ impl Pen<'_> {
         d: Disc,
         pose: &Pose,
         strokes: &[Stroke],
-        key: &str,
+        drawing: &Drawing,
         pixels: f32,
         holes: &[Area],
     ) {
+        let Some(key) = &drawing.edging else { return };
         let clear = clearance(self.camera, self.size, pose, d, false, self.parent);
+        for (path, stroke) in drawing.paths.iter().zip(strokes) {
+            if path.engrave
+                && let Shape::Star { center, .. } = path.shape
+                && let Some(&[tip, valley]) = stroke.edges.first()
+            {
+                let p = Vec2::from(center);
+                let r = p.distance(valley);
+                let alpha = clear(p, r);
+                let size = r * d.radius;
+                let ink = legibility(r * pixels * 1.3);
+                if ink > 0. {
+                    self.stamp(
+                        key,
+                        d,
+                        p * d.radius,
+                        (tip - p).to_angle(),
+                        Vec2::splat(1.3 * size),
+                        alpha * ink,
+                    );
+                }
+                let light = (pixels * r / MIN_SEAL_PX).min(1.);
+                self.flare(
+                    d.point(p * d.radius),
+                    size * 0.65,
+                    d.opacity * alpha * light,
+                );
+            }
+        }
         // The frame gives the baseline, direction of travel and outer lip.
-        let mut band = |length: f32, height: f32, at: &dyn Fn(f32) -> (Vec2, Vec2, Vec2)| {
+        let mut band = |rim: bool, length: f32, height: f32, at: &Baseline<'_>| {
             let ink = legibility(height * pixels);
             if height * pixels < 2. || length < 3. * height {
                 return;
             }
             // Keep a fine lip at scales where there is no longer room for script.
-            let count = (length / (7. * height)).ceil().clamp(1., 32.) as usize;
-            let steps = count * 20;
+            // Allow a full phrase per rim repeat. Centre it instead of
+            // stretching the letters across the unused end of a long arc.
+            let repeats = length / (7. * height);
+            let count = if rim { repeats.floor() } else { repeats.ceil() }.clamp(1., 32.) as usize;
+            let steps = if rim && ink == 0. { 20 } else { count * 20 };
             let mut cuts = Vec::new();
             let mut mark = |a, b, alpha| {
                 cuts.clear();
@@ -769,8 +840,9 @@ impl Pen<'_> {
                 return;
             }
             let step = length / count as f32;
+            let span = if rim { step.min(7. * height) } else { step };
             for i in 0..count {
-                let start = i as f32 * step;
+                let start = i as f32 * step + 0.5 * (step - span);
                 let (p, tangent, _) = at((start + height) / length);
                 let alpha = ink * clear(p, 0.8 * height);
                 self.stamp(
@@ -781,7 +853,14 @@ impl Pen<'_> {
                     Vec2::splat(height * d.radius),
                     alpha,
                 );
-                if step > 4. * height {
+                if rim {
+                    self.flare(
+                        d.point(p * d.radius),
+                        height * d.radius * 0.55,
+                        d.opacity * alpha,
+                    );
+                }
+                if span > 4. * height {
                     self.ribbon(
                         d,
                         super::RUNES,
@@ -791,11 +870,16 @@ impl Pen<'_> {
                             let (p, tangent, _) = at((start + 2. * height + s / d.radius) / length);
                             (p * d.radius, tangent, ink * clear(p, 0.62 * height))
                         },
-                        (step - 2.5 * height) * d.radius,
+                        (span - 2.5 * height) * d.radius,
                     );
                 }
             }
         };
+        for (path, stroke) in drawing.paths.iter().zip(strokes) {
+            if path.engrave && matches!(path.shape, Shape::Fold(_)) {
+                stroke.rim(|length, height, at| band(true, length, height, at));
+            }
+        }
         for rule in pose.formation.relations() {
             match rule {
                 rig::Relation::OnArc {
@@ -808,7 +892,7 @@ impl Pen<'_> {
                     let height = 0.14 * radius;
                     let orbit = radius + height;
                     let span = sweep.to_radians().abs() * orbit;
-                    band(span, height, &|t| {
+                    band(false, span, height, &|t| {
                         let up = Vec2::from_angle((start + sweep * t).to_radians());
                         // Draw the lip back to the seats at both open ends.
                         let taper = (t.min(1. - t) * span / (2. * height)).min(1.);
@@ -841,7 +925,7 @@ impl Pen<'_> {
                         // divided by the vertex distance is sin(half-angle).
                         let [left, right] = edge.map(|v| INSET * v.distance(center));
                         let length = a.distance(b) - left - right;
-                        band(length, INSET * disc.radius / d.radius, &|t| {
+                        band(false, length, INSET * disc.radius / d.radius, &|t| {
                             let p = a + tangent * (left + length * t);
                             let lip = edge[0].lerp(edge[1], t).lerp(center, 2. * INSET);
                             (p, tangent, lip)
@@ -986,8 +1070,8 @@ impl Pen<'_> {
             self.channel(Disc { spin: 0., ..d }, pose, outer, ticks, slot, &sockets);
         }
         let strokes = Stroke::trace(drawing, pose, pixels);
-        if assemble && let Some(key) = &drawing.edging {
-            self.edging(d, pose, &strokes, key, pixels, &holes);
+        if assemble {
+            self.edging(d, pose, &strokes, drawing, pixels, &holes);
         }
         let point = |xy: Vec2| d.point(xy * d.radius);
         for (stroke, path) in strokes.iter().zip(&drawing.paths) {
@@ -1153,6 +1237,105 @@ mod tests {
 
     fn dressed(plan: Value, mode: Emphasis) -> anyhow::Result<Pose> {
         Ok(load(&dressed_config(plan, mode)?)?.formation.initial_pose())
+    }
+
+    #[test]
+    fn rim_follows_the_exposed_edge_and_drops_type_before_the_line() -> anyhow::Result<()> {
+        let mut input = json!({"band":{"tiled":false,"hole":0.3,"rim":vec![0.8; 6],
+            "seats":[[null,"blank"],null,null,null,null,null]}});
+        let mut batch = fixture_batch();
+        for inv in [false, true] {
+            if inv {
+                input["band"]["inversion"] = json!({"radius":0.43,"pole":[0.01,-0.02]});
+            }
+            let pose = dressed(input.clone(), Emphasis::Trace)?;
+            let Some(Motif::Drawing(d)) = pose.motifs().next() else {
+                unreachable!()
+            };
+            let key = d.edging.as_deref().unwrap();
+            let rims: Vec<_> = d.paths.iter().filter(|p| p.engrave).collect();
+            assert_eq!(rims.len(), 1);
+            let rim = Stroke::sample(rims[0], &pose);
+            assert_eq!(rim.edges.len() > 1, inv);
+            let a = rim.edges.first().unwrap()[0];
+            let b = rim.edges.last().unwrap()[1];
+            let sign = a.perp_dot(b).signum();
+            batch.build(&pose, POSTER_SIZE);
+            for symbol in [key, RUNES[0]] {
+                let marks = stamps(&batch, &pose, symbol).collect::<Vec<_>>();
+                assert!(!marks.is_empty());
+                for (p, r, alpha) in marks {
+                    assert!(alpha > 0. && p.length() + r < 1.);
+                    assert!(sign * a.normalize().perp_dot(p) > r);
+                    assert!(sign * p.perp_dot(b.normalize()) > r);
+                    assert!(
+                        rim.edges
+                            .iter()
+                            .any(|[x, y]| sign * (y - x).normalize().perp_dot(p - x) < -r)
+                    );
+                }
+            }
+            let small = [420, 300];
+            let reduced = batch.build(&pose, small).len();
+            assert!(sprite_params(&batch, RUNES[0], 5.).is_none());
+            batch.assembled = true;
+            assert!(batch.build(&pose, small).len() < reduced);
+            batch.assembled = false;
+            let echo = dressed(input.clone(), Emphasis::Echo)?;
+            let plates = echo.formation.children();
+            assert_eq!(plates[0].seal.as_deref(), Some(key));
+            assert!(plates[1].seal.is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_bulging_rim_reserves_the_tip_of_its_longest_tick() {
+        let mut checked = false;
+        stroke(&[[0.6, -0.5], [0.99, 0.], [0.6, 0.5]]).rim(|_, h, at| {
+            let (p, _, lip) = at(0.5);
+            assert!(h > 0. && h <= 0.01 / 2.12);
+            assert!((lip + (lip - p).normalize() * h * 0.32).length() <= 1.);
+            checked = true;
+        });
+        assert!(checked);
+        stroke(&[[0.4, 0.], [0.4, 0.]]).rim(|_, _, _| panic!("no arc length"));
+    }
+
+    #[test]
+    fn imprint_light_and_seal_share_a_visible_star() -> anyhow::Result<()> {
+        let pose = dressed(json!({"imprint":{"sectors":5,"gap":1}}), Emphasis::Trace)?;
+        let Some(Motif::Drawing(d)) = pose.motifs().next() else {
+            unreachable!()
+        };
+        let mut batch = fixture_batch();
+        for size in [POSTER_SIZE, [336, 240]] {
+            let mut lights = batch
+                .build(&pose, size)
+                .as_chunks::<6>()
+                .0
+                .iter()
+                .filter(|v| v[0].params[0] == super::super::FLARE)
+                .map(|q| (Vec4::from(q[0].clip) + Vec4::from(q[2].clip)) * 0.5)
+                .collect::<Vec<_>>();
+            let cam = Camera::new(&pose, size).mounted(pose.rings[0]);
+            let px = cam.pixel_radius(Vec2::from(size.map(|v| v as f32)));
+            for path in &d.paths {
+                if let Shape::Star { center, .. } = path.shape
+                    && px >= path.min_radius_px
+                {
+                    let clip = cam.clip(Vec2::from(center).extend(0.));
+                    let index = lights
+                        .iter()
+                        .position(|c| c.abs_diff_eq(clip, 1e-5))
+                        .unwrap();
+                    lights.swap_remove(index);
+                }
+            }
+            assert!(lights.is_empty());
+            assert!(sprite_params(&batch, d.edging.as_deref().unwrap(), 5.).is_some());
+        }
+        Ok(())
     }
 
     #[test]
@@ -1941,6 +2124,7 @@ mod tests {
 
     fn sample_scaled(scale: f32, shape: Shape) -> Stroke {
         let path = Path {
+            engrave: false,
             min_radius_px: 0.,
             shape,
             scale: [scale; 4],
@@ -2017,6 +2201,7 @@ mod tests {
     fn changing_tooth_counts_keeps_pitch_contact_and_opposite_rotation() {
         for (driver, follower) in [(18, 30), (24, 19)] {
             let path = Path {
+                engrave: false,
                 min_radius_px: 0.,
                 shape: Shape::Gears {
                     driver,

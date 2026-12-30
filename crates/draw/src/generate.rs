@@ -271,15 +271,22 @@ fn search(
             };
             let pose = wire.initial_pose();
             let camera = Camera::new(&pose, POSTER_SIZE);
-            let mut seals = dress_from(&mut layout, style, key[1], !layered);
+            let mut seals = dress_from(&mut layout, style, key[1], !layered).peekable();
             layout["assembled"] = true.into();
-            let accent = layered.then(|| {
+            let accent = (playback == Playback::Static).then(|| {
                 let emphasis = emphasis.flatten().unwrap_or(if key[0] & 2 == 0 {
                     Emphasis::Trace
                 } else {
                     Emphasis::Echo
                 });
-                (emphasis, seals.next().unwrap())
+                // A cluster leaf can carry an imprint too. Borrow its seal
+                // without advancing the existing stream for crescent seats.
+                let seal = if layered {
+                    seals.next().unwrap()
+                } else {
+                    *seals.peek().unwrap()
+                };
+                (emphasis, seal)
             });
             assemble(&mut layout, &pose, camera, None, style, &mut seals, accent);
             if playback == Playback::Static {
@@ -412,9 +419,28 @@ impl Emphasis {
     // One impression travels with the structure. Leaving a seat empty in
     // one branch must never advance the material sequence in another.
     fn dress(self, layout: &mut Value, pose: &crate::Pose, camera: Camera, seal: &str) {
-        use rig::Relation;
-        let size = Vec2::from(POSTER_SIZE.map(|n| n as f32));
+        use rig::{Motif, Relation, Shape};
+        let Some(Motif::Drawing(frame)) = pose.motifs().next() else {
+            return;
+        };
+        let rim = frame
+            .paths
+            .iter()
+            .any(|p| p.engrave && matches!(p.shape, Shape::Fold(_)));
         let drawing = &mut layout["rings"][0]["motif"]["drawing"];
+        if !rim
+            && !pose
+                .formation
+                .relations()
+                .iter()
+                .any(|r| matches!(r, Relation::Cell { .. } | Relation::OnArc { .. }))
+        {
+            if frame.paths.iter().any(|p| p.engrave) {
+                drawing["edging"] = seal.into();
+            }
+            return;
+        }
+        let size = Vec2::from(POSTER_SIZE.map(|n| n as f32));
         match self {
             Self::Trace => drawing["edging"] = seal.into(),
             Self::Echo => drawing["intensity"] = 0.46.into(),
@@ -423,14 +449,22 @@ impl Emphasis {
             if seat.instance.is_some() || seat.face != rig::Face::Plate {
                 continue;
             }
-            let marked = pose.formation.relations().iter().any(|rule| match rule {
-                Relation::Cell { seat: id, .. } => self == Self::Echo && id == &seat.id,
-                Relation::OnArc { seats, .. } => {
-                    seats.last() == Some(&seat.id)
-                        || (self == Self::Echo && seats.first() == Some(&seat.id))
-                }
-                _ => false,
-            });
+            // Only free plates can echo the rim. Beam joints stay bare.
+            let free = rim
+                && self == Self::Echo
+                && !pose
+                    .formation
+                    .link_seats()
+                    .any(|ends| ends.contains(&Some(i)));
+            let marked = free
+                || pose.formation.relations().iter().any(|rule| match rule {
+                    Relation::Cell { seat: id, .. } => self == Self::Echo && id == &seat.id,
+                    Relation::OnArc { seats, .. } => {
+                        seats.last() == Some(&seat.id)
+                            || (self == Self::Echo && seats.first() == Some(&seat.id))
+                    }
+                    _ => false,
+                });
             if marked
                 && camera.mounted(pose.satellites[i]).pixel_radius(size) * quality::INK
                     >= mesh::MIN_SEAL_PX
@@ -457,9 +491,7 @@ fn assemble(
     seals: &mut impl Iterator<Item = &'static str>,
     accent: Option<(Emphasis, &'static str)>,
 ) {
-    if let Some((emphasis, seal)) = accent
-        && !pose.formation.relations().is_empty()
-    {
+    if let Some((emphasis, seal)) = accent {
         emphasis.dress(layout, pose, camera, seal);
     }
     // Leave a crossing halo and partition tips clear. Only a single
@@ -744,6 +776,27 @@ mod tests {
             panic!()
         };
         d
+    }
+
+    #[test]
+    fn spiral_leaves_share_an_imprint_without_a_layer_plan() -> Result<()> {
+        let sample = select(2080004, Playback::Static, Some(0))?.winner;
+        assert!(sample.composition.is_none());
+        let pose = Formation::parse(&sample.config)?.initial_pose();
+        let keys: Vec<_> = pose
+            .instances
+            .iter()
+            .filter_map(|(_, leaf)| {
+                let d = drawing(leaf);
+                d.paths
+                    .iter()
+                    .any(|p| p.engrave)
+                    .then(|| d.edging.as_deref().unwrap())
+            })
+            .collect();
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys[0], keys[1]);
+        Ok(())
     }
 
     #[test]

@@ -202,6 +202,7 @@ pub(super) fn eye(
         axis.to_angle().to_degrees(),
         2.2,
     );
+    mark["engrave"] = true.into();
     mark["min_radius_px"] = (crate::mesh::MIN_SEAL_PX / radius).into();
     [outline, mark]
 }

@@ -582,6 +582,20 @@ done
 
 `plan.select_with(15, Some(0), Some(draw::Emphasis::Trace))?` 可换成 `Emphasis::Echo`。省略指定方案时用原有的 `plan.select(15, Some(0))?`，由种子和变体决定。两案共用候选和图集，装饰不参与选案。成品保存实际盘印、槽缘用印（可选的 `drawing.edging`）和亮度，按原有的 `formation.json` 方式复用。旧档无此字段时沿用原貌。
 
+### 沿实际外缘和星心装配
+
+上面的 `target/inversion/input.json` 可直接交给换装示例。第一行用普通环带，第二行用偏心反演。输出在各自的 `dress/` 下。同一对盘在默认选案、指定循线与指定对印时共享挂位。另可单取静态 2079404/0 看自动反演循线，2080004/0 看螺旋盘群的叶盘。
+
+```sh
+cargo build --locked -p native --example motion
+target/debug/examples/motion target/inversion --dress 218 2 target/inversion/samples/218-2/composition.json
+target/debug/examples/motion target/inversion/image --dress 218 2 target/inversion/input.json
+```
+
+- `drawing.paths[].engrave` 标识可装配的外沿折线或星心。普通环带和混合分区的填圆、镶嵌取外边，反演后取原孔边的像。开口不标记。循线按实际弦长累计，每端留 18%，从余下各弦端点到单位圆和两侧射线的最小净空里分配字高、细边和长短刻线。投影字高降至 13 px 时仅剩细边，低于 2 px 时细边也退出。对印沿用可用空盘，跳过桥接点、子阵盘和显式 `blank`。
+- 盘内小印和接缝星纹按星谷半径缩放中心印，方向取首个星尖。随投影缩小先收印、再随星纹一起收光。装配共用本阵的 `drawing.edging` 用印、图集与原有净空淡出。独立子阵仍以挂盘投影半径 48 px 为界，侧视可能只剩挂盘和桥。去饰、关光和缩小须分别观察。
+- 旧 JSON 缺省 `engrave: false`。Rust 直接构造 `rig::Path` 需补该字段。新种子存档需配套新版绘制端，跨版复看仍用原存档。边界随构图重算，绘制时按当前机位和分辨率取舍细节。诊断墨量未计入新增外沿和星心装饰。
+
 ### 单形态持续自转
 
 静态包可单独挂载 `draw::Rotation`。运动种子只决定周期和方向，不参与构图筛选。第一直属盘带动整组子阵，其他直属盘共用另一档速度。盘心、相机、桥端和局部构型保持原值。
