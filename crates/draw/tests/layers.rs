@@ -1025,6 +1025,101 @@ fn imprints_share_the_drawing_but_nested_orbits_still_need_space() -> Result<()>
 }
 
 #[test]
+fn a_plate_can_inherit_the_cell_below_instance_size_or_ask_for_more_room() -> Result<()> {
+    let sample = draw::sample_for(42, Playback::Static)?;
+    assert_eq!(sample.index, 2);
+    let north = "node1/north/ink";
+    let region = |path| sample.regions.iter().find(|r| r.path == path).unwrap();
+    assert_eq!(region(north).selected, "inherit");
+    assert!(region(north).budget_px < 48.);
+    let star = region("node1/north/ink/1");
+    assert_eq!(star.selected, "star");
+    let tiny = region("node1/south/ink/0/0");
+    assert!(tiny.budget_px < 8. && tiny.budget_strokes.unwrap() > 0);
+    assert_eq!(tiny.available, ["stop"]);
+    let before: Value = serde_json::from_slice(&sample.config)?;
+    let cell = &before["formations"]["node1"];
+    assert!(cell["formations"].is_null());
+    let ink = &cell["children"][0]["etch"];
+    assert_eq!(ink.as_array().unwrap().len(), 2);
+    assert!(ink[0]["shape"]["fold"].is_array() && ink[1]["shape"]["star"].is_object());
+    // Each stroke disappears at 8 px in its own region, measured on the same plate.
+    assert_eq!(ink[0]["min_radius_px"], 8.0);
+    let star_scale = f64::from(star.budget_px / region(north).budget_px);
+    let cutoff = ink[1]["min_radius_px"].as_f64().unwrap();
+    assert!((cutoff * star_scale - 8.).abs() < 1e-5);
+
+    let mut plan = json!(sample.composition);
+    let mut edit = |value| -> Result<draw::Sample> {
+        plan["group"]["seats"][1]["split"]["north"] = value;
+        Ok(serde_json::from_value::<Composition>(plan.clone())?
+            .select(42, Some(2))?
+            .winner)
+    };
+    let reduced = edit(json!({"etch":{"budget":1}}))?;
+    let mut expected = before.clone();
+    expected["formations"]["node1"]["children"][0]["etch"] = json!([ink[0]]);
+    assert_eq!(serde_json::from_slice::<Value>(&reduced.config)?, expected);
+    assert!(reduced.regions.iter().any(|r| r.path == "node1/north/ink/1"
+        && r.budget_strokes == Some(0)
+        && r.available == ["stop"]
+        && r.budget_px > 8.));
+    assert_eq!(
+        edit(json!({"etch":{"budget":0}}))?.config,
+        edit(json!("blank"))?.config
+    );
+
+    let enlarged = edit(json!("insert"))?;
+    let after: Value = serde_json::from_slice(&enlarged.config)?;
+    assert!(enlarged.adjustments[0].contains("try node1/tip"));
+    assert_nested_visible(&enlarged.wire.initial_pose(), 1);
+    assert_eq!(after["links"], before["links"]);
+    assert_eq!(after["children"], before["children"]);
+    for id in ["node0", "node2"] {
+        assert_eq!(after["formations"][id], before["formations"][id]);
+    }
+    assert_eq!(
+        after["formations"]["node1"]["children"][1],
+        cell["children"][1]
+    );
+    Ok(())
+}
+
+#[test]
+fn etch_budgets_are_local_and_never_fill_an_open_plate() -> Result<()> {
+    let sample = draw::sample_for(80, Playback::Static)?;
+    assert!(
+        sample
+            .regions
+            .iter()
+            .any(|r| r.path == "start/ink/0/0" && r.selected == "turn")
+    );
+    let mut plan = json!(sample.composition);
+    let original: Value = serde_json::from_slice(&sample.config)?;
+    for budget in [2, 3, 12] {
+        plan["rail"]["start"]["etch"]["budget"] = budget.into();
+        let rebuilt = serde_json::from_value::<Composition>(plan.clone())?
+            .select(80, Some(2))?
+            .winner;
+        let current: Value = serde_json::from_slice(&rebuilt.config)?;
+        let paths = current["children"][0]["etch"].as_array().unwrap();
+        assert_eq!(paths.len(), budget.min(5));
+        assert_eq!(current["children"][2], original["children"][2]);
+        assert_eq!(paths[0], original["children"][0]["etch"][0]);
+        if budget == 12 {
+            assert_eq!(rebuilt.config, sample.config);
+        }
+    }
+    let root: Composition = serde_json::from_value(json!({"etch":{"budget":12}}))?;
+    let error = root.select(80, Some(2)).err().unwrap();
+    assert_eq!(error.to_string(), "etch requires a parent seat");
+    let mut invalid = original;
+    invalid["children"][0]["face"] = json!({"annulus":{"inner":0.3}});
+    assert!(serde_json::from_value::<Formation>(invalid).is_err());
+    Ok(())
+}
+
+#[test]
 fn a_shared_radial_vertex_refits_only_the_adjacent_arm_and_cell() -> Result<()> {
     let mut input = json!({"radial":{"hole":0.22,"rim":[1,0.94,0.84,1,0.86],"sectors":[
         {"arm":{"mirror":true,"seat":{"imprint":{"sectors":5}}}},

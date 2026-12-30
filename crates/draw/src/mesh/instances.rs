@@ -325,6 +325,49 @@ fn automatic_imprints_replay_stars_on_their_off_center_rims() -> Result<()> {
 }
 
 #[test]
+fn etched_light_travels_by_length_in_the_folded_spinning_frame() -> Result<()> {
+    let sample = crate::sample_for(42, crate::Playback::Static)?;
+    let mut config: Value = serde_json::from_slice(&sample.config)?;
+    let seats = &mut config["formations"]["node1"]["children"];
+    seats[0]["etch"] = json!([{
+        "shape":{"fold":[[-0.5,0],[0.25,0],[0.25,0.25]]},
+        "width":2, "scale":1, "min_radius_px":20
+    }]);
+    seats[1]["etch"] = json!([]);
+    let mut pose = load(&config)?.formation.initial_pose();
+    pose.yaw = 38_f32.to_radians();
+    pose.satellites[1].rotation = Quat::from_rotation_x(0.4);
+    let local = &mut pose.instances[1].1;
+    local.light_turn = 0.;
+    local.satellites[0].spin = TAU / 8.;
+    let seat = local.satellites[0];
+    let mut batch = fixture_batch();
+    for (turn, point) in [
+        (0.125, Vec2::new(-0.25, 0.)),
+        (0.75, Vec2::new(0.25, 0.125)),
+    ] {
+        pose.satellites[1].spin = turn * TAU;
+        let view = batch.views(&pose, POSTER_SIZE)[2];
+        let expected = view.camera.mounted(seat).clip(point.extend(0.));
+        paint_only(&mut batch, view);
+        let spark: Vec<_> = batch
+            .layers
+            .iter()
+            .flatten()
+            .filter(|v| v.params[0] == FLARE)
+            .collect();
+        assert_eq!(spark.len(), 6);
+        let head = (Vec4::from(spark[0].clip) + Vec4::from(spark[2].clip)) * 0.5;
+        assert!(head.abs_diff_eq(expected, 1e-5));
+    }
+    batch.layers.clear();
+    let view = batch.views(&pose, [336, 240])[2];
+    batch.paint(view, [336, 240]);
+    assert!(batch.layers.iter().flatten().all(|v| v.params[0] != FLARE));
+    Ok(())
+}
+
+#[test]
 fn imprints_drop_fine_lines_then_rims_without_adding_planes() -> Result<()> {
     let sample = crate::Composition::Imprint {
         sectors: 6,

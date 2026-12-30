@@ -184,6 +184,15 @@ fn radial(center: Vec2, start: f32, pairs: usize, radii: [f32; 2], width: f32) -
 
 pub(super) const MIN_RIM_PX: f32 = 3.;
 
+pub(super) fn star(center: Vec2, axis: Vec2, reach: f32, tips: u8, inner: f32) -> Value {
+    path(
+        json!({"star":{"center":center.to_array(),"tips":tips,"inner":inner}}),
+        reach,
+        axis.to_angle().to_degrees(),
+        2.2,
+    )
+}
+
 // Imprints and interstitial eyes share the same projected detail levels.
 pub(super) fn eye(
     center: Vec2,
@@ -196,16 +205,25 @@ pub(super) fn eye(
 ) -> [Value; 2] {
     let mut outline = offset_circle(center, rim);
     outline["min_radius_px"] = (MIN_RIM_PX / radius).into();
-    let mut mark = path(
-        json!({"star":{"center":center.to_array(),"tips":tips,"inner":inner}}),
-        reach,
-        axis.to_angle().to_degrees(),
-        2.2,
-    );
+    let mut mark = star(center, axis, reach, tips, inner);
     mark["engrave"] = true.into();
     mark["min_radius_px"] = (crate::mesh::MIN_SEAL_PX / radius).into();
     [outline, mark]
 }
+
+// At eight sectors the half chord is 0.68 sin(π/8) > 0.24.
+// Keep the central star inside the remaining radius (0.44).
+pub(super) fn satellites(axis: Vec2, sectors: u8) -> impl Iterator<Item = (u8, Vec2)> {
+    (0..sectors).map(move |i| {
+        (
+            i,
+            axis.rotate(Vec2::from_angle(TAU * f32::from(i) / f32::from(sectors))),
+        )
+    })
+}
+
+pub(super) const MARK_ORBIT: f32 = 0.68;
+pub(super) const MARK_SCALE: f32 = 0.24;
 
 // Expand in the drawing's unit disc. Only the resulting circles and strokes
 // survive export, so a branch never owns a plane, clock or bridge endpoint.
@@ -226,9 +244,6 @@ pub(super) fn imprint(key: &[u8; 32], axis: Vec2, sectors: u8, gap: Option<u8>) 
             sectors: u8,
             gap: Option<u8>,
         ) {
-            // At eight sectors the half chord is 0.68 sin(π/8) > 0.24.
-            // Keep the central star inside the remaining radius (0.44).
-            const SCALE: f32 = 0.24;
             let reach = radius * if sectors > 0 { 0.37 } else { 0.79 };
             let [rim, star] = eye(
                 center,
@@ -242,16 +257,15 @@ pub(super) fn imprint(key: &[u8; 32], axis: Vec2, sectors: u8, gap: Option<u8>) 
             self.regions.push(rim);
             self.paths.push(star);
 
-            for i in 0..sectors {
+            for (i, dir) in satellites(axis, sectors) {
                 if gap == Some(i) {
                     continue;
                 }
-                let dir = axis.rotate(Vec2::from_angle(TAU * f32::from(i) / f32::from(sectors)));
                 let child = blake3::keyed_hash(key, &[i]);
                 let &[op, count, hole, ..] = child.as_bytes();
                 // A branch needs space for its own centre on the smallest
                 // supported mount. Its children can still reduce to outlines.
-                let child_radius = radius * SCALE;
+                let child_radius = radius * MARK_SCALE;
                 let n = if child_radius * crate::mesh::MIN_INSTANCE_RADIUS_PX
                     >= crate::mesh::MIN_SEAL_PX
                     && op & 1 != 0
@@ -263,7 +277,7 @@ pub(super) fn imprint(key: &[u8; 32], axis: Vec2, sectors: u8, gap: Option<u8>) 
                 let open = (n > 0 && op & 2 != 0).then(|| hole % n);
                 self.grow(
                     child.as_bytes(),
-                    center + dir * (0.68 * radius),
+                    center + dir * (MARK_ORBIT * radius),
                     dir,
                     child_radius,
                     n,
@@ -833,6 +847,7 @@ pub(super) fn dress_from(
             for seat in children {
                 if seat["face"] == "plate"
                     && seat["instance"].is_null()
+                    && seat["etch"].is_null()
                     // An explicit null reserves a blank plate.
                     && seat.get("seal") != Some(&Value::Null)
                     && seat["scale"].as_f64().unwrap() >= 0.06

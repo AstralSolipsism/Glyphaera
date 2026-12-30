@@ -334,6 +334,7 @@ pub struct Batch {
 struct View<'a> {
     pose: &'a Pose,
     camera: Camera,
+    spin: f32,
     base: usize,
     assembled: bool,
     parent: Option<Parent<'a>>,
@@ -345,6 +346,7 @@ impl<'a> View<'a> {
         Self {
             pose,
             camera: Camera::new(pose, size),
+            spin: 0.,
             base: 0,
             assembled: pose.formation.assembled(),
             parent: None,
@@ -359,6 +361,7 @@ impl<'a> View<'a> {
             (visibility.structure > 0.).then_some(Self {
                 pose: local,
                 camera,
+                spin: self.spin + self.pose.satellites[*seat].spin,
                 visibility,
                 parent: Some((self.pose, self.camera, *seat)),
                 ..self
@@ -546,6 +549,9 @@ impl Batch {
         }
         for (d, child) in discs.zip(pose.formation.children()) {
             pen.child(d, child, pose.mask, wire);
+            if !wire && !child.etch.is_empty() {
+                pen.etch(d, pose, &child.etch, view.spin);
+            }
         }
         pen.bands(pose);
         pen.bias = origin;
