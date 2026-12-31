@@ -82,7 +82,9 @@ fn surviving_arms_keep_their_local_spin_and_flight_across_index_changes() -> Res
     let three = arms(json!("insert"))?;
     let open = || -> Result<_> {
         let mut s = Scene::editable(15, 0, &two)?;
-        s.set_forms(Forms::cast(&s.pose().formation)?)?;
+        let mut forms = serde_json::to_value(Forms::cast(&s.pose().formation)?)?;
+        forms["front_of"] = json!([["1", "2"]]);
+        s.set_forms(serde_json::from_value(forms)?)?;
         s.set_rotation(Some(Rotation {
             period: 6.,
             primary: 1,
@@ -92,6 +94,7 @@ fn surviving_arms_keep_their_local_spin_and_flight_across_index_changes() -> Res
         s.advance(0.5);
         Ok(s)
     };
+    let removed = serde_json::from_value(json!({"orbit":{"seats":["insert",null,"insert"]}}))?;
     let mut control = open()?;
     let mut scene = open()?;
     let mut replay = open()?;
@@ -124,6 +127,8 @@ fn surviving_arms_keep_their_local_spin_and_flight_across_index_changes() -> Res
             if step == 1 {
                 let previous = scene.pose().clone();
                 assert!(scene.edit(&cells(0.95, 0., false)?).is_err());
+                let error = scene.edit(&removed).unwrap_err();
+                assert_eq!(error.to_string(), "missing layer endpoint");
                 assert_eq!(scene.pose(), &previous);
             }
             for s in [&mut scene, &mut control, &mut replay] {
@@ -224,5 +229,73 @@ fn hinges_are_reserved_only_for_the_requested_cast() -> Result<()> {
             still.config
         );
     }
+    Ok(())
+}
+
+#[test]
+fn a_moving_plate_cannot_sweep_through_an_earlier_fixed_neighbor() -> Result<()> {
+    let group = |plate: Value| {
+        serde_json::from_value::<Composition>(json!({"group": {
+            "seats":[null,plate,null],
+            "links":[{"from":"node1","to":"node2","power":"always","bend":0.12}],
+            "mounts":[[-0.5,0,0.25],[-0.08,0,0.2],[0.65,0,0.2]]
+        }}))
+    };
+    let mut scene = Scene::editable(2078005, 2, &group(Value::Null)?)?;
+    let plan = group(json!("insert"))?;
+    scene.edit(&plan)?;
+    assert_eq!(
+        scene.editor().unwrap().visits(),
+        &["root", "node1", "node2"]
+    );
+    let mut log = draw::DecisionLog::default();
+    let err = Source::Plan(&plan, None)
+        .cast(2078005, Some(2), Some(&mut log))
+        .err()
+        .unwrap();
+    assert!(
+        err.to_string().contains("node1/node0: locked sweep"),
+        "{err:#}"
+    );
+    assert_eq!(json!(log)["attempts"][0]["rejection"], err.to_string());
+    Ok(())
+}
+
+#[test]
+fn cast_reopens_the_inner_rail_before_growing_its_carrier() -> Result<()> {
+    let source = Source::Free(Playback::Static);
+    let still = source.select(2078001, Some(1), None)?.winner;
+    let adjusted = source.cast(2078001, Some(1), None)?;
+    let sweep = |s: &draw::Sample| -> Result<f64> {
+        let f: Value = serde_json::from_slice(&s.config)?;
+        Ok(f["formations"]["node4"]["relations"][0]["on_arc"]["sweep"]
+            .as_f64()
+            .unwrap())
+    };
+    assert!(sweep(&adjusted)? < sweep(&still)?);
+    Ok(())
+}
+
+#[test]
+fn edited_rail_keeps_its_flight_on_the_new_arc() -> Result<()> {
+    let rail = |sweep, seat: Value| {
+        serde_json::from_value::<Composition>(json!({"rail":{
+            "sweep":sweep,"start":seat,"links":[{"from":"start","to":"relay","power":"always","bend":0.12}]
+        }}))
+    };
+    let mut live = Scene::editable(15, 0, &rail(197, Value::Null)?)?;
+    live.edit(&rail(197, json!("insert"))?)?;
+    assert_eq!(live.editor().unwrap().visits(), &["root", "start", "relay"]);
+    let initial = live.pose().formation.clone();
+    let next = rail(230, json!("insert"))?;
+    let mut fresh =
+        Scene::from_formation(&Formation::parse(&next.select(15, Some(0))?.winner.config)?);
+    for s in [&mut live, &mut fresh] {
+        s.set_forms(Forms::cast(&initial)?)?;
+        s.select_form("rise")?;
+        s.advance(0.5);
+    }
+    live.edit(&next)?;
+    assert_eq!(live.pose(), fresh.pose());
     Ok(())
 }

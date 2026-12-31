@@ -433,48 +433,50 @@ fn search(
                 simplify(&mut layout, wire, record.as_deref_mut())?
             };
             if matches!(build, Build::Cast) && cluster {
-                if automatic && let Some(plan) = &mut composition {
-                    layers::reserve_detail(
-                        &key,
-                        plan,
-                        &mut wire,
-                        &mut layout,
-                        &mut reservations,
-                        &mut trace.adjustments,
-                    )?;
-                }
-                let locks = match requested {
-                    Some(Composition::Group { mounts, .. }) => mounts.as_slice(),
-                    _ => &[],
-                };
-                if let Some(mounts) =
-                    layers::reserve_cast(&wire, &layout, locks, &mut trace.adjustments)
-                        .inspect_err(|error| {
-                            if let Some(r) = &mut record {
-                                r.observe(&trace.adjustments, &trace.regions);
-                                r.rejection = Some(error.to_string());
-                            }
-                        })?
-                {
-                    for (child, [x, y, r]) in layout["children"]
-                        .as_array_mut()
-                        .unwrap()
-                        .iter_mut()
-                        .zip(&mounts)
+                let mut fit_cast = || -> Result<_> {
+                    if automatic && let Some(plan) = &mut composition {
+                        layers::reserve_detail(
+                            &key,
+                            plan,
+                            &mut wire,
+                            &mut layout,
+                            &mut reservations,
+                            &mut trace.adjustments,
+                        )?;
+                    }
+                    let locks = match requested {
+                        Some(Composition::Group { mounts, .. }) => mounts.as_slice(),
+                        _ => &[],
+                    };
+                    if let Some(mounts) =
+                        layers::reserve_cast(&wire, &layout, locks, &mut trace.adjustments)?
                     {
-                        child["offset"][0] = json!(x);
-                        child["offset"][1] = json!(y);
-                        child["scale"] = json!(r);
+                        for (child, [x, y, r]) in layout["children"]
+                            .as_array_mut()
+                            .unwrap()
+                            .iter_mut()
+                            .zip(&mounts)
+                        {
+                            child["offset"][0] = json!(x);
+                            child["offset"][1] = json!(y);
+                            child["scale"] = json!(r);
+                        }
+                        if let Some(Composition::Group { mounts: stored, .. }) = &mut composition {
+                            *stored = mounts.into_iter().map(Some).collect();
+                        }
+                        // Refit from the uncut plane. A previous contour can have removed the halo.
+                        layout["rings"] = cluster_base(&key, playback).0["rings"].take();
+                        wire = outline::apply(&mut layout, key[6], &optional)?
+                            .ok_or_else(|| anyhow::anyhow!("missing cast mount"))?;
                     }
-                    if let Some(Composition::Group { mounts: stored, .. }) = &mut composition {
-                        *stored = mounts.into_iter().map(Some).collect();
+                    quality::inspect(&wire).map_err(anyhow::Error::msg)
+                };
+                skeleton = fit_cast().inspect_err(|error| {
+                    if let Some(r) = &mut record {
+                        r.observe(&trace.adjustments, &trace.regions);
+                        r.rejection = Some(error.to_string());
                     }
-                    // Refit from the uncut plane. A previous contour can have removed the halo.
-                    layout["rings"] = cluster_base(&key, playback).0["rings"].take();
-                    wire = outline::apply(&mut layout, key[6], &optional)?
-                        .ok_or_else(|| anyhow::anyhow!("missing cast mount"))?;
-                }
-                skeleton = quality::inspect(&wire).map_err(anyhow::Error::msg)?;
+                })?;
             }
             let pose = wire.initial_pose();
             let camera = Camera::new(&pose, POSTER_SIZE);
