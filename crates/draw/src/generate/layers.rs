@@ -921,7 +921,7 @@ pub(super) fn fit(
             &pose,
             reservations,
             record.as_deref_mut(),
-        )? {
+        ) {
         layout = candidate;
         wire = next;
         pose = wire.initial_pose();

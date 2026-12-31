@@ -537,6 +537,42 @@ fn a_nested_frieze_reserves_room_on_its_parent_disc() -> Result<()> {
 }
 
 #[test]
+fn a_failed_outline_trial_preserves_the_original_ring_bridge() -> Result<()> {
+    let mut input = json!({"group":{"seats":["insert","blank","blank","blank","blank"],
+        "links":[{"from":"meridian","to":"node0","power":"always","route":{"beam":{"gauge":0.035}}}]}});
+    let plan = serde_json::from_value(input.clone())?;
+    let row = one(Source::Plan(&plan, None), 358, 0);
+    let reason = "invalid bridge endpoints or sweep";
+    assert_eq!(row["planning"][0]["failure"], reason);
+    assert!(row["planning"][0]["trial"].is_null());
+    assert_eq!(row["variant"], 0);
+    assert_eq!(row["fitted"]["plan"], input);
+    let node = at(&row["final"]["projection"]["seats"], "node0");
+    assert_eq!(node["instance"], true);
+
+    input["group"]["links"][0]["from"] = json!("node8");
+    let invalid = serde_json::from_value(input)?;
+    let rejected = one(Source::Plan(&invalid, None), 358, 0);
+    assert_eq!(rejected["rejection"], reason);
+    assert!(rejected["initial"].is_null() && rejected["planning"].is_null());
+    Ok(())
+}
+
+#[test]
+fn a_degenerate_trial_strip_keeps_the_valid_initial_rim() -> Result<()> {
+    let plan = serde_json::from_value(json!({"radial":{"hole":0.00002,
+        "sectors":[{"frieze":{"seat":"blank"}},null,null,null,null]}}))?;
+    let row = one(Source::Plan(&plan, None), 0, 0);
+    assert_eq!(
+        row["planning"][0]["failure"],
+        "band requires a nondegenerate strip inside the unit disc"
+    );
+    assert_eq!(row["fitted"], row["initial"]);
+    assert_eq!(row["final"]["projection"], row["initial"]["projection"]);
+    Ok(())
+}
+
+#[test]
 fn an_unaffordable_request_leaves_the_original_subtrees_free_to_share_space() {
     let row = one(FREE, 107, 3);
     assert_eq!(row["planning"][0]["request"]["path"], "node0/9");

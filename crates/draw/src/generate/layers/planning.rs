@@ -315,7 +315,7 @@ impl Trace {
         pose: &Pose,
         reservations: &mut Vec<Reservation>,
         mut record: Option<&mut Attempt>,
-    ) -> Result<Option<(Value, Formation)>> {
+    ) -> Option<(Value, Formation)> {
         let mut allocation = current.clone();
         allocation.allocate(pose, reservations, self.direction.and_then(|i| i.eccentric));
         let request = self.request.take().filter(|_| self.direction.is_none());
@@ -327,42 +327,43 @@ impl Trace {
             }
             let assigned = record.as_ref().map(|_| json!(trial));
             let mut changes = Vec::new();
-            let (layout, wire) = settle(
+            let mut snapshot = None;
+            let mut conflict = None;
+            let candidate = settle(
                 key,
                 bounds,
                 &mut trial,
                 &mut pending,
                 &mut changes,
                 record.as_deref_mut(),
-            )?;
-            let projected = wire.initial_pose();
-            let mut conflict = None;
-            let failure = quality::readable(&projected, Camera::new(&projected, POSTER_SIZE))
-                .map_err(|m| m.reason())
-                .and_then(|_| {
-                    quality::check_with(&projected, |hit, p| {
-                        if record.is_some() {
-                            conflict = Some(hit.describe(&layout, p));
-                        }
-                    })
-                    .map_err(str::to_owned)
-                })
-                .err();
+            )
+            .map_err(|error| format!("{error:#}"))
+            .and_then(|(layout, wire)| {
+                let projected = wire.initial_pose();
+                snapshot = record
+                    .as_ref()
+                    .map(|_| decisions::snapshot(&projected, Some(&trial)));
+                quality::readable(&projected, Camera::new(&projected, POSTER_SIZE))
+                    .map_err(|m| m.reason())?;
+                quality::check_with(&projected, |hit, p| {
+                    conflict = record.as_ref().map(|_| hit.describe(&layout, p));
+                })?;
+                Ok((layout, wire))
+            });
             if let Some(r) = &mut record {
-                let snapshot = decisions::snapshot(&projected, Some(&trial));
                 let mut attempt = json!({
                     "request":extra.map(|(path,draw)|json!({"path":path,"draw_px":draw})),
-                    "allocation":assigned, "changes":changes,"failure":failure,
+                    "allocation":assigned, "changes":changes,"failure":candidate.as_ref().err(),
                     "conflict":conflict,"trial":snapshot
                 });
-                if failure.is_some() {
+                if candidate.is_err() {
                     attempt["placement"] = std::mem::take(&mut r.placement).into();
                 } else {
-                    r.fitted = Some(snapshot);
+                    r.fitted = snapshot;
                 }
                 r.planning.push(attempt);
             }
-            if failure.is_none() {
+            if let Ok(accepted) = candidate {
                 self.adjustments.extend(changes);
                 if let Some((path, _)) = extra {
                     self.adjustments
@@ -370,10 +371,10 @@ impl Trace {
                 }
                 *current = trial;
                 *reservations = pending;
-                return Ok(Some((layout, wire)));
+                return Some(accepted);
             }
         }
-        Ok(None)
+        None
     }
 }
 
