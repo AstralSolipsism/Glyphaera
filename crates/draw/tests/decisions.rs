@@ -89,6 +89,11 @@ fn first_conflict_names_the_real_insert_and_bridge() {
     assert!((distance - 0.412).abs() < 0.001);
     assert!(distance < hit["protected_fraction"].as_f64().unwrap());
     assert!(hit.get("projection").is_none() && hit.get("phase").is_none());
+    // During closure the bridge and the obstructed plate are at different depths.
+    let folded = one(Source::Free(Playback::Lunar), 1, 6);
+    let hit = &folded["conflict"];
+    assert_eq!(hit["seats"], json!(["node3"]));
+    assert!((hit["distance_in_radii"].as_f64().unwrap() - 0.6796).abs() < 0.001);
     let rejected = one(FREE, 2078007, 3);
     assert_eq!(rejected["rejection"], "occluded socket beam");
     assert_eq!(rejected["conflict"]["seats"], json!(["node0"]));
