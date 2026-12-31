@@ -964,10 +964,16 @@ impl Scene {
         Ok(())
     }
 
-    /// Detach the graph immediately. Independent rotation keeps its own clock.
-    pub fn clear_forms(&mut self) {
+    /// Detach without restarting rotation. Keep the graph if the original
+    /// layout cannot carry the remaining rotation through the selected views.
+    pub fn clear_forms(&mut self) -> Result<()> {
+        let frame = self.frame();
+        if let (Some(_), Some(spin)) = (&frame.forms, &frame.rotation) {
+            spin.validate(&frame.pose.formation.initial_pose(), frame.spatial)?;
+        }
         self.0.world_mut().resource_mut::<Frame>().forms = None;
         self.0.update();
+        Ok(())
     }
 
     pub fn form_target(&self) -> Option<&str> {
@@ -1112,7 +1118,7 @@ mod tests {
             scene.pose().satellites[0].rotation,
             original.satellites[0].rotation
         );
-        scene.clear_forms();
+        scene.clear_forms()?;
         scene.set_rotation(None)?;
         assert_eq!(scene.pose(), &original);
 

@@ -252,8 +252,44 @@ fn cast_holds_only_obstructed_seats_and_rechecks_the_selected_interval() -> Resu
     replay.advance(0.3);
     side.advance(0.3);
     assert_eq!(side.pose(), replay.pose());
-    side.clear_forms();
+    side.set_rotation(Some(draw::Rotation {
+        period: 4.,
+        primary: 1,
+        others: 0,
+    }))?;
+    side.advance(1.);
+    let angle = side.pose().satellites[0].spin;
+    side.clear_forms()?;
+    assert_eq!(side.form_target(), None);
+    assert_eq!(side.pose().satellites[0].spin, angle);
+    side.advance(1.);
+    assert_ne!(side.pose().satellites[0].spin, angle);
+    side.set_rotation(None)?;
     assert_eq!(*side.pose(), still);
+    Ok(())
+}
+
+#[test]
+fn a_spinning_scene_keeps_the_form_that_clears_the_bridge() -> Result<()> {
+    let sample = draw::select(54, Playback::Static, Some(2))?.winner;
+    let mut scene = view(0., 0.).scene(&Formation::parse(&sample.config)?)?;
+    scene.set_forms(serde_json::from_value(json!({
+        "initial":"in","seconds":1,"redirect":"target",
+        "forms":{"in":{"offsets":{"node0":[0,-0.2,0,0]}}}
+    }))?)?;
+    scene.set_rotation(Some(draw::Rotation {
+        period: 8.,
+        primary: 1,
+        others: -2,
+    }))?;
+    scene.advance(8. * 35. / 240.);
+    let before = scene.pose().clone();
+    let error = scene.clear_forms().unwrap_err();
+    assert_eq!(error.root_cause().to_string(), "bridge through center");
+    assert_eq!(scene.form_target(), Some("in"));
+    assert_eq!(scene.pose(), &before);
+    scene.advance(0.25);
+    assert_ne!(scene.pose().satellites[0].spin, before.satellites[0].spin);
     Ok(())
 }
 

@@ -164,8 +164,13 @@ impl Planar {
         Ok(())
     }
 
-    pub fn clear_forms(&mut self) {
+    /// Keep the graph if the original layers cannot rotate at the current phase.
+    pub fn clear_forms(&mut self) -> Result<()> {
+        if let (Some(_), Some(spin)) = (&self.motion.graph, &self.motion.spin) {
+            self.validate(None, Some(spin))?;
+        }
         self.motion.graph = None;
+        Ok(())
     }
 
     pub fn select_form(&mut self, name: &str) -> Result<()> {

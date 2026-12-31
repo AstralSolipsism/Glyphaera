@@ -734,7 +734,7 @@ fn auto_cast_keeps_the_same_variant_and_only_replans_unlocked_inputs() -> Result
     scene.select_form("rise")?;
     scene.advance(0.75);
     assert!(scene.pose().satellites[0].center.z > original.satellites[0].center.z);
-    scene.clear_forms();
+    scene.clear_forms()?;
     assert_eq!(*scene.pose(), original);
     assert_eq!(draw::sample_for(24, Playback::Static)?.index, 3);
     for variant in [None, Some(3)] {

@@ -832,7 +832,7 @@ fn cast_replays_early_release_and_stops_on_the_original_frame() -> Result<()> {
             replay.advance(dt);
             assert_eq!(live.pose(), replay.pose());
         }
-        live.clear_forms();
+        live.clear_forms()?;
         assert_eq!(*live.pose(), start);
         assert!(!live.is_animating());
         assert!(live.form_target().is_none());

@@ -15,6 +15,33 @@ enum Subject {
 }
 
 impl Subject {
+    fn mount(&mut self, path: &std::ffi::OsStr, spin: Option<PathBuf>) -> Result<()> {
+        // A hand-authored initial form can make rotation possible. An automatic
+        // cast starts at rest and must fit its travel to the selected rotation.
+        let auto = path == "--auto";
+        if !auto && path != "--none" {
+            let graph = serde_json::from_slice(&std::fs::read(path)?)?;
+            match self {
+                Self::Print(p, _) => p.set_forms(graph)?,
+                Self::Space(s, _) => s.set_forms(graph)?,
+            }
+        }
+        if let Some(file) = spin {
+            let rotation = Some(serde_json::from_slice(&std::fs::read(file)?)?);
+            match self {
+                Self::Print(p, _) => p.set_rotation(rotation)?,
+                Self::Space(s, _) => s.set_rotation(rotation)?,
+            }
+        }
+        if auto {
+            match self {
+                Self::Print(p, _) => p.set_cast()?,
+                Self::Space(s, _) => s.set_cast()?,
+            };
+        }
+        Ok(())
+    }
+
     fn stage(&mut self) -> &mut dyn Stage {
         match self {
             Self::Print(p, _) => p,
@@ -388,33 +415,14 @@ fn play(
         "specify --variant when generating the asset"
     );
     let bytes = std::fs::read(source)?;
-    let rotation = spin
-        .map(std::fs::read)
-        .transpose()?
-        .as_deref()
-        .map(serde_json::from_slice)
-        .transpose()?;
-    let graph = || -> Result<draw::Forms> { Ok(serde_json::from_slice(&std::fs::read(&path)?)?) };
-    let scene = if let Some(view) = spatial {
+    let mut scene = if let Some(view) = spatial {
         let pack = native::configured_pack(&root, &bytes)?;
-        let mut scene = view.scene(&pack.formation)?;
-        scene.set_rotation(rotation)?;
-        if path == "--auto" {
-            scene.set_cast()?;
-        } else if path != "--none" {
-            scene.set_forms(graph()?)?;
-        }
+        let scene = view.scene(&pack.formation)?;
         Subject::Space(Box::new(scene), Some(pack))
     } else {
-        let mut print = Planar::parse(&bytes)?;
-        print.set_rotation(rotation)?;
-        if path == "--auto" {
-            print.set_cast()?;
-        } else if path != "--none" {
-            print.set_forms(graph()?)?;
-        }
-        Subject::Print(print, root)
+        Subject::Print(Planar::parse(&bytes)?, root)
     };
+    scene.mount(&path, spin)?;
     view(scene, show, None)
 }
 

@@ -207,7 +207,6 @@ fn a_region_carries_its_children_and_rejects_only_reachable_bad_paths() -> Resul
     let error = print.set_forms(serde_json::from_value(graph)?).unwrap_err();
     assert!(format!("{error:#}").contains("b -> unused at"));
     assert_eq!(position(&print, "relay/eye"), after);
-    print.clear_forms();
     let missing = json!({"initial":"a","seconds":1.,"redirect":"target","forms":{
         "a":{"arrive":{"missing":0.5}}
     }});
@@ -221,8 +220,11 @@ fn a_region_carries_its_children_and_rejects_only_reachable_bad_paths() -> Resul
         others: 0,
     };
     print.set_rotation(Some(spin))?;
+    print.advance(0.5);
+    print.clear_forms()?;
+    assert_eq!(print.form_target(), None);
     assert!(print.is_animating());
-    print.advance(1.);
+    print.advance(0.5);
     let rotated = position(&print, "relay/eye");
     assert!((rotated[0] + before[1]).abs() < 0.001 && (rotated[1] - before[0]).abs() < 0.001);
     print.set_rotation(Some(draw::Rotation {
@@ -234,5 +236,36 @@ fn a_region_carries_its_children_and_rejects_only_reachable_bad_paths() -> Resul
     assert_eq!(position(&print, "relay/eye"), before);
     print.set_rotation(None)?;
     assert!(!print.is_animating());
+    Ok(())
+}
+
+#[test]
+fn a_spinning_print_keeps_the_form_that_holds_its_cover_on_the_sheet() -> Result<()> {
+    let line = json!({"paths":[{"shape":{"fold":[[-1,0],[1,0]]},"scale":1,"width":2}]});
+    let sheet = json!({"size":[256,256],"index":0,"style":"frost","layers":[
+        {"address":"","center":[0,0],"radius":100,"cover":false,"drawing":line},
+        {"address":"tip","center":[95,95],"radius":12,"cover":true,"drawing":line}
+    ]});
+    let mut print = Planar::parse(&serde_json::to_vec(&sheet)?)?;
+    print.set_forms(serde_json::from_value(json!({
+        "initial":"in","seconds":1,"redirect":"target",
+        "forms":{"in":{"regions":{"tip":[-40,-40,0,0]}}}
+    }))?)?;
+    print.set_rotation(Some(draw::Rotation {
+        period: 8.,
+        primary: 1,
+        others: 0,
+    }))?;
+    print.advance(1.);
+    // At 45° the original (95,95) would rotate past the 128 px half-height.
+    let tip = |p: &Planar| p.placements().nth(1).unwrap().1;
+    let before = tip(&print);
+    assert!((before[1] - 77.782).abs() < 0.001);
+    let error = print.clear_forms().unwrap_err();
+    assert_eq!(error.root_cause().to_string(), "clipped cover at /tip");
+    assert_eq!(print.form_target(), Some("in"));
+    assert_eq!(tip(&print), before);
+    print.advance(1.);
+    assert!((tip(&print)[0] + 55.).abs() < 0.001);
     Ok(())
 }
