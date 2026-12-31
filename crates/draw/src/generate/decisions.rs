@@ -29,6 +29,8 @@ pub(super) struct Attempt {
     choices: Vec<Choice>,
     pub initial: Option<Snapshot>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub planning: Vec<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub placement: Vec<Value>,
     adjustments: Vec<Adjustment>,
     pub fitted: Option<Snapshot>,

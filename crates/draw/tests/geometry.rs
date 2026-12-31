@@ -497,7 +497,7 @@ fn static_seeds_build_from_boundaries_paths_and_rims() -> anyhow::Result<()> {
 fn decoration_and_tied_ratings_leave_every_variant_reachable() -> anyhow::Result<()> {
     use draw::{Formation, Rating};
     use rig::Playback::Static;
-    for (seed, indices, selected) in [(9, [1, 2, 3], 2), (10, [2, 3, 4], 4)] {
+    for (seed, indices, selected) in [(9, [1, 2, 3], 2), (26, [0, 1, 3], 3)] {
         let original = draw::select(seed, Static, None)?;
         let report = draw::compare(seed, Static)?;
         assert_eq!(original.winner.index, selected);

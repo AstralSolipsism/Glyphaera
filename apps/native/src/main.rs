@@ -181,7 +181,7 @@ fn variant(
     Ok(None)
 }
 
-const SAMPLES: &str = "--samples FIRST COUNT [--static] [--composition FILE | --intent FILE | --explore COUNT] [--variant INDEX] [--diagnostics]";
+const SAMPLES: &str = "--samples FIRST COUNT [--static] [--composition FILE | --intent FILE | --direct-v1 FILE | --explore COUNT] [--variant INDEX] [--diagnostics]";
 
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
@@ -213,6 +213,9 @@ fn main() -> Result<()> {
             } else if args.next_if(|arg| arg == "--intent").is_some() {
                 let path = args.next().context("expected --intent FILE")?;
                 native::Sampling::Intent(serde_json::from_slice(&std::fs::read(path)?)?)
+            } else if args.next_if(|arg| arg == "--direct-v1").is_some() {
+                let path = args.next().context("expected --direct-v1 FILE")?;
+                native::Sampling::DirectV1(serde_json::from_slice(&std::fs::read(path)?)?)
             } else if args.next_if(|arg| arg == "--explore").is_some() {
                 let count = args.next().context("expected --explore COUNT")?;
                 native::Sampling::Explore(count.to_string_lossy().parse()?)

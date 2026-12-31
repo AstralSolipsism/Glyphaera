@@ -285,7 +285,11 @@ for index in [1, 2, 3] {
 
 例如 139 号前三项依次是混合分区、两翼、单带。默认 139/1 在两翼的 `node2` 和 `node3` 各自展开混合分区，`node6` 的实投半径从 45.90 px 调到 49.00 px，保留独立子阵。固定 `--variant 1`，将导出方案的 `group.seats[2]` 改为 `"blank"`，通过 `--composition` 重建即可单独留空。席位按 `node0` 起顺排，数量必须与该变体的盘数一致。只指定连线的旧方案仍用 `cluster.links`。
 
-分层盘群只移动发生冲突的挂盘、桥端和中继，保留连接、支路、席位和初选。每步用构建机位复查投影和几何。每盘、每桥合计提供四次试调机会，用尽或无法再动时还原，继续原有的局部试调、自动退空或明确拒绝。2078006/2 的首桥仍连 `node1` 和 `node2`，移开 `node0/end` 后，`node0/relay` 的独立分舱实投为 76.24 px。
+自由静态生成在分层盘群和混合径向阵上先试分一次，再按实际占用定形。独立子阵沿挂载路径提出投影和外沿需求，盘面刻线、可用饰带、桥口和相邻扇区共同决定保留多少空间。相邻两区取共享顶点上的较大需求，开口仍占原角位。手配时省略根层 `group.mounts` 或 `radial.rim` 即可参与分配。给出整组外沿就固定顶点。给出挂位列表时按下文逐项处理。
+
+自由席位初始半径不足 48 px、同一次抽样在父盘预算下可通过时，整阵优先试放其中抽样值最大的一席。先调整内层，再从父盘取空间。失败就撤回新增子阵，重新分配给原有内容。分配仍不通过则恢复初版并走原试调。已指定的空席和预算充足时的主动停止均保持。2078001/3 的 `node0/relay/north` 初估 31.19 px，初投 25.42 px，定形后 48.14 px，成为第三级独立子阵。107/3 的 `node0/9` 试放仍只有 18.49 px，撤回后 `node0/8` 和 `node1/south` 都能保留。
+
+盘群试调按冲突移动挂盘、桥端和中继，保留连接和支路。每步用构建机位复查投影和几何。每盘、每桥合计提供四次试调机会，用尽或无法再动时还原，继续原有的局部试调、自动退空或明确拒绝。2078006/2 的首桥仍连 `node1` 和 `node2`，移开 `node0/end` 后，`node0/relay` 的独立分舱实投为 75.82 px。
 
 `group.mounts` 可省略或按席位填写。每项 `[x, y, radius]` 固定根平面的盘心与半径，`null` 从种子位置起步并允许试调。调整后导出全部挂位，直接重放即可固定结果。显式指定的顶点、扫角、外沿和反演参数保持不变。旧 JSON 仍可读。Rust 直接构造 `Composition::Group` 或 `Composition::Split` 时分别补 `mounts: vec![]` 或 `bottom: None`。同一原号通过后可能提前进入前三，跨版复现用已保存的成品。
 
@@ -336,14 +340,15 @@ assert_eq!(result?.winner.index, 2);
 
 - `seed`、`source` 和 `winner` 标识输入和选中原号。`attempts` 按访问顺序排列，单取时以 `variant` 为准。`origin` 区分分层构图、单带或正交环组和旧盘群。`root_input` 保留展开前的方案。空路径指根，挂点路径用 `/` 分隔。
 - `choices` 区分指定、预占、估算不足、抽样停止和抽样通过。`budget_px` 估计挂载半径，`plate_px` 估计裸盘半径。只有实际抽样才有 `draw_px`。用 `selected` 分辨停止、留空和转为细纹，`ink` 只记录实际展开的笔画选择。`withdrawn_by` 指向撤掉本次选择的席位。
+- `planning` 按试放顺序列出额外请求 `request`、父级分配 `allocation`、内层调整 `changes` 和试投 `trial`。失败时保留原因、冲突及该次盘群试调，成功后的独立层次以 `final` 为准。
 - `initial` 是初版。盘群试调时，`placement` 逐步给出缺口或冲突和试调投影，末步的 `action` 为采纳（`accept`）或回滚（`reset`）。`adjustments` 逐次列出缺口、由近到远检查的边界、撤掉的子树和重建的 `trial`。每次以上一份保留的构图为起点，`keep_static` 放弃本次试调。`fitted` 是完成分层调整的构图。独立子阵按半径 48 px 检查。旧盘群的后置简化另列在 `pruned`。
 - `projection` 按构建机位列出各席的盘半径 `px` 和相对画面中心的 `center_px`（向右、向上为正），`yaw` 用弧度。未执行的阶段为 `null`，撤掉的后代只在撤除前有读数。
 - `swept_trial` 按 38° 侧视逐层取偏心子盘转到远端时的半径和盘心。上例 `15/0` 的 `north/north` 两次试调分别为 44.12 px、盘心 (172.72, 51.75) 和 52.24 px、盘心 (71.72, 102.33)。`fitted` 沿用最后采纳的 `trial`，在构建机位的半径为 61.46 px。
 - `rejection` 保留首个工程拒绝，`conflict` 标明局部路径、涉事挂点和触发检查的连线或关系。桥号与支路号从 0 起算。试调中的冲突跟随各次调整。`final` 记录合格构图的实投、结构和成品字节摘要。条件不符另记 `mismatch`。记录不参与抽样、准入或选取。
 
-### 游戏静态构图的条件与探索
+### 游戏静态构图的条件、定向与探索
 
-只给种子时，`draw::sample_for(seed, Playback::Static)` 取当版自由池的默认成品。以下两种调用共用它的变体号与工程检查，互不保存浏览状态。
+只给种子时，`draw::sample_for(seed, Playback::Static)` 取当版自由池的默认成品。条件查询、定向构造和探索共用它的变体号与工程检查，互不保存浏览状态。
 
 ```rust
 let intent = draw::Intent {
@@ -351,15 +356,19 @@ let intent = draw::Intent {
     theme: Some(draw::Style::Frost),
     ..Default::default()
 };
-let guided = intent.select(12, None)?.winner;
-let same = intent.select(12, Some(guided.index))?.winner;
-assert_eq!(same.config, guided.config);
+let found = intent.select(12, None)?.winner;
+let same = intent.select(12, Some(found.index))?.winner;
+assert_eq!(same.config, found.config);
+let guided = draw::Source::DirectV1(intent).select(2092403, Some(4), None)?.winner;
+assert_eq!(guided.index, 4);
 let page = draw::explore(12, 3)?;
 let original = draw::select(12, draw::Playback::Static, Some(page.initial))?;
 assert_eq!(original.winner.config, draw::sample_for(12, draw::Playback::Static)?.config);
 ```
 
 条件按定形、简化后的独立子阵判断。`multi_center` 要求根层至少挂两个独立子阵，`intricate` 要求至少有一支在子阵内再挂子阵，`eccentric` 要求根层直属子阵按盘面积加权的盘心偏离原点超过根半径的 10%。空座、桥接点和盘内刻线不计入。设为 `false` 取反，省略则不限。`theme` 可选 `frost` 或 `amber`，只换装配。按原顺序取前三个满足条件的合格项，仍按种子选取。指定编号时只查这一项。`trials` 中 `intent mismatch` 指出首个不符条件，工程拒绝保留原原因。128 次用尽仍未命中时分别报告两类数量。
+
+`--intent` 在自由流上查询。`--direct-v1` 读取相同字段，在分配前预留中心、内层分舱或偏心空间。旧式起点用该原号的盘群布置，径向阵可把分成两席的扇区让给完整的承载弧。只给主题时沿用自由构图。定向结果仍按实际结构过检，条件冲突或预算不足会失败，指定原号不会改取相邻项。撤回定向输入即可回到自由流。
 
 探索先保留自由池及默认编号 `initial`，再向前浏览，直到多找到指定数量的新组合或用尽 128 个位置。同一粒种子内按根分布、直属子阵数、最大嵌套深度、是否偏心记录覆盖。`discoveries` 只列自由池以外首次出现的组合编号。`trials` 按原始编号列出实际结构或失败原因，`samples` 按原序保留所有合格项，包括重复项。增加请求数会保留原有前缀。覆盖只决定何时停止浏览，单取用原始编号，无需历史。建议在出样时生成，跨版本重放用保存的 `formation.json` 和配套图集。
 
@@ -370,10 +379,13 @@ target/debug/native "$dir" --samples 12 1 --static
 target/debug/native "$dir" --samples 12 1 --static --intent target/intent.json
 target/debug/native "$dir" --samples 12 1 --static --explore 6
 target/debug/native "$dir" --samples 12 1 --static --variant 9
-target/debug/native "$dir" --samples 12 1 --static --intent "$dir/samples/intent/12/intent.json" --variant 21
+target/debug/native "$dir" --samples 12 1 --static --intent "$dir/samples/intent/12/intent.json" --variant 15
+target/debug/native "$dir" --samples 2092403 1 --static --direct-v1 target/intent.json --variant 4 --diagnostics
 ```
 
-在新的输出目录中，`samples/12` 默认取 2 号，`samples/intent/12` 取 21 号。`samples/explore/12/exploration.json` 记录新增 3、4、5、6、8、11 号，各成品按编号分目录。9 号与 3 号结构组合相同，仍可独立取回。探索目录的 `quality.json` 用 `nearEarlier` 标注同种早先骨架近似的编号，10 号连桥穿过盘心的拒绝记录留在 `trials[10]`。三种入口的成品都可直接加载静帧，交给 `--show` 时另做动作预检。
+在新的输出目录中，`samples/12` 默认取 2 号，`samples/intent/12` 取 15 号。`samples/explore/12/exploration.json` 记录新增 3、4、5、6、8、11 号，各成品按编号分目录。9 号与 3 号结构组合相同，仍可独立取回。探索目录的 `quality.json` 用 `nearEarlier` 标注同种早先骨架近似的编号，10 号连桥穿过盘心的拒绝记录留在 `trials[10]`。各入口的成品都可直接加载静帧，交给 `--show` 时另做动作预检。
+
+同一份输入在 2092403/4 用 `--intent` 会报多中心不匹配，定向生成得到两中心、两级分舱。输出位于 `samples/direct_v1/2092403-4/`。用同版程序、新目录、相同种子及原号，将 `direct_v1.json` 传给 `--direct-v1` 可重放含主题的输入。`quality.json` 和诊断的 `source` 均标出 `direct_v1`。单独使用 `--composition` 可编辑定形后的几何。
 
 ### 旋转、镜像与单席破缺
 
@@ -477,7 +489,7 @@ target/debug/native "$dir"
 
 - 批量目录含成品 `static.png`、去饰 `wire.png`、配置和筛选记录。修改环径、路径角度或切圆等单值后，`--export` 重绘一张 `static.png`。官网发布仍使用四态包。
 - 固定 1344 × 960、2.75 秒，按实际盘位、桥路和子盘投影检查画边与中心保护区。静态不加翻折抬升，不为自转预留整圈空间。盘群的可选细节在局部投影半径低于 48 px 时简化为单印。缩小窗口仍会按实际像素省略细节。
-- 30 号静态候选 1、2、3 可分别从 `samples/30-1`、`30-2`、`30-3` 取回。默认静态取 1，四态取 2。10 号静态前三项 2、3、4 同为 70 分，默认取 4。单取 30/2 可观察简化差异，静态主盘内的次盘半径 52.01 px，四态盈帧仅 37.89 px，改配单印。
+- 30 号静态候选 1、2、3 可分别从 `samples/30-1`、`30-2`、`30-3` 取回。默认静态取 1，四态取 2。26 号静态前三项 0、1、3 同为 70 分，默认取 3。单取 30/2 可观察简化差异，静态主盘内的次盘半径 52.01 px，四态盈帧仅 37.89 px，改配单印。
 
 ### 分舱和共弧逐层构图
 
@@ -627,7 +639,7 @@ target/debug/native "$dir" --samples 2072005 1 --static --composition "$dir/inpu
 
 - `tile` 和 `pack` 仍用外、内两席。`arm` 只占外席 `2i`，沿指向外边中点的射线布盘。盘径受外边、两条侧边和中继空间共同限制，中继沿剩余间距居中。改 `rim[1]` 为 0.64，只有第 0 区的盘桥和第 1 区的分舱重排。再将首区 `mirror` 改为 `false`，只去掉 `right0` 和两条梁。每次用新目录复跑。
 - 不传构图时，静态变体首字节在 `0xc0..=0xd7` 时从混合分区开始。分舱、共弧、盘群等的自由挂点也按局部取数选择混合分区。自动取 4–8 向，外席可呼应同一阶盘内印纹，其余按挂点和空间选材或停止。各区独立选取，允许重复。`mixed` 只标记根操作，嵌套结果看 `composition.json`。
-- 用 `--samples 12 1 --static --variant 0` 看五向混合与桥端的共弧。18/0 同为五向，6 号席实投从 45.83 px 增至 52.00 px，和 4 号席一起保留。216/0 在北舱继续分区。种子重算可能变化，旧版成品用原 `formation.json` 和配套图集重放。四态生成不变。
+- 用 `--samples 12 1 --static --variant 0` 看五向混合与桥端的共弧。18/0 同为五向，6 号席实投从 45.83 px 增至 79.96 px，8 号席也取得 64.90 px 的独立空间。216/0 在北舱继续分区。种子重算可能变化，旧版成品用原 `formation.json` 和配套图集重放。四态生成不变。
 
 ### 由装饰预留外弧
 
@@ -655,11 +667,11 @@ target/debug/native "$dir" --samples 15 1 --static --composition "$dir/input.jso
 
 ### 用相邻盘沿构图
 
-在静态 `radial` 或 `orbit` 内写 `"gaps": true`。普通混合分区和旋转对称的自动构图已开启，旧构图省略该字段时关闭。下面从未指定构图的六向混合阵出发，固定变体和素材，分别关闭间隙构图、收缩上方顶点。各次输出使用独立目录。
+在静态 `radial` 或 `orbit` 内写 `"gaps": true`。普通混合分区和旋转对称的自动构图已开启，旧构图省略该字段时关闭。下面从六向混合阵取材，固定同一组接触测试顶点，分别关闭间隙构图、收缩上方顶点。各次输出使用独立目录。
 
 ```sh
 dir=target/gaps
-for name in auto off short; do
+for name in auto full off short; do
   mkdir -p "$dir/$name"
   cp target/glyphaera/atlas.* "$dir/$name/"
 done
@@ -667,17 +679,19 @@ target/debug/native "$dir/auto" --samples 2077001 1 --static --variant 0
 node -e '
   const p = require("./target/gaps/auto/samples/2077001-0/composition.json")
   const save = name => require("node:fs").writeFileSync("target/gaps/"+name+"/input.json", JSON.stringify(p))
+  p.radial.rim = [0.6528, 0.7776, 0.71360004, 0.8976, 0.62880003, 0.9408]
+  save("full")
   p.radial.gaps = false
   save("off")
   p.radial.gaps = true
   p.radial.rim[1] = 0.45
   save("short")'
-for name in off short; do
+for name in full off short; do
   target/debug/native "$dir/$name" --samples 2077001 1 --static --composition "$dir/$name/input.json" --variant 0
 done
 ```
 
-- 对比 `wire.png` 和 `static.png`。自动样本在五处接缝形成十枚次级圆。两盘外公切线截出外角，碰到原有舱壁就沿用该壁。已有径向墙时，墙两侧分别取内切圆。没有墙时，内侧还能放一枚同时切两盘和共边的圆。若两盘半径为 a、b，切点相距 L，该圆半径为 L² / (4(√a + √b)²)。
+- 对比 `wire.png` 和 `static.png`。`full` 样本在五处接缝形成十枚次级圆。两盘外公切线截出外角，碰到原有舱壁就沿用该壁。已有径向墙时，墙两侧分别取内切圆。没有墙时，内侧还能放一枚同时切两盘和共边的圆。若两盘半径为 a、b，切点相距 L，该圆半径为 L² / (4(√a + √b)²)。
 - 切点朝外、顶点退到切线以内、空席相邻或小舱过窄时，接缝留空。内侧圆会避开孔边、中继和内盘，空间不足时只留外舱。缩短后剩四处接缝、八枚次级圆，远端四枚不变。另用 2078008/0 看留出整区的混合阵，2078014/0 看三向镜像。
 - 新边和圆写入本层绘图，沿用印纹的投影分级，星线和圆沿分别在局部半径低于 8 px 和 3 px 时隐去。挂点、桥路和装配顺序不变。编辑 `composition.json` 后以同一变体重新生成。成品只存静态几何，直接编辑成品挂点或驱动动作不会重算接缝。跨版逐帧复现仍用 `formation.json` 和配套图集。
 
@@ -968,7 +982,7 @@ cp target/study/atlas.json target/study/atlas.png target/study/samples/11/
 target/debug/native target/study/samples/11
 ```
 
-- `--samples FIRST COUNT [--static] [--composition FILE] [--variant INDEX] [--diagnostics]` 共用一次渲染初始化。默认保存到 `samples/<种子>/`，指定变体保存到 `samples/<种子>-<变体号>/`。四态输出 `formation.json`、`quality.json`、1344 × 960 的 `new.png` 和去饰 `wire.png`。静态将 `new.png` 换成 `static.png`。遇到已有输出目录即停，保留此前输出和手工修改。复跑可换空目录。
+- `--samples FIRST COUNT [--static] [--composition FILE | --intent FILE | --direct-v1 FILE | --explore COUNT] [--variant INDEX] [--diagnostics]` 共用一次渲染初始化。默认保存到 `samples/<种子>/`，指定变体保存到 `samples/<种子>-<变体号>/`。四态输出 `formation.json`、`quality.json`、1344 × 960 的 `new.png` 和去饰 `wire.png`。静态将 `new.png` 换成 `static.png`。遇到已有输出目录即停，保留此前输出和手工修改。复跑可换空目录。
 - 用同一版生成器和图集复现，记录提交、`atlas.json` 的 `atlasId` 与构型种子。图集烘焙种子独立。批量命令只从包加载渲染资源，包内已有的 `formation.json` 不作为生成模板。
 - 对照早期版本时在独立目录用 `3524542e` 重跑相同编号。42 号在该版静态和四态分别取 13、21，在 `949abe1` 按总分均取 0，本版默认取 2、4。种子与变体号只在同版内复现。跨版本请直接加载旧 `formation.json` 和配套图集，升级程序后用 `--export` 重建定帧索引。沿用上文 `motion` 的 `--record`，将输入目录换成已复制图集的样本目录。
 - 编辑选中样本的 `children`、`links` 或纹样后用原生命令重新打开。原有 `new.png` 保留作对照。给包目录追加 `--export` 可重生成四态 WebP 和定帧索引。发布到 Web 时按上文用 `GLYPHAERA_FORMATION` 指定这一份配置，整包构建。

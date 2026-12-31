@@ -16,11 +16,11 @@ enum Rule {
 }
 
 pub(in crate::generate) struct Etch {
-    path: String,
+    pub(super) path: String,
     key: [u8; 32],
     axis: Vec2,
     parent: Option<Rule>,
-    budget: u8,
+    pub(super) budget: u8,
 }
 
 impl Frame<'_> {

@@ -84,7 +84,10 @@ impl Composition {
 pub enum Source<'a> {
     Free(Playback),
     Plan(&'a Composition, Option<Emphasis>),
+    /// Query the unchanged free stream after fitting.
     Intent(Intent),
+    /// Reserve structure before distributing space, then check the actual result.
+    DirectV1(Intent),
 }
 
 impl Source<'_> {
@@ -142,7 +145,7 @@ pub(crate) fn choose<T>(
                 .iter()
                 .map(|reason| Err((*reason).to_owned())),
         );
-        if let Source::Intent(intent) = source
+        if let Source::Intent(intent) | Source::DirectV1(intent) = source
             && let Some(reason) = intent.mismatch(sample.structure())
         {
             if let Some(log) = &mut log {
@@ -211,7 +214,9 @@ fn search(
 ) -> impl FnMut(&mut Vec<&'static str>, Option<&mut DecisionLog>) -> Result<Option<Sample>> {
     let (playback, requested, emphasis, theme) = match source {
         Source::Plan(plan, emphasis) => (Playback::Static, Some(plan), emphasis, None),
-        Source::Intent(intent) => (Playback::Static, None, None, intent.theme),
+        Source::Intent(intent) | Source::DirectV1(intent) => {
+            (Playback::Static, None, None, intent.theme)
+        }
         Source::Free(playback) => (playback, None, None, None),
     };
     let mut stream = blake3::Hasher::new()
@@ -238,7 +243,11 @@ fn search(
             // A raw variant owns its entire construction, including the root.
             let mut trace = layers::Trace::default();
             let mut composition = if automatic {
-                Composition::root(&key, &mut trace.adjustments)
+                let mut root = Composition::root(&key, &mut trace.adjustments);
+                if let Source::DirectV1(intent) = source {
+                    trace.direct(&key, &mut root, intent);
+                }
+                root
             } else {
                 requested.cloned()
             };

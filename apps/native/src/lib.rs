@@ -136,6 +136,7 @@ pub enum Sampling<'a> {
     Free,
     Composition(&'a draw::Composition),
     Intent(draw::Intent),
+    DirectV1(draw::Intent),
     Explore(usize),
 }
 
@@ -149,7 +150,7 @@ pub async fn export_samples(
 ) -> Result<()> {
     anyhow::ensure!(
         matches!(mode, Sampling::Free) || playback == Playback::Static,
-        "--composition, --intent and --explore require --static"
+        "--composition, --intent, --direct-v1 and --explore require --static"
     );
     anyhow::ensure!(
         !matches!(mode, Sampling::Explore(_)) || variant.is_none(),
@@ -159,6 +160,7 @@ pub async fn export_samples(
     let mut out = root.join("samples");
     match mode {
         Sampling::Intent(_) => out.push("intent"),
+        Sampling::DirectV1(_) => out.push("direct_v1"),
         Sampling::Explore(_) => out.push("explore"),
         _ => {}
     }
@@ -186,6 +188,13 @@ pub async fn export_samples(
             Sampling::Intent(intent) => {
                 fs::write(dir.join("intent.json"), serde_json::to_vec_pretty(&intent)?)?;
                 draw::Source::Intent(intent).select(seed, variant, log.as_mut())
+            }
+            Sampling::DirectV1(intent) => {
+                fs::write(
+                    dir.join("direct_v1.json"),
+                    serde_json::to_vec_pretty(&intent)?,
+                )?;
+                draw::Source::DirectV1(intent).select(seed, variant, log.as_mut())
             }
             Sampling::Explore(additional) => {
                 match draw::explore_with_log(seed, additional, log.as_mut()) {
@@ -218,6 +227,9 @@ pub async fn export_samples(
         let mut report = json!({
             "seed":seed, "variant":variant, "attempts":selection.trials.len(), "trials":selection.trials
         });
+        if let Sampling::DirectV1(intent) = mode {
+            report["direct_v1"] = json!(intent);
+        }
         if diagnostics {
             let near: Vec<_> = selected
                 .iter()
