@@ -8,6 +8,7 @@ mod gaps;
 mod group;
 mod inversion;
 mod planning;
+mod spatial;
 pub use band::Sector;
 pub(super) use edit::Cache;
 pub use edit::Editor;
@@ -15,6 +16,7 @@ pub use frieze::Ornament;
 use gaps::Flank;
 pub(super) use group::reserve_cast;
 pub use inversion::Inversion;
+pub use spatial::{Spatial, Spine};
 
 use super::{
     composition::{circle, insert, insert_at, line, mount, offset_circle, path, polygon, score},

@@ -31,19 +31,32 @@ impl Skeleton {
 /// Check the declared spatial requirements and sampled views for this use.
 /// Loading an archive alone does not perform candidate selection.
 pub fn inspect(score: &Formation) -> Result<Skeleton, &'static str> {
-    inspect_with(score, |_, _| {})
+    inspect_with(score, None, |_, _| {})
 }
 
 pub(super) fn inspect_with(
     score: &Formation,
+    spatial: Option<super::Spatial>,
     mut on_conflict: impl FnMut(&Conflict, &crate::Pose),
 ) -> Result<Skeleton, &'static str> {
-    let pose = score.initial_pose();
-    let mut view = |p: &crate::Pose| check_with(p, &mut on_conflict);
-    if score.playback() == Playback::Static {
-        view(&pose)?;
+    let mut pose = score.initial_pose();
+    if let Some(request) = spatial {
+        for yaw in request.angles() {
+            pose.yaw = yaw;
+            check_with(&pose, &mut on_conflict)?;
+            if let Err(missing) = readable(&pose, Camera::new(&pose, POSTER_SIZE)) {
+                let mut hit = Conflict::default();
+                hit.seats.push((missing.path[0].index, None));
+                hit.parents
+                    .extend(missing.path[1..].iter().map(|m| m.index));
+                on_conflict(&hit, &pose);
+                return Err("composition below detail threshold");
+            }
+        }
+    } else if score.playback() == Playback::Static {
+        check_with(&pose, on_conflict)?;
     } else {
-        lunar_views(score, view)?;
+        lunar_views(score, |p| check_with(p, &mut on_conflict))?;
     }
     // The signature annotates an admitted composition. Use evaluated geometry
     // so parent transforms and depth survive independently of storage order.
@@ -480,7 +493,20 @@ pub(super) fn visit_bridges(
                     seats
                 };
                 if let Some([a, b]) = cam.beam_span(link.start, link.end, rim) {
-                    if required {
+                    if let rig::Rim::Sockets(radii) = rim {
+                        // A physical socket must land on material, not in the bore.
+                        let first = pose.formation.chains().count();
+                        for (seat, radius) in sockets.into_iter().zip(radii) {
+                            if let Some(i) = seat.and_then(|i| i.checked_sub(first))
+                                && let Some(inner) = pose.formation.children()[i].face.bore()
+                                && radius < inner
+                            {
+                                return Err(BridgeFailure {
+                                    blocker: Some(i),
+                                    ..failure("socket inside bore")
+                                });
+                            }
+                        }
                         let screen = |p| {
                             let v = cam.clip(p);
                             v.xy() / v.w
@@ -489,7 +515,7 @@ pub(super) fn visit_bridges(
                         if (screen(b) - screen(a)).dot(axis) <= 0. {
                             return Err(failure("reversed socket beam"));
                         }
-                        let seats = &pose.satellites[pose.formation.chains().count()..];
+                        let seats = &pose.satellites[first..];
                         for (i, (child, &plate)) in
                             pose.formation.children().iter().zip(seats).enumerate()
                         {

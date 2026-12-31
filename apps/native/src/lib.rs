@@ -146,6 +146,7 @@ pub async fn sample_batch_with(
 
 pub enum Sampling<'a> {
     Free,
+    Spatial(draw::Spatial),
     Cast,
     Composition(&'a draw::Composition),
     Intent(draw::Intent),
@@ -172,6 +173,7 @@ pub async fn export_samples(
     let mut renderer = Renderer::new(load(root)?, None, POSTER_SIZE).await?;
     let mut out = root.join("samples");
     match mode {
+        Sampling::Spatial(_) => out.push("spatial"),
         Sampling::Cast => out.push("cast"),
         Sampling::Intent(_) => out.push("intent"),
         Sampling::DirectV1(_) => out.push("direct_v1"),
@@ -192,6 +194,13 @@ pub async fn export_samples(
         };
         let result = match mode {
             Sampling::Free => draw::Source::Free(playback).select(seed, variant, log.as_mut()),
+            Sampling::Spatial(request) => {
+                fs::write(
+                    dir.join("spatial.json"),
+                    serde_json::to_vec_pretty(&request)?,
+                )?;
+                draw::Source::Spatial(request).select(seed, variant, log.as_mut())
+            }
             Sampling::Cast => draw::Source::Free(playback)
                 .select_cast(seed, variant, log.as_mut())
                 .and_then(|selection| {

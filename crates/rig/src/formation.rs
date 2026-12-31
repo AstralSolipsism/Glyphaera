@@ -64,6 +64,8 @@ pub struct Formation(pub(super) Arc<Layout>);
 pub(super) struct Layout {
     #[serde(default)]
     pub playback: Playback,
+    /// Static assets can pin their opening view. Older scores follow the clock.
+    pub yaw_deg: Option<f32>,
     #[serde(deserialize_with = "channel")]
     pub tilt_deg: [f32; 4],
     #[serde(deserialize_with = "channel")]
@@ -677,6 +679,11 @@ impl Formation {
     fn resolve(mut data: Layout, optional: &[String]) -> Result<Option<Self>> {
         let satellites = ["tip", "eye", "west", "island", "glass"];
         ensure!(!data.rings.is_empty(), "missing lunar ring");
+        ensure!(
+            data.yaw_deg
+                .is_none_or(|yaw| data.playback == Playback::Static && yaw.is_finite()),
+            "expected a finite static yaw"
+        );
         ensure!(
             data.satellites.len() <= satellites.len()
                 && data.bands.len() <= 4
