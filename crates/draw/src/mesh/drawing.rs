@@ -11,6 +11,15 @@ const REVERSE: f32 = 22.;
 const CARVED: f32 = 23.;
 const TRACK: f32 = 24.;
 pub(crate) const BORDER_SCALE: f32 = 0.8;
+
+pub(crate) fn interior(radius: f32, border: bool) -> f32 {
+    if border {
+        radius * BORDER_SCALE
+    } else {
+        radius
+    }
+}
+
 // Full script height and clearance through the longest graduation.
 const RIM_HEIGHT: f32 = 0.062;
 const RIM_MARGIN: f32 = 2.2;
@@ -22,6 +31,28 @@ const LOBE_STEPS: usize = 48;
 const BORDER_SLOT: f32 = 0.125;
 pub(crate) const MIN_SEAL_PX: f32 = 8.;
 
+// Only animated drawings sample channels and a clock. A printed drawing
+// takes its authored values directly, with no scene or pose to construct.
+#[derive(Clone, Copy)]
+struct Input<'a>(Option<&'a Pose>);
+
+impl<'a> From<&'a Pose> for Input<'a> {
+    fn from(pose: &'a Pose) -> Self {
+        Self(Some(pose))
+    }
+}
+
+impl Input<'_> {
+    fn radius(self, values: [f32; 4]) -> f32 {
+        self.0.map_or(values[0], |pose| pose.radius(values))
+    }
+
+    fn value(self, values: [f32; 4]) -> f32 {
+        self.0
+            .map_or(values[0], |pose| pose.layout.dot(values.into()))
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Disk {
     center: Vec2,
@@ -29,11 +60,11 @@ struct Disk {
 }
 
 impl Disk {
-    fn sample(c: &Circle, pose: &Pose) -> Self {
-        let mix = |v: [f32; 4]| pose.layout.dot(v.into());
+    fn sample<'a>(c: &Circle, input: impl Into<Input<'a>>) -> Self {
+        let input = input.into();
         Self {
-            center: Vec2::new(mix(c.x), mix(c.y)),
-            radius: pose.radius(c.radius),
+            center: Vec2::new(input.value(c.x), input.value(c.y)),
+            radius: input.radius(c.radius),
         }
     }
 
@@ -69,10 +100,11 @@ impl Area {
             .collect()
     }
 
-    fn sample(region: &rig::Region, pose: &Pose) -> Self {
+    fn sample<'a>(region: &rig::Region, input: impl Into<Input<'a>>) -> Self {
+        let input = input.into();
         Self {
-            outer: Disk::sample(&region.outer, pose),
-            cut: region.cut.as_ref().map(|c| Disk::sample(c, pose)),
+            outer: Disk::sample(&region.outer, input),
+            cut: region.cut.as_ref().map(|c| Disk::sample(c, input)),
         }
     }
 
@@ -114,6 +146,74 @@ impl Area {
     }
 }
 
+// Inspect the actual 2D chords, not a projected bounding sphere. Nothing
+// here checks the distance between independent paths or stacked layers.
+pub(crate) fn validate_planar(
+    drawing: &Drawing,
+    radius: f32,
+    center: Vec2,
+    half: Vec2,
+) -> anyhow::Result<()> {
+    use anyhow::ensure;
+    drawing.validate()?;
+    super::validate_drawing(drawing)?;
+    ensure!(
+        drawing.sockets.is_empty() && !drawing.wireframe,
+        "expected planar ink"
+    );
+    if drawing.border {
+        ensure!(
+            radius + 1. <= (half - center.abs()).min_element(),
+            "clipped border"
+        );
+    }
+    let pixels = interior(radius, drawing.border);
+    let fits = |p: Vec2, pad: f32| {
+        ((center + p * pixels).abs() + Vec2::splat(pad))
+            .cmple(half)
+            .all()
+    };
+    for region in &drawing.regions {
+        let area = Area::sample(region, Input(None));
+        ensure!(
+            fits(area.outer.center, area.outer.radius * pixels + 1.),
+            "clipped region"
+        );
+        let seats = area.seats(region.seals.len());
+        ensure!(
+            seats.len() == region.seals.len()
+                && seats.iter().all(|s| s.radius * pixels > MIN_SEAL_PX),
+            "seal does not fit region"
+        );
+    }
+    for (i, path) in drawing.paths.iter().enumerate() {
+        let stroke = Stroke::sample(path, Input(None));
+        ensure!(
+            stroke.segments().next().is_some()
+                && stroke
+                    .edges
+                    .iter()
+                    .flatten()
+                    .all(|&p| fits(p, path.width * 0.5 + 0.5))
+                && stroke
+                    .anchors
+                    .iter()
+                    .all(|s| fits(s.center, s.radius * pixels + 1.)),
+            "empty or clipped stroke {i}"
+        );
+        if let Some(w) = &path.weave {
+            ensure!(
+                w.gap * pixels > 0.5 * path.width.max(drawing.paths[w.with].width),
+                "closed underpass at stroke {i}"
+            );
+        }
+        if let Shape::Knot { gap, .. } = path.shape {
+            ensure!(gap * pixels > 0.5 * path.width, "closed knot at stroke {i}");
+        }
+    }
+    Ok(())
+}
+
 // Reserve complete seats on the broad side. A shorter row reflows around
 // the pole, so test its actual footprints against the same projected rails.
 pub(crate) fn seal_count(
@@ -127,6 +227,14 @@ pub(crate) fn seal_count(
     let pixels = camera.mounted(d).pixel_radius(size);
     let area = Area::sample(region, pose);
     let clear = clearance(camera, size, pose, d, false, parent);
+    fit_seals(area, pixels, clear)
+}
+
+pub(crate) fn planar_seal_count(region: &rig::Region, pixels: f32) -> usize {
+    fit_seals(Area::sample(region, Input(None)), pixels, |_, _| 1.)
+}
+
+fn fit_seals(area: Area, pixels: f32, clear: impl Fn(Vec2, f32) -> f32) -> usize {
     (1..=4)
         .rev()
         .find(|&n| {
@@ -192,7 +300,8 @@ struct Stroke {
 }
 
 impl Stroke {
-    fn trace(drawing: &Drawing, pose: &Pose, pixels: f32) -> Vec<Self> {
+    fn trace<'a>(drawing: &Drawing, input: impl Into<Input<'a>>, pixels: f32) -> Vec<Self> {
+        let input = input.into();
         let mut strokes: Vec<_> = drawing
             .paths
             .iter()
@@ -203,7 +312,7 @@ impl Stroke {
                 } else {
                     Self {
                         weight,
-                        ..Self::sample(p, pose)
+                        ..Self::sample(p, input)
                     }
                 }
             })
@@ -219,9 +328,10 @@ impl Stroke {
         strokes
     }
 
-    fn sample(path: &Path, pose: &Pose) -> Self {
-        let scale = pose.radius(path.scale);
-        let degrees = pose.layout.dot(path.angle_deg.into());
+    fn sample<'a>(path: &Path, input: impl Into<Input<'a>>) -> Self {
+        let input = input.into();
+        let scale = input.radius(path.scale);
+        let degrees = input.value(path.angle_deg);
         let angle = degrees.to_radians();
         let mut anchors = Vec::new();
         let mut edges = Vec::new();
@@ -260,7 +370,7 @@ impl Stroke {
                 }
             }
             Shape::Knot { lobes, inner, .. } => {
-                let inner = pose.radius(*inner);
+                let inner = input.radius(*inner);
                 let n = *lobes as usize * LOBE_STEPS;
                 closed(n, &|i| {
                     let wave = (TAU * (i % LOBE_STEPS) as f32 / LOBE_STEPS as f32).sin();
@@ -279,7 +389,7 @@ impl Stroke {
                 let (a, b) = (*driver as f32, *follower as f32);
                 let module = scale * 2. / (a + b);
                 let axis = polar(angle, module * 0.5);
-                let turn = pose.seconds * speed;
+                let turn = input.0.map_or(0., |pose| pose.seconds * speed);
                 // At the pitch point a tooth faces a half-step (slot).
                 for (center, teeth, phase) in [
                     (-axis * b, *driver, turn),
@@ -616,7 +726,7 @@ fn clearance(
             let rig::Motif::Drawing(frame) = motif else {
                 continue;
             };
-            let radius = ring.radius * if frame.border { BORDER_SCALE } else { 1. };
+            let radius = interior(ring.radius, frame.border);
             for path in &frame.paths {
                 if !matches!(path.shape, Shape::Polygon { opening, .. } if opening > 0.) {
                     continue;
@@ -816,7 +926,7 @@ impl Pen<'_> {
     fn edging(
         &mut self,
         d: Disc,
-        pose: &Pose,
+        pose: Option<&Pose>,
         strokes: &[Stroke],
         drawing: &Drawing,
         pixels: f32,
@@ -825,7 +935,7 @@ impl Pen<'_> {
         if drawing.edging.is_none() && !drawing.paths.iter().any(|p| p.seal.is_some()) {
             return;
         }
-        let clear = clearance(self.camera, self.size, pose, d, false, self.parent);
+        let clear = self.clearance(pose, d, false);
         for (path, stroke) in drawing.paths.iter().zip(strokes) {
             if let Some(key) = drawing.engraving(path)
                 && let Shape::Star { center, .. } = path.shape
@@ -937,7 +1047,9 @@ impl Pen<'_> {
                 stroke.rim(|length, height, at| band(key, true, stroke.weight, length, height, at));
             }
         }
-        let Some(key) = &drawing.edging else { return };
+        let (Some(key), Some(pose)) = (&drawing.edging, pose) else {
+            return;
+        };
         for rule in pose.formation.relations() {
             match rule {
                 rig::Relation::OnArc {
@@ -1002,10 +1114,21 @@ impl Pen<'_> {
         }
     }
 
+    // Planar overlap is controlled by masks and paint order alone.
+    fn clearance(
+        &self,
+        pose: Option<&Pose>,
+        d: Disc,
+        corners: bool,
+    ) -> impl Fn(Vec2, f32) -> f32 + use<> {
+        let mask = pose.map(|p| clearance(self.camera, self.size, p, d, corners, self.parent));
+        move |point, radius| mask.as_ref().map_or(1., |clear| clear(point, radius))
+    }
+
     fn channel(
         &mut self,
         mut d: Disc,
-        pose: &Pose,
+        pose: Option<&Pose>,
         outer: f32,
         ticks: f32,
         slot: f32,
@@ -1016,7 +1139,7 @@ impl Pen<'_> {
         let width = slot / outer;
         let radius = 1. - ticks / outer - width * 0.5;
         let pixels = self.camera.mounted(d).pixel_radius(self.size);
-        let clear = clearance(self.camera, self.size, pose, d, true, self.parent);
+        let clear = self.clearance(pose, d, true);
         // Withdraw whole glyphs before the opaque cut reaches their strokes.
         let clear = |p, pad: f32| {
             sockets.iter().fold(clear(p, pad), |a, socket| {
@@ -1105,15 +1228,24 @@ impl Pen<'_> {
         );
     }
 
-    pub(super) fn drawing(&mut self, mut d: Disc, drawing: &Drawing, pose: &Pose) {
-        let sockets: Vec<_> = pose.sockets(d, drawing).collect();
-        let holes = hinges(pose, d);
+    pub(super) fn drawing(
+        &mut self,
+        mut d: Disc,
+        drawing: &Drawing,
+        pose: Option<&Pose>,
+        wire: bool,
+    ) {
+        let sockets: Vec<_> = pose
+            .into_iter()
+            .flat_map(|p| p.sockets(d, drawing))
+            .collect();
+        let holes = pose.map_or_else(Vec::new, |p| hinges(p, d));
         let mut pixels = self.camera.mounted(d).pixel_radius(self.size);
-        let assemble = self.assembled && self.style.is_some() && !drawing.wireframe;
+        let assemble = self.assembled && self.style.is_some() && !wire;
         if drawing.border {
             if assemble {
                 self.channel(d, pose, 0.99, 0.055, BORDER_SLOT, &sockets);
-            } else if !drawing.wireframe && pixels > 80. {
+            } else if !wire && pixels > 80. {
                 let border = detail_weight(pixels, 80.);
                 match self.style {
                     Some(rig::Style::Frost) => {
@@ -1142,12 +1274,15 @@ impl Pen<'_> {
         let areas: Vec<_> = drawing
             .regions
             .iter()
-            .map(|r| Area::sample(r, pose))
+            .map(|r| Area::sample(r, Input(pose)))
             .collect();
-        if assemble && let Some([outer, ticks, slot]) = rail_channel(drawing, &areas) {
+        if assemble
+            && pose.is_some()
+            && let Some([outer, ticks, slot]) = rail_channel(drawing, &areas)
+        {
             self.channel(Disc { spin: 0., ..d }, pose, outer, ticks, slot, &sockets);
         }
-        let strokes = Stroke::trace(drawing, pose, pixels);
+        let strokes = Stroke::trace(drawing, Input(pose), pixels);
         if assemble {
             self.edging(d, pose, &strokes, drawing, pixels, &holes);
         }
@@ -1156,16 +1291,21 @@ impl Pen<'_> {
         for (stroke, path) in strokes.iter().zip(&drawing.paths) {
             self.visibility = visibility.scaled(stroke.weight);
             let masks = Area::masks(path, &areas, &holes);
-            let width = stroke_width(path, pixels, self.style.is_some() && !drawing.wireframe);
+            let width = stroke_width(
+                path,
+                pixels,
+                pose.is_some() && self.style.is_some() && !wire,
+            );
             stroke.visible(&masks, |a, b| {
                 // Cover the subpixel wedges between consecutive chords of a curve.
-                let fringe = if !matches!(
-                    path.shape,
-                    Shape::Ticks { .. }
-                        | Shape::Fold(_)
-                        | Shape::Polygon { .. }
-                        | Shape::Star { .. }
-                ) {
+                let fringe = if pose.is_some()
+                    && !matches!(
+                        path.shape,
+                        Shape::Ticks { .. }
+                            | Shape::Fold(_)
+                            | Shape::Polygon { .. }
+                            | Shape::Star { .. }
+                    ) {
                     (b - a).normalize_or_zero() / (d.radius * self.size.y)
                 } else {
                     Vec2::ZERO
@@ -1176,7 +1316,7 @@ impl Pen<'_> {
                 && let Shape::Polygon { opening, sides, .. } = path.shape
                 && opening > 0.
             {
-                let clear = clearance(self.camera, self.size, pose, d, false, self.parent);
+                let clear = self.clearance(pose, d, false);
                 // Keep the open edge free. Point each ornament along the bisector.
                 for &[tip, _] in stroke.edges.iter().skip(1) {
                     let size = tip.length() * (PI / sides as f32).sin() * 0.14;
@@ -1194,7 +1334,7 @@ impl Pen<'_> {
             }
             for &anchor in &stroke.anchors {
                 self.area(d, anchor, None, 0., false);
-                if !drawing.wireframe {
+                if !wire {
                     let axis = anchor.center.to_angle();
                     if self.style == Some(rig::Style::Amber)
                         && matches!(path.shape, Shape::Gears { .. })
@@ -1232,13 +1372,14 @@ impl Pen<'_> {
                 d,
                 area.outer,
                 area.cut,
-                if drawing.wireframe { 0. } else { region.fill },
-                region.reverse && !drawing.wireframe,
+                if wire { 0. } else { region.fill },
+                region.reverse && !wire,
             );
+            if region.seals.is_empty() || (pose.is_none() && wire) {
+                continue;
+            }
             let seats = area.seats(region.seals.len());
-            let mask = (assemble && !seats.is_empty())
-                .then(|| clearance(self.camera, self.size, pose, d, false, self.parent));
-            let opacity = |p, r| mask.as_ref().map_or(1., |clear| clear(p, r));
+            let opacity = self.clearance(pose.filter(|_| assemble), d, false);
             if assemble
                 && region.reverse
                 && let Some(hole) = area.cut
@@ -1271,7 +1412,7 @@ impl Pen<'_> {
                 } else {
                     1.
                 };
-                if drawing.wireframe || weight == 0. {
+                if wire || weight == 0. {
                     continue;
                 }
                 let center = seat.center * d.radius;

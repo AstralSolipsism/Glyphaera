@@ -20,6 +20,22 @@ impl Renderer {
     pub async fn new(
         pack: Pack,
         target: Option<gpu::SurfaceTarget<'static>>,
+        size: [u32; 2],
+    ) -> Result<Self> {
+        Self::from_atlas(pack.atlas, target, size).await
+    }
+
+    /// Open the same artwork without loading a scene or a formation.
+    pub async fn planar(json: &[u8], png: &[u8], size: [u32; 2]) -> Result<Self> {
+        crate::Planar::check_size(size)?;
+        let atlas = atlas::Atlas::open(json, png)?;
+        crate::mesh::validate_catalog(&atlas.sprites)?;
+        Self::from_atlas(atlas, None, size).await
+    }
+
+    async fn from_atlas(
+        atlas: atlas::Atlas,
+        target: Option<gpu::SurfaceTarget<'static>>,
         [w, h]: [u32; 2],
     ) -> Result<Self> {
         let instance = gpu::Instance::default();
@@ -30,10 +46,13 @@ impl Renderer {
                 ..Default::default()
             })
             .await?;
+        let limits = gpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits());
+        if w.max(h) > limits.max_texture_dimension_2d {
+            bail!("target {w}x{h} exceeds adapter limit");
+        }
         let (device, queue) = adapter
             .request_device(&gpu::DeviceDescriptor {
-                required_limits: gpu::Limits::downlevel_webgl2_defaults()
-                    .using_resolution(adapter.limits()),
+                required_limits: limits,
                 ..Default::default()
             })
             .await?;
@@ -90,7 +109,7 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
-        let pixels = pack.atlas.pixels;
+        let pixels = atlas.pixels;
         let texture = device.create_texture_with_data(
             &queue,
             &gpu::TextureDescriptor {
@@ -139,7 +158,7 @@ impl Renderer {
             queue,
             pipeline,
             bind,
-            batch: Batch::new(pack.atlas.sprites),
+            batch: Batch::new(atlas.sprites),
             vertices,
             screen,
         })
@@ -171,9 +190,25 @@ impl Renderer {
     }
 
     pub fn paint(&mut self, pose: &Pose, size: [u32; 2], view: &gpu::TextureView) {
+        self.render(size, view, self.batch.ink_only, |batch| {
+            batch.build(pose, size)
+        });
+    }
+
+    /// Print into a target of the saved pixel size without emission or bloom.
+    pub fn paint_planar(&mut self, asset: &crate::Planar, wire: bool, view: &gpu::TextureView) {
+        self.render(asset.size(), view, true, |batch| batch.planar(asset, wire));
+    }
+
+    fn render(
+        &mut self,
+        size: [u32; 2],
+        view: &gpu::TextureView,
+        ink_only: bool,
+        build: impl FnOnce(&mut Batch) -> &[Vertex],
+    ) {
         self.bloom.resize(&self.device, size);
-        let ink_only = self.batch.ink_only;
-        let vertices = self.batch.build(pose, size);
+        let vertices = build(&mut self.batch);
         let bytes = bytemuck::cast_slice(vertices);
         if self.vertices.size() < bytes.len() as u64 {
             self.vertices = buffer(&self.device, bytes.len().next_power_of_two() as u64);

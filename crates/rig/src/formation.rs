@@ -119,7 +119,7 @@ pub enum Style {
 }
 
 /// All coordinates are in the spinning mount's local plane, in units of its radius.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Drawing {
     #[serde(default)]
@@ -140,7 +140,7 @@ pub struct Drawing {
     pub paths: Vec<Path>,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Circle {
     #[serde(default, deserialize_with = "channel")]
@@ -151,7 +151,7 @@ pub struct Circle {
     pub radius: [f32; 4],
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Region {
     /// Minimum projected radius of the containing drawing for this detail.
@@ -167,7 +167,7 @@ pub struct Region {
     pub seals: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Path {
     /// This outer fold or star centre can carry an impression.
@@ -189,7 +189,7 @@ pub struct Path {
     pub weave: Option<Weave>,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
 pub enum Shape {
     Polygon {
@@ -250,7 +250,7 @@ pub enum Shape {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Weave {
     pub with: usize,
@@ -280,7 +280,7 @@ impl Drawing {
             .or(self.edging.as_deref().filter(|_| path.engrave))
     }
 
-    fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         ensure!(
             !self.regions.is_empty() || !self.paths.is_empty(),
             "empty drawing"

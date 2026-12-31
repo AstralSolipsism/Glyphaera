@@ -33,6 +33,7 @@ const BEAM = 21.;
 const REVERSE = 22.;
 const CARVED = 23.;
 const TRACK = 24.;
+const ROUND = 25.;
 const ICE = vec3f(0.17,0.56,1.);
 const GOLD = vec3f(1.,0.54,0.13);
 
@@ -148,6 +149,10 @@ fn shade(in:Fragment) -> vec4f {
     if q.x < 0.5 {
         emission = mix(ICE,GOLD,q.w)*q.z;
         return vec4f(silver,weight*stroke(p.y,q.y,1.));
+    }
+    if q.x == ROUND {
+        let d = length(vec2f(max(abs(p.x)-q.z,0.),p.y));
+        return vec4f(silver,weight*stroke(d,q.y,1.));
     }
     if q.x == BEAM {
         return vec4f(DARK,in.ink.a);

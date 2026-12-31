@@ -16,7 +16,8 @@ mod routes;
 mod styles;
 
 pub(crate) use drawing::{
-    BORDER_SCALE, Ink, MIN_SEAL_PX, RIM_DEPTH, RIM_LENGTH, edges, seal_count,
+    BORDER_SCALE, Ink, MIN_SEAL_PX, RIM_DEPTH, RIM_LENGTH, edges, interior, planar_seal_count,
+    seal_count, validate_planar,
 };
 
 // The enclosing plate and the index of the mount occupied by this view.
@@ -97,6 +98,7 @@ const CORONA: f32 = 12.;
 const CREST: f32 = 13.;
 const PLATE: f32 = 20.;
 const BEAM: f32 = 21.;
+const ROUND: f32 = 25.;
 
 fn lace_sectors(span: f32) -> Option<u32> {
     [4, 6]
@@ -112,7 +114,7 @@ fn lace_tiles_a_full_turn() {
     assert_eq!(lace_sectors(94_f32.to_radians()), None);
 }
 
-pub fn validate(sprites: &Sprites, formation: &rig::Formation) -> Result<()> {
+pub fn validate_catalog(sprites: &Sprites) -> Result<()> {
     for key in LETTERS.into_iter().chain(RUNES) {
         ensure!(
             sprites.get(key).is_some_and(
@@ -157,24 +159,29 @@ pub fn validate(sprites: &Sprites, formation: &rig::Formation) -> Result<()> {
             "missing engraving {key}"
         );
     }
-    validate_roles(formation)
+    Ok(())
 }
 
-fn validate_roles(formation: &rig::Formation) -> Result<()> {
+pub fn validate_drawing(drawing: &rig::Drawing) -> Result<()> {
+    for key in drawing
+        .edging
+        .iter()
+        .chain(drawing.paths.iter().flat_map(|p| &p.seal))
+        .chain(drawing.regions.iter().flat_map(|r| &r.seals))
+    {
+        ensure!(SEALS.contains(&key.as_str()), "not a seal: {key}");
+    }
+    Ok(())
+}
+
+pub fn validate_roles(formation: &rig::Formation) -> Result<()> {
     for local in formation.definitions() {
         validate_roles(local)?;
     }
     // Each role reuses the same validated atlas catalog as the score.
     for motif in formation.motifs() {
         if let Motif::Drawing(drawing) = motif {
-            for key in drawing
-                .edging
-                .iter()
-                .chain(drawing.paths.iter().flat_map(|p| &p.seal))
-                .chain(drawing.regions.iter().flat_map(|r| &r.seals))
-            {
-                ensure!(SEALS.contains(&key.as_str()), "not a seal: {key}");
-            }
+            validate_drawing(drawing)?;
         }
         if let Motif::Slice(key) = motif {
             ensure!(LACE.contains(&key.as_str()), "not a lace slice: {key}");
@@ -443,28 +450,89 @@ impl Batch {
         let View {
             pose, camera, base, ..
         } = view;
+        let bias = self.planes[base + pose.rings.len() - 1].bias;
         Pen {
             assembled: view.assembled,
             parent: view.parent.filter(|_| view.assembled),
             visibility: view.visibility,
-            ink_only: self.ink_only,
             base,
-            camera,
-            bias: self.planes[base + pose.rings.len() - 1].bias,
+            bias,
             globe: pose.layout.z.clamp(0., 1.),
             full: pose.crests[3],
             seconds: pose.seconds,
-            style: None,
             silver: pose.silver,
-            intensity: 1.,
             accent: pose.accent,
             sweep: pose.sweep,
             turns: pose.light_turn,
-            size: Vec2::new(size[0] as f32, size[1] as f32),
+            ..self.brush(camera, size)
+        }
+    }
+
+    fn brush(&mut self, camera: Camera, size: [u32; 2]) -> Pen<'_> {
+        Pen {
+            assembled: true,
+            parent: None,
+            visibility: Visibility::FULL,
+            ink_only: self.ink_only,
+            base: 0,
+            camera,
+            bias: 0.,
+            globe: 0.,
+            full: 0.,
+            seconds: 0.,
+            style: None,
+            silver: Vec3::ONE,
+            intensity: 1.,
+            accent: Vec3::ZERO,
+            sweep: 0.,
+            turns: 0.,
+            size: Vec2::from(size.map(|n| n as f32)),
             planes: &mut self.planes,
             layers: &mut self.layers,
             sprites: &self.sprites,
         }
+    }
+
+    pub fn planar(&mut self, asset: &crate::Planar, wire: bool) -> &[Vertex] {
+        // One paint list, in document order. No spatial partitions or depth sort.
+        self.planes.clear();
+        self.layers.resize_with(1, Vec::new);
+        self.layers[0].clear();
+        let size = asset.size();
+        let mut pen = self.brush(Camera::pixels(size), size);
+        pen.ink_only = true;
+        if !wire {
+            pen.palette(asset.style());
+        }
+        for layer in asset.layers() {
+            let d = Disc {
+                center: Vec2::from(layer.center).extend(0.),
+                rotation: bevy::math::Quat::IDENTITY,
+                radius: layer.radius,
+                spin: 0.,
+                opacity: 1.,
+            };
+            if layer.cover {
+                pen.dial(d, [PLATE, 0., 0., 0.]);
+            }
+            if !wire && let Some(detail) = &layer.detail {
+                pen.intensity = detail.intensity.unwrap_or(1.);
+                pen.drawing(
+                    Disc {
+                        radius: interior(d.radius, layer.drawing.border),
+                        ..d
+                    },
+                    detail,
+                    None,
+                    false,
+                );
+            }
+            pen.intensity = layer.drawing.intensity.unwrap_or(1.);
+            pen.drawing(d, &layer.drawing, None, wire);
+        }
+        self.vertices.clear();
+        self.vertices.append(&mut self.layers[0]);
+        &self.vertices
     }
 
     pub fn build(&mut self, pose: &Pose, size: [u32; 2]) -> &[Vertex] {
@@ -490,11 +558,7 @@ impl Batch {
             && !wire
             && let Some(style) = pose.formation.style()
         {
-            pen.style = Some(style);
-            pen.silver = match style {
-                rig::Style::Amber => Vec3::new(1., 0.73, 0.39),
-                rig::Style::Frost => Vec3::new(0.55, 0.88, 1.),
-            };
+            pen.palette(style);
         }
         if vines {
             pen.vine(pose, 0);
@@ -512,7 +576,7 @@ impl Batch {
                     if !drawing.wireframe {
                         pen.intensity = drawing.intensity.unwrap_or(1.);
                     }
-                    pen.drawing(d, drawing, pose);
+                    pen.drawing(d, drawing, Some(pose), drawing.wireframe);
                     pen.intensity = 1.;
                 }
                 Motif::Spokes => pen.spokes(d),
@@ -888,6 +952,14 @@ fn wide_stroke_reaches_zero_coverage_inside_quad() {
 }
 
 impl Pen<'_> {
+    fn palette(&mut self, style: rig::Style) {
+        self.style = Some(style);
+        self.silver = match style {
+            rig::Style::Amber => Vec3::new(1., 0.73, 0.39),
+            rig::Style::Frost => Vec3::new(0.55, 0.88, 1.),
+        };
+    }
+
     fn emit(
         &mut self,
         anchors: [Vec4; 4],
@@ -1028,6 +1100,27 @@ impl Pen<'_> {
         let side = (delta.normalize_or_zero().perp() * (2. * half) / self.size)
             .extend(0.)
             .extend(0.);
+        // In pixel space a round cap closes sharp joins without a miter
+        // extending past the measured contour. No perspective interpolation.
+        if self.planes.is_empty() {
+            let along = (delta.normalize_or_zero() * (2. * half) / self.size)
+                .extend(0.)
+                .extend(0.);
+            let end = delta.length() * 0.25;
+            self.emit(
+                [a, b, b, a],
+                [
+                    a - along + side,
+                    b + along + side,
+                    b + along - side,
+                    a - along - side,
+                ],
+                [-end - half, -half, end + half, half],
+                alpha,
+                [ROUND, width, end, 0.],
+            );
+            return;
+        }
         // Sort by the centerline. The antialiasing fringe has no depth
         // of its own, even on a disc viewed edge-on.
         self.emit(

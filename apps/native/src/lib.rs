@@ -42,7 +42,20 @@ fn replay_with(index: &[u8], release: &str, formation: &Formation) -> Result<Vec
 }
 
 pub fn capture(renderer: &mut Renderer, pose: &Pose, size: [u32; 2]) -> Result<RgbaImage> {
-    let [width, height] = size;
+    capture_with(renderer, size, |r, view| r.paint(pose, size, view))
+}
+
+fn capture_with(
+    renderer: &mut Renderer,
+    [width, height]: [u32; 2],
+    paint: impl FnOnce(&mut Renderer, &wgpu::TextureView),
+) -> Result<RgbaImage> {
+    let pitch = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let bytes = u64::from(pitch) * u64::from(height);
+    anyhow::ensure!(
+        bytes <= renderer.device.limits().max_buffer_size,
+        "target exceeds readback limit"
+    );
     let extent = wgpu::Extent3d {
         width,
         height,
@@ -58,11 +71,10 @@ pub fn capture(renderer: &mut Renderer, pose: &Pose, size: [u32; 2]) -> Result<R
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
-    renderer.paint(pose, size, &texture.create_view(&Default::default()));
-    let pitch = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    paint(renderer, &texture.create_view(&Default::default()));
     let buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
-        size: u64::from(pitch * height),
+        size: bytes,
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
@@ -170,11 +182,7 @@ pub async fn export_samples(
     let mut selected = Vec::new();
     let mut failed = 0;
     for seed in seeds {
-        let dir = out.join(match variant {
-            Some(index) => format!("{seed}-{index}"),
-            None => seed.to_string(),
-        });
-        fs::create_dir(&dir).with_context(|| format!("creating sample {}", dir.display()))?;
+        let dir = sample_dir(&out, seed, variant)?;
         let mut log = diagnostics.then(draw::DecisionLog::default);
         let write_log = |log: Option<draw::DecisionLog>| -> Result<()> {
             if let Some(log) = log {
@@ -254,11 +262,91 @@ pub async fn export_samples(
             selected.push((seed, sample.skeleton));
         }
     }
+    check_batch(failed)
+}
+
+fn check_batch(failed: usize) -> Result<()> {
     anyhow::ensure!(
         failed == 0,
         "{failed} seeds failed, see failure.txt in their directories"
     );
     Ok(())
+}
+
+fn sample_dir(out: &Path, seed: u64, variant: Option<usize>) -> Result<std::path::PathBuf> {
+    let dir = out.join(match variant {
+        Some(index) => format!("{seed}-{index}"),
+        None => seed.to_string(),
+    });
+    fs::create_dir(&dir).with_context(|| format!("creating sample {}", dir.display()))?;
+    Ok(dir)
+}
+
+async fn print_renderer(root: &Path, size: [u32; 2]) -> Result<Renderer> {
+    Renderer::planar(
+        &fs::read(root.join("atlas.json"))?,
+        &fs::read(root.join("atlas.png"))?,
+        size,
+    )
+    .await
+}
+
+fn print_pair(dir: &Path, renderer: &mut Renderer, print: &draw::Planar) -> Result<()> {
+    for (name, wire) in [("planar.png", false), ("wire.png", true)] {
+        capture_with(renderer, print.size(), |r, view| {
+            r.paint_planar(print, wire, view)
+        })?
+        .save(dir.join(name))?;
+    }
+    Ok(())
+}
+
+pub async fn export_planar(root: &Path, file: &Path) -> Result<()> {
+    let print = draw::Planar::parse(&fs::read(file)?)?;
+    let mut renderer = print_renderer(root, print.size()).await?;
+    print_pair(file.parent().unwrap(), &mut renderer, &print)
+}
+
+pub async fn planar_samples(
+    root: &Path,
+    seeds: std::ops::RangeInclusive<u64>,
+    size: [u32; 2],
+    variant: Option<usize>,
+    plan: Option<&draw::PlanarPlan>,
+) -> Result<()> {
+    let mut renderer = print_renderer(root, size).await?;
+    let out = root.join("samples/planar");
+    fs::create_dir_all(&out)?;
+    let mut failed = 0;
+    for seed in seeds {
+        let dir = sample_dir(&out, seed, variant)?;
+        if let Some(plan) = plan {
+            fs::write(
+                dir.join("composition.json"),
+                serde_json::to_vec_pretty(plan)?,
+            )?;
+        }
+        let pick = match draw::Planar::select(seed, size, variant, plan) {
+            Ok(pick) => pick,
+            Err(error) => {
+                fs::write(dir.join("failure.txt"), format!("{error:#}"))?;
+                failed += 1;
+                continue;
+            }
+        };
+        let report = json!({"seed":seed,"size":size,"variant":variant,"candidate":pick.winner.index(),
+            "attempts":pick.trials.len(),"trials":pick.trials});
+        fs::write(
+            dir.join("quality.json"),
+            serde_json::to_vec_pretty(&report)?,
+        )?;
+        fs::write(
+            dir.join("planar.json"),
+            serde_json::to_vec_pretty(&pick.winner)?,
+        )?;
+        print_pair(&dir, &mut renderer, &pick.winner)?;
+    }
+    check_batch(failed)
 }
 
 fn write_exploration(

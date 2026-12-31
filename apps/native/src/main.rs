@@ -205,7 +205,7 @@ fn variant(
     Ok(None)
 }
 
-const SAMPLES: &str = "--samples FIRST COUNT [--static] [--cast | --composition FILE | --intent FILE | --direct-v1 FILE | --explore COUNT] [--variant INDEX] [--diagnostics]";
+const SAMPLES: &str = "--samples FIRST COUNT [--planar WIDTH HEIGHT [--composition FILE] [--variant INDEX] | [--static] [--cast | --composition FILE | --intent FILE | --direct-v1 FILE | --explore COUNT] [--variant INDEX] [--diagnostics]]";
 
 fn read_plan(path: &std::path::Path) -> Result<draw::Composition> {
     Ok(serde_json::from_slice(&std::fs::read(path)?)?)
@@ -215,6 +215,11 @@ fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
     let root = PathBuf::from(args.next().unwrap_or_else(|| "target/glyphaera".into()));
     match args.next().as_deref().and_then(|arg| arg.to_str()) {
+        Some("--export-planar") => {
+            let path = args.next().context("expected --export-planar FILE")?;
+            anyhow::ensure!(args.next().is_none(), "expected --export-planar FILE");
+            pollster::block_on(native::export_planar(&root, path.as_ref()))
+        }
         Some("--export") => pollster::block_on(native::export(&root, false)),
         Some("--frames") => pollster::block_on(native::export(&root, true)),
         Some("--replay") => pollster::block_on(native::replay_pack(&root)),
@@ -228,6 +233,33 @@ fn main() -> Result<()> {
             };
             let first = number()?;
             let count = number()?;
+            anyhow::ensure!(count > 0, "expected {SAMPLES}");
+            let last = first.checked_add(count - 1).context("seed overflow")?;
+            if args.next_if(|arg| arg == "--planar").is_some() {
+                let mut dimension = || -> Result<u32> {
+                    Ok(args
+                        .next()
+                        .context("expected --planar WIDTH HEIGHT")?
+                        .to_string_lossy()
+                        .parse()?)
+                };
+                let size = [dimension()?, dimension()?];
+                let plan = if args.next_if(|arg| arg == "--composition").is_some() {
+                    let path = args.next().context("expected --composition FILE")?;
+                    Some(serde_json::from_slice(&std::fs::read(path)?)?)
+                } else {
+                    None
+                };
+                let variant = variant(&mut args)?;
+                anyhow::ensure!(args.next().is_none(), "expected {SAMPLES}");
+                return pollster::block_on(native::planar_samples(
+                    &root,
+                    first..=last,
+                    size,
+                    variant,
+                    plan.as_ref(),
+                ));
+            }
             let playback = if args.next_if(|arg| arg == "--static").is_some() {
                 Playback::Static
             } else {
@@ -254,10 +286,7 @@ fn main() -> Result<()> {
             };
             let variant = variant(&mut args)?;
             let diagnostics = args.next_if(|arg| arg == "--diagnostics").is_some();
-            anyhow::ensure!(count > 0 && args.next().is_none(), "expected {SAMPLES}");
-            let last = first
-                .checked_add(count - 1)
-                .ok_or_else(|| anyhow::anyhow!("seed overflow"))?;
+            anyhow::ensure!(args.next().is_none(), "expected {SAMPLES}");
             pollster::block_on(native::export_samples(
                 &root,
                 first..=last,
@@ -320,7 +349,7 @@ fn main() -> Result<()> {
             view(pack, scene, None, None)
         }
         Some(_) => anyhow::bail!(
-            "native [pack-directory] [--edit SEED PLAN [--auto SHOW] SPIN --variant INDEX | --show SEED|JSON FORMS|--auto SHOW [SPIN] [--variant INDEX] | --forms SEED|JSON FORMS|--auto [SPIN] [--variant INDEX] | --export | --frames | --replay | --wireframes | {SAMPLES}]"
+            "native [pack-directory] [--edit SEED PLAN [--auto SHOW] SPIN --variant INDEX | --show SEED|JSON FORMS|--auto SHOW [SPIN] [--variant INDEX] | --forms SEED|JSON FORMS|--auto [SPIN] [--variant INDEX] | --export | --export-planar FILE | --frames | --replay | --wireframes | {SAMPLES}]"
         ),
     }
 }
