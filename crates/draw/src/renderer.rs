@@ -1,5 +1,5 @@
 use crate::{
-    Pack, Pose, SHADER, bloom,
+    Formation, POSTER_SIZE, Pack, Planar, Pose, SHADER, Spatial, Unfold, bloom,
     mesh::{Batch, Vertex},
 };
 use anyhow::{Context, Result, bail};
@@ -227,6 +227,23 @@ impl Renderer {
     /// Print into a target of the saved pixel size without emission or bloom.
     pub fn paint_planar(&mut self, asset: &crate::Planar, wire: bool, view: &gpu::TextureView) {
         self.render(asset.size(), view, true, |batch| batch.planar(asset, wire));
+    }
+
+    /// Bind two independently saved assets for the native correspondence study.
+    pub fn unfold(
+        &mut self,
+        print: Planar,
+        space: &Formation,
+        view: Spatial,
+        order: Option<&[String]>,
+    ) -> Result<Unfold> {
+        Unfold::bind(&mut self.batch, print, space, view, order)
+    }
+
+    /// Offscreen RGBA replay. The print uses its own unlit pass.
+    pub fn paint_unfold(&mut self, study: &Unfold, view: &gpu::TextureView) {
+        let direct = study.progress() == 0. || self.batch.ink_only;
+        self.render(POSTER_SIZE, view, direct, |batch| batch.unfold(study));
     }
 
     fn render(

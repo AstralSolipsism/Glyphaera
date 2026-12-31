@@ -1,0 +1,10 @@
+{
+  "cues": [
+    {"when":{"after_ms":500}, "target":"space"},
+    {"when":{"after_ms":2500}, "target":"side"},
+    {"when":{"after_ms":2500}, "target":"space"},
+    {"when":{"after_ms":2250}, "target":"print"},
+    {"when":{"after_ms":2750}, "target":"space"},
+    {"when":{"after_ms":1000}, "target":"print"}
+  ]
+}

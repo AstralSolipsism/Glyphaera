@@ -45,7 +45,7 @@ pub fn capture(renderer: &mut Renderer, pose: &Pose, size: [u32; 2]) -> Result<R
     capture_with(renderer, size, |r, view| r.paint(pose, size, view))
 }
 
-fn capture_with(
+pub fn capture_with(
     renderer: &mut Renderer,
     [width, height]: [u32; 2],
     paint: impl FnOnce(&mut Renderer, &wgpu::TextureView),
