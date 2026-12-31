@@ -1,4 +1,4 @@
-use crate::{Planar, Scene};
+use crate::Scene;
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::{num::NonZeroU32, time::Duration};
@@ -37,15 +37,6 @@ pub trait Stage {
 }
 
 impl Stage for Scene {
-    fn advance(&mut self, delta: f64) {
-        self.advance(delta);
-    }
-    fn select_form(&mut self, name: &str) -> Result<()> {
-        self.select_form(name)
-    }
-}
-
-impl Stage for Planar {
     fn advance(&mut self, delta: f64) {
         self.advance(delta);
     }

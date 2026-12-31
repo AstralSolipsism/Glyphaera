@@ -92,18 +92,13 @@ fn check_joint(joint: Joint, value: Vec4) -> Result<()> {
     Ok(())
 }
 
-fn index(ids: &[&str], id: &str) -> Result<usize> {
-    ids.iter()
-        .position(|&s| s == id)
-        .with_context(|| format!("unknown seat {id} ({} direct seats)", ids.len()))
-}
-
 // Forms share reachability, per-channel clocks and the entire Hermite flight.
 // Each binding supplies its own coordinates and screens the resulting paths.
 impl Graph {
     fn bind(
         asset: &Forms,
-        ids: &[&str],
+        count: usize,
+        index: impl Fn(&str) -> Result<usize>,
         mut bind: impl FnMut(&str, &Form, &mut [Vec4]) -> Result<()>,
     ) -> Result<Self> {
         let duration = asset.seconds;
@@ -121,15 +116,15 @@ impl Graph {
                 .forms
                 .get(&name)
                 .with_context(|| format!("unknown form {name}"))?;
-            let mut offsets = vec![Vec4::ZERO; ids.len()];
+            let mut offsets = vec![Vec4::ZERO; count];
             bind(&name, form, &mut offsets)?;
-            let mut durations = vec![duration; ids.len()];
+            let mut durations = vec![duration; count];
             for (seat, &seconds) in &form.arrive {
                 ensure!(
                     (seconds as f32).is_normal() && seconds > 0. && seconds <= duration,
                     "form {name}: invalid arrival time for {seat}"
                 );
-                durations[index(ids, seat)?] = seconds;
+                durations[index(seat)?] = seconds;
             }
             pending.extend(form.to.iter().cloned());
             nodes.insert(
@@ -275,10 +270,14 @@ impl Player {
             "forms require a static composition"
         );
         let children = base.formation.children();
-        let ids: Vec<_> = children.iter().map(|c| c.id.as_str()).collect();
-        let seat_index = |id: &str| index(&ids, id);
-        let mut layers = Vec::new();
         let first = base.formation.chains().count();
+        let seat_index = |id: &str| {
+            base.formation
+                .seat_index(id)
+                .and_then(|i| i.checked_sub(first))
+                .with_context(|| format!("unknown seat {id} ({} direct seats)", children.len()))
+        };
+        let mut layers = Vec::new();
         for [front, back] in &asset.front_of {
             ensure!(front != back, "same plate in layer pair");
             let pair = [seat_index(front)?, seat_index(back)?];
@@ -289,7 +288,7 @@ impl Player {
             layers.push(pair.map(|i| first + i));
         }
         let mut joints = vec![None; children.len()];
-        let graph = Graph::bind(asset, &ids, |name, form, offsets| {
+        let graph = Graph::bind(asset, children.len(), seat_index, |name, form, offsets| {
             ensure!(
                 form.regions.is_empty(),
                 "form {name}: planar regions require a print"

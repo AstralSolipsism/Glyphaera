@@ -1,7 +1,7 @@
 //! Rigid regions in the ordered print. Children travel with the entire
 //! parent drawing, including its negative spaces and underpasses.
-use super::{CastMount, Flight, Forms, Graph, Spin, Vec2, Vec4, index};
-use crate::{Planar, Rotation, generate::planar::Layer};
+use super::{CastMount, Flight, Forms, Graph, Spin, Vec2, Vec4};
+use crate::{Planar, Rotation, Stage, generate::planar::Layer};
 use anyhow::{Context, Result, ensure};
 
 #[derive(Default)]
@@ -17,6 +17,15 @@ fn parent(layers: &[Layer], i: usize) -> Option<usize> {
     }
     let prefix = id.rsplit_once('/').map_or("", |(prefix, _)| prefix);
     layers[..i].iter().position(|l| l.address == prefix)
+}
+
+impl Stage for Planar {
+    fn advance(&mut self, delta: f64) {
+        self.advance(delta);
+    }
+    fn select_form(&mut self, name: &str) -> Result<()> {
+        self.select_form(name)
+    }
 }
 
 impl Planar {
@@ -130,8 +139,14 @@ impl Planar {
             asset.front_of.is_empty(),
             "print layers follow document order"
         );
-        let ids: Vec<_> = self.layers().iter().map(|l| l.address.as_str()).collect();
-        let graph = Graph::bind(asset, &ids, |name, form, offsets| {
+        let layers = self.layers();
+        let index = |id: &str| {
+            layers
+                .iter()
+                .position(|l| l.address == id)
+                .with_context(|| format!("unknown layer {id}"))
+        };
+        let graph = Graph::bind(asset, layers.len(), index, |name, form, offsets| {
             ensure!(
                 form.offsets.is_empty()
                     && form.tangent_fold.is_empty()
@@ -140,7 +155,7 @@ impl Planar {
                 "form {name}: spatial mounts require a formation"
             );
             for (id, &shift) in &form.regions {
-                offsets[index(&ids, id)?] = Vec4::from_array(shift);
+                offsets[index(id)?] = Vec4::from_array(shift);
             }
             Ok(())
         })?;

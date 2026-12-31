@@ -161,6 +161,7 @@ fn a_flat_show_releases_from_the_moving_region_and_replays_without_spatial_mount
     assert!(!show.tick(&mut print, Duration::ZERO, Some("release"))?);
     show.tick(&mut print, Duration::ZERO, Some("charge"))?;
     show.tick(&mut print, Duration::from_millis(400), None)?;
+    assert!(print.is_animating());
     let moving = centers(&print);
     assert_ne!(moving[1].0, still[1].0);
     assert_eq!(moving[0], still[0]);
@@ -207,12 +208,20 @@ fn a_region_carries_its_children_and_rejects_only_reachable_bad_paths() -> Resul
     assert!(format!("{error:#}").contains("b -> unused at"));
     assert_eq!(position(&print, "relay/eye"), after);
     print.clear_forms();
+    let missing = json!({"initial":"a","seconds":1.,"redirect":"target","forms":{
+        "a":{"arrive":{"missing":0.5}}
+    }});
+    let error = print
+        .set_forms(serde_json::from_value(missing)?)
+        .unwrap_err();
+    assert!(error.to_string().contains("unknown layer missing"));
     let spin = draw::Rotation {
         period: 4.,
         primary: 1,
         others: 0,
     };
     print.set_rotation(Some(spin))?;
+    assert!(print.is_animating());
     print.advance(1.);
     let rotated = position(&print, "relay/eye");
     assert!((rotated[0] + before[1]).abs() < 0.001 && (rotated[1] - before[0]).abs() < 0.001);
