@@ -16,6 +16,7 @@ struct Viewer {
     last: Instant,
     cursor: usize,
     show: Option<draw::Show>,
+    edit: Option<PathBuf>,
 }
 
 fn show_title(window: &Window, scene: &Scene, show: &draw::Show) {
@@ -61,7 +62,13 @@ impl ApplicationHandler for Viewer {
                 .with_inner_size(winit::dpi::LogicalSize::new(1120, 800)),
         };
         let window = Arc::new(event_loop.create_window(attrs).expect("window"));
-        if let Some(show) = &self.show {
+        if self.edit.is_some() {
+            window.set_title(if self.show.is_some() {
+                "Glyphaera · E reload composition · C charge / R release"
+            } else {
+                "Glyphaera · E reload composition"
+            });
+        } else if let Some(show) = &self.show {
             show_title(&window, &self.scene, show);
         } else if let Some(target) = self.scene.form_target() {
             window.set_title(&format!("Glyphaera · {target} · ← → choose · Enter"));
@@ -84,6 +91,23 @@ impl ApplicationHandler for Viewer {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                if let Some(path) = &self.edit
+                    && event.physical_key == PhysicalKey::Code(KeyCode::KeyE)
+                    && !event.repeat
+                {
+                    let result = read_plan(path).and_then(|plan| self.scene.edit(&plan));
+                    let title = match result {
+                        Ok(()) => format!(
+                            "Rebuilt {} · E reload",
+                            self.scene.editor().unwrap().visits().join(", ")
+                        ),
+                        Err(error) => format!("Kept previous · {error:#}"),
+                    };
+                    eprintln!("{title}");
+                    window.set_title(&title);
+                    window.request_redraw();
+                    return;
+                }
                 if let Some(show) = &mut self.show {
                     let input = match event.physical_key {
                         PhysicalKey::Code(KeyCode::KeyC) if !event.repeat => "charge",
@@ -181,7 +205,11 @@ fn variant(
     Ok(None)
 }
 
-const SAMPLES: &str = "--samples FIRST COUNT [--static] [--composition FILE | --intent FILE | --direct-v1 FILE | --explore COUNT] [--variant INDEX] [--diagnostics]";
+const SAMPLES: &str = "--samples FIRST COUNT [--static] [--cast | --composition FILE | --intent FILE | --direct-v1 FILE | --explore COUNT] [--variant INDEX] [--diagnostics]";
+
+fn read_plan(path: &std::path::Path) -> Result<draw::Composition> {
+    Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+}
 
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1).peekable();
@@ -206,9 +234,11 @@ fn main() -> Result<()> {
                 Playback::Lunar
             };
             let composition;
-            let mode = if args.next_if(|arg| arg == "--composition").is_some() {
+            let mode = if args.next_if(|arg| arg == "--cast").is_some() {
+                native::Sampling::Cast
+            } else if args.next_if(|arg| arg == "--composition").is_some() {
                 let path = args.next().context("expected --composition FILE")?;
-                composition = serde_json::from_slice(&std::fs::read(path)?)?;
+                composition = read_plan(path.as_ref())?;
                 native::Sampling::Composition(&composition)
             } else if args.next_if(|arg| arg == "--intent").is_some() {
                 let path = args.next().context("expected --intent FILE")?;
@@ -237,6 +267,32 @@ fn main() -> Result<()> {
                 mode,
             ))
         }
+        Some("--edit") => {
+            let seed = args
+                .next()
+                .context("expected seed")?
+                .to_string_lossy()
+                .parse()?;
+            let path = PathBuf::from(args.next().context("expected composition file")?);
+            let show = if args.next_if(|arg| arg == "--auto").is_some() {
+                let file = args.next().context("expected show file")?;
+                Some(serde_json::from_slice(&std::fs::read(file)?)?)
+            } else {
+                None
+            };
+            let rotation = args.next().context("expected rotation file")?;
+            let index = variant(&mut args)?.context("expected --variant INDEX")?;
+            anyhow::ensure!(
+                args.next().is_none(),
+                "expected --edit SEED PLAN [--auto SHOW] SPIN --variant INDEX"
+            );
+            let mut scene = Scene::editable(seed, index, &read_plan(&path)?)?;
+            if show.is_some() {
+                scene.set_forms(draw::Forms::cast(&scene.pose().formation)?)?;
+            }
+            scene.set_rotation(Some(serde_json::from_slice(&std::fs::read(rotation)?)?))?;
+            view(native::load(&root)?, scene, show, Some(path))
+        }
         Some(mode @ ("--forms" | "--show")) => {
             let source = args.next().context("expected seed or formation file")?;
             let path = args.next().context("expected forms file or --auto")?;
@@ -256,20 +312,25 @@ fn main() -> Result<()> {
                 spin.as_deref(),
                 variant,
             )?;
-            view(pack, scene, show)
+            view(pack, scene, show, None)
         }
         None => {
             let pack = native::load(&root)?;
             let scene = Scene::from_formation(&pack.formation);
-            view(pack, scene, None)
+            view(pack, scene, None, None)
         }
         Some(_) => anyhow::bail!(
-            "native [pack-directory] [--show SEED|JSON FORMS|--auto SHOW [SPIN] [--variant INDEX] | --forms SEED|JSON FORMS|--auto [SPIN] [--variant INDEX] | --export | --frames | --replay | --wireframes | {SAMPLES}]"
+            "native [pack-directory] [--edit SEED PLAN [--auto SHOW] SPIN --variant INDEX | --show SEED|JSON FORMS|--auto SHOW [SPIN] [--variant INDEX] | --forms SEED|JSON FORMS|--auto [SPIN] [--variant INDEX] | --export | --frames | --replay | --wireframes | {SAMPLES}]"
         ),
     }
 }
 
-fn view(pack: draw::Pack, scene: Scene, show: Option<draw::Show>) -> Result<()> {
+fn view(
+    pack: draw::Pack,
+    scene: Scene,
+    show: Option<draw::Show>,
+    edit: Option<PathBuf>,
+) -> Result<()> {
     let cursor = scene
         .form_names()
         .position(|name| Some(name) == scene.form_target())
@@ -278,6 +339,7 @@ fn view(pack: draw::Pack, scene: Scene, show: Option<draw::Show>) -> Result<()> 
         scene,
         cursor,
         show,
+        edit,
         pack: Some(pack),
         screen: None,
         last: Instant::now(),

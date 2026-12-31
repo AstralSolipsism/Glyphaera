@@ -1,7 +1,7 @@
 use crate::{
     Camera, Frame, POSTER_SIZE, Playback, Pose, Rotation, Scene,
     generate::{quality, relations},
-    rotation::check,
+    rotation::{Spin, check},
 };
 use anyhow::{Context, Result, ensure};
 use bevy::math::{Vec2, Vec4};
@@ -203,6 +203,90 @@ impl Player {
         })
     }
 
+    // Keep the flight in joint coordinates. The new frame owns the axes,
+    // while surviving IDs retain the original curves, velocities and timing.
+    fn rebind(&self, base: &Pose, prior: &[Option<usize>]) -> Result<Self> {
+        let mut joints = Vec::new();
+        for (seat, old) in base.formation.children().iter().zip(prior) {
+            let joint = match old.and_then(|i| self.joints[i]) {
+                Some(Joint::Arc { .. }) => {
+                    Some(relations::arc(base, &seat.id).map_err(anyhow::Error::msg)?)
+                }
+                Some(Joint::Cell { .. }) => Some(
+                    relations::cell(base, &seat.id)
+                        .map_err(anyhow::Error::msg)?
+                        .0,
+                ),
+                Some(Joint::Tangent { .. }) => {
+                    Some(relations::tangent(base, &seat.id).map_err(anyhow::Error::msg)?)
+                }
+                other => other,
+            };
+            joints.push(joint);
+        }
+        let mut nodes = BTreeMap::new();
+        for (name, node) in &self.nodes {
+            let offsets: Vec<_> = prior
+                .iter()
+                .map(|old| old.map_or(Vec4::ZERO, |i| node.offsets[i]))
+                .collect();
+            for (&joint, &value) in joints.iter().zip(&offsets) {
+                if let Some(joint) = joint {
+                    check_joint(joint, value)?;
+                    if let Joint::Cell { tip, .. } = joint {
+                        ensure!(
+                            (tip + value.truncate().truncate()).length_squared() <= 1.,
+                            "edited tip outside cell"
+                        );
+                    }
+                }
+            }
+            nodes.insert(
+                name.clone(),
+                Node {
+                    offsets,
+                    durations: prior
+                        .iter()
+                        .map(|old| old.map_or(self.duration, |i| node.durations[i]))
+                        .collect(),
+                    to: node.to.clone(),
+                },
+            );
+        }
+        let index = |i| {
+            prior
+                .iter()
+                .position(|old| *old == Some(i))
+                .context("missing layer endpoint")
+        };
+        let layers = self
+            .layers
+            .iter()
+            .map(|&[a, b]| Ok([index(a)?, index(b)?]))
+            .collect::<Result<_>>()?;
+        let f = &self.flight;
+        let from = prior
+            .iter()
+            .map(|old| {
+                old.and_then(|i| f.from.get(i).copied())
+                    .unwrap_or_else(|| Track::at(Vec4::ZERO))
+            })
+            .collect();
+        Ok(Self {
+            nodes,
+            joints,
+            layers,
+            duration: self.duration,
+            redirect: self.redirect,
+            flight: Flight {
+                settled: f.settled.clone(),
+                target: f.target.clone(),
+                from,
+                elapsed: f.elapsed,
+            },
+        })
+    }
+
     fn sample(&self, f: &Flight, t: f64) -> Vec<Track> {
         let node = &self.nodes[&f.target];
         if t >= self.duration {
@@ -264,7 +348,7 @@ impl Player {
         check(pose)
     }
 
-    fn check_path(&self, rig: &Rig, f: &Flight, rotation: Option<(Rotation, f64)>) -> Result<()> {
+    fn check_path(&self, rig: &Rig, f: &Flight, rotation: Option<&Spin>) -> Result<()> {
         // A redirect inherits velocity. Screen that exact curve before committing.
         let node = &self.nodes[&f.target];
         for (i, (&joint, from)) in self.joints.iter().zip(&f.from).enumerate() {
@@ -280,7 +364,8 @@ impl Player {
             }
         }
         let remaining = self.duration - f.elapsed;
-        let steps = rotation.map_or(24, |(r, _)| {
+        let steps = rotation.map_or(24, |spin| {
+            let r = spin.rotation;
             // Bound the per-input screen to one cycle worth of rotation samples.
             (remaining / r.period * r.steps() as f64)
                 .ceil()
@@ -289,8 +374,8 @@ impl Player {
         for step in 0..=steps {
             let dt = remaining * step as f64 / steps as f64;
             let mut pose = self.pose_at(rig, f, f.elapsed + dt);
-            if let Some((r, elapsed)) = rotation {
-                r.apply(&mut pose, (elapsed + dt) % r.period / r.period);
+            if let Some(spin) = rotation {
+                spin.apply(&mut pose, dt);
             }
             self.check(&pose)
                 .with_context(|| format!("{} -> {} at {step}/{steps}", f.settled, f.target))?;
@@ -298,11 +383,11 @@ impl Player {
         Ok(())
     }
 
-    pub(super) fn validate(&self, rig: &Rig, rotation: Option<(Rotation, f64)>) -> Result<()> {
+    pub(super) fn validate(&self, rig: &Rig, rotation: Option<&Spin>) -> Result<()> {
         for (name, node) in &self.nodes {
             let pose = self.evaluate(rig, &node.offsets);
             self.check(&pose).with_context(|| format!("form {name}"))?;
-            if let Some((r, _)) = rotation {
+            if let Some(r) = rotation {
                 r.validate(&pose)
                     .with_context(|| format!("rotation in {name}"))?;
             }
@@ -434,6 +519,19 @@ impl Forms {
     /// Build editable targets for the charge / release / return cues.
     /// Derive from the resolved asset so archives and live draws use the same pins.
     pub fn cast(formation: &crate::Formation) -> Result<Self> {
+        Self::derive(formation, true)
+    }
+
+    // Before reducing individual strokes, let the parent see the intended lift
+    // and counter-fold of every connected plate in the same pose.
+    pub(crate) fn cast_extremes(base: &Pose) -> Result<[Pose; 2]> {
+        let graph = Self::derive(&base.formation, false)?;
+        let player = Player::bind(&graph, base)?;
+        let rig = Rig::with_formation(crate::Phase::New, base.formation.clone());
+        Ok(["rise", "fan"].map(|name| player.evaluate(&rig, &player.nodes[name].offsets)))
+    }
+
+    fn derive(formation: &crate::Formation, fit: bool) -> Result<Self> {
         ensure!(
             formation.playback() == Playback::Static,
             "cast requires static playback"
@@ -534,7 +632,11 @@ impl Forms {
             };
             let charge = 0.8 + 0.7 * f64::from(beat);
             let release = 1.5 - 0.7 * f64::from(beat);
-            let [up, down] = fit_branch(&pose, i, joint, [up, down], (release / charge) as f32);
+            let [up, down] = if fit {
+                fit_branch(&pose, i, joint, [up, down], (release / charge) as f32)
+            } else {
+                [up, down]
+            };
             if up == Vec4::ZERO && down == Vec4::ZERO {
                 continue;
             }
@@ -595,7 +697,7 @@ impl Forms {
         let rig = Rig::with_formation(crate::Phase::New, formation);
         player.validate(&rig, None)?;
         if let Some(r) = spin {
-            player.validate(&rig, Some((r, 0.)))?;
+            player.validate(&rig, Some(&Spin::start(r, &player.pose(&rig))))?;
         }
         // Mount validation uses the scene camera. The front views are
         // required even if the caller never measures their ink.
@@ -616,7 +718,7 @@ impl Forms {
         }
         if let Some(r) = spin {
             let mut pose = first.clone();
-            r.apply(&mut pose, 0.25);
+            Spin::start(r, &pose).apply(&mut pose, r.period * 0.25);
             others.push(front("quarter turn", pose)?);
         }
         Ok((first, others))
@@ -624,9 +726,42 @@ impl Forms {
 }
 
 impl Scene {
+    pub(crate) fn install(&mut self, formation: crate::Formation) -> Result<()> {
+        let base = formation.initial_pose();
+        let old = &self.pose().formation;
+        let prior: Vec<_> = formation
+            .children()
+            .iter()
+            .map(|seat| old.seat_index(&seat.id))
+            .collect();
+        let rig = Rig::with_formation(crate::Phase::New, formation);
+        let spin = self.frame().rotation.as_ref().map(|s| s.rebind(&prior));
+        let player = self
+            .frame()
+            .forms
+            .as_ref()
+            .map(|p| p.rebind(&base, &prior))
+            .transpose()?;
+        if let Some(p) = &player {
+            p.validate(&rig, spin.as_ref())?;
+        } else if let Some(s) = &spin {
+            s.validate(&base)?;
+        }
+        let world = self.0.world_mut();
+        world.insert_resource(rig);
+        let mut frame = world.resource_mut::<Frame>();
+        frame.rotation = spin;
+        frame.forms = player;
+        self.0.update();
+        Ok(())
+    }
+
     pub fn set_forms(&mut self, asset: Forms) -> Result<()> {
         let player = Player::bind(&asset, &self.pose().formation.initial_pose())?;
-        player.validate(self.0.world().resource::<Rig>(), self.frame().rotation)?;
+        player.validate(
+            self.0.world().resource::<Rig>(),
+            self.frame().rotation.as_ref(),
+        )?;
         self.0.world_mut().resource_mut::<Frame>().forms = Some(player);
         self.0.update();
         Ok(())
@@ -664,7 +799,11 @@ impl Scene {
             from: p.sample(f, f.elapsed),
             elapsed: 0.,
         };
-        p.check_path(self.0.world().resource::<Rig>(), &next, frame.rotation)?;
+        p.check_path(
+            self.0.world().resource::<Rig>(),
+            &next,
+            frame.rotation.as_ref(),
+        )?;
         self.0
             .world_mut()
             .resource_mut::<Frame>()

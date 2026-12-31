@@ -1,6 +1,7 @@
 //! Each operator owns its boundary and passes an inscribed unit frame to
 //! the requested seats. Only ordinary local drawings and relations are saved.
 mod band;
+mod edit;
 mod etch;
 mod frieze;
 mod gaps;
@@ -8,8 +9,11 @@ mod group;
 mod inversion;
 mod planning;
 pub use band::Sector;
+pub(super) use edit::Cache;
+pub use edit::Editor;
 pub use frieze::Ornament;
 use gaps::Flank;
+pub(super) use group::reserve_cast;
 pub use inversion::Inversion;
 
 use super::{
@@ -33,7 +37,7 @@ const RAIL_FILL: f32 = 0.94;
 type Pair = [Option<Box<Composition>>; 2];
 
 /// Static construction input. Omitted children leave a seat for the dresser.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Composition {
     /// Keep the seeded root plate distribution and specify only its bridges.
@@ -90,6 +94,11 @@ pub enum Composition {
         south: Option<Box<Self>>,
     },
     Split {
+        /// Rotate both halves around the center, in degrees.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chord_deg: Option<f32>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        links: Vec<Value>,
         /// Upper vertex in the chord frame, before rotation.
         tip: Option<[f32; 2]>,
         /// Lower vertex, shared by all inheriting descendants.
@@ -260,6 +269,7 @@ enum Bounds {
     Automatic,
     SharedRim,
     Explicit,
+    Cast,
 }
 
 impl Composition {
@@ -361,7 +371,9 @@ impl Composition {
                 }
                 (boundary, change)
             }
-            (Self::Rail { sweep, .. }, Self::Rail { sweep: None, .. }) => {
+            (Self::Rail { sweep, .. }, Self::Rail { sweep: lock, .. })
+                if lock.is_none() || bounds == Bounds::Cast =>
+            {
                 if let Some(fitted) = mount.fit_sweep(rest, needed, sweep.is_some()) {
                     *sweep = Some(fitted);
                     ("sweep", Some(format!("sweep={fitted}")))
@@ -508,6 +520,8 @@ impl Composition {
         }
         let [north, south] = branches;
         Self::Split {
+            chord_deg: None,
+            links: Vec::new(),
             bottom: None,
             tip: Some([(f32::from(k[5]) / 255. - 0.5) * 0.68, 0.9]),
             north,
@@ -547,6 +561,8 @@ impl Composition {
             },
             (0x20.., Scope::Root) => return None,
             (byte, _) if byte & 16 == 0 => Self::Split {
+                chord_deg: None,
+                links: Vec::new(),
                 tip: None,
                 bottom: None,
                 north: None,
@@ -575,6 +591,9 @@ impl Composition {
     }
 
     fn layer(&mut self, mut frame: Frame, axis: Vec2) -> Result<(&'static str, Value)> {
+        if let Some(cache) = &mut frame.cache {
+            cache.dependencies(frame.path, self)?;
+        }
         let parent = std::mem::replace(&mut frame.scope, Scope::Disc);
         let k = frame.key;
         match self {
@@ -668,6 +687,8 @@ impl Composition {
                 Ok((name, layout))
             }
             Self::Split {
+                chord_deg,
+                links,
                 tip,
                 bottom,
                 north,
@@ -684,7 +705,14 @@ impl Composition {
                     top.y > 0. && top.length_squared() <= 1.,
                     "split tip must lie in the upper unit half-disc"
                 );
-                frame.split(axis, [top, bottom], north, south)
+                let axis = if let Some(degrees) = chord_deg {
+                    axis.rotate(Vec2::from_angle(degrees.to_radians()))
+                } else {
+                    axis
+                };
+                let (name, mut layout) = frame.split(axis, [top, bottom], north, south)?;
+                layout["links"] = json!(links);
+                Ok((name, layout))
             }
             Self::Inherit { north, south } => {
                 let Scope::Cell(points) = parent else {
@@ -778,7 +806,7 @@ impl Region {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Scope {
     Root,
     Disc,
@@ -814,6 +842,7 @@ pub(super) struct Trace {
     request: Option<(String, f32)>,
 }
 
+#[derive(Clone)]
 pub(super) enum Reservation {
     Strip(frieze::Reservation),
     Etch(etch::Etch),
@@ -851,6 +880,12 @@ impl Group<'_, '_> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Slot {
+    Cell(Vec2, Vec2),
+    Plate(Vec2, Vec2, [f32; 2]),
+}
+
 struct Frame<'a> {
     key: &'a [u8; 32],
     pixels: f32,
@@ -860,6 +895,7 @@ struct Frame<'a> {
     record: Option<&'a mut Attempt>,
     scope: Scope,
     reservations: &'a mut Vec<Reservation>,
+    cache: Option<&'a mut Cache>,
 }
 
 fn static_layout(
@@ -868,11 +904,13 @@ fn static_layout(
     trace: Option<&mut Trace>,
     reservations: &mut Vec<Reservation>,
     record: Option<&mut Attempt>,
+    cache: Option<&mut Cache>,
 ) -> Result<(&'static str, Value, Formation)> {
     let axis = Vec2::from_angle((f32::from(key[2]) / 255. - 0.5) * 1.2);
     reservations.clear();
     let frame = Frame {
         reservations,
+        cache,
         key,
         pixels: POSTER_SIZE[1] as f32 * 0.5,
         path: "",
@@ -899,6 +937,7 @@ pub(super) fn fit(
     trace: &mut Trace,
     reservations: &mut Vec<Reservation>,
     mut record: Option<&mut Attempt>,
+    mut cache: Option<&mut Cache>,
 ) -> Result<(&'static str, Value, Formation, Option<String>)> {
     let mut original = None;
     let bounds = current.prepare(key, automatic);
@@ -908,6 +947,7 @@ pub(super) fn fit(
         automatic.then_some(trace),
         reservations,
         record.as_deref_mut(),
+        cache.as_deref_mut(),
     )?;
     let mut pose = wire.initial_pose();
     if let Some(r) = &mut record {
@@ -935,7 +975,8 @@ pub(super) fn fit(
         && let Some(positions) = group::fit(&pose, &layout, mounts, record.as_deref_mut())
     {
         *mounts = positions;
-        (_, layout, wire) = static_layout(key, current, None, reservations, None)?;
+        (_, layout, wire) =
+            static_layout(key, current, None, reservations, None, cache.as_deref_mut())?;
         pose = wire.initial_pose();
         if let Some(r) = &mut record {
             r.fitted = Some(decisions::snapshot(&pose, Some(current)));
@@ -961,7 +1002,8 @@ pub(super) fn fit(
                     return Ok((name, layout, wire, Some(reason)));
                 }
             }
-            (_, layout, wire) = static_layout(key, current, None, reservations, None)?;
+            (_, layout, wire) =
+                static_layout(key, current, None, reservations, None, cache.as_deref_mut())?;
             pose = wire.initial_pose();
             if let Some(step) = step {
                 step.trial = Some(decisions::snapshot(&pose, Some(current)));
@@ -994,7 +1036,14 @@ pub(super) fn fit(
                 }
             };
             let mut pending = Vec::new();
-            let (_, candidate, next) = static_layout(key, &mut trial, None, &mut pending, None)?;
+            let (_, candidate, next) = static_layout(
+                key,
+                &mut trial,
+                None,
+                &mut pending,
+                None,
+                cache.as_deref_mut(),
+            )?;
             let projected = next.initial_pose();
             if let Some(step) = &mut step {
                 step.trial = Some(decisions::snapshot(&projected, Some(&trial)));
@@ -1027,6 +1076,52 @@ pub(super) fn fit(
         }
         return Ok((name, layout, wire, None));
     }
+}
+
+// A generated sweep may already have been fitted for the static view.
+// Re-open it for the selected motion, never a supplied angle.
+pub(super) fn reserve_detail(
+    key: &[u8; 32],
+    plan: &mut Composition,
+    wire: &mut Formation,
+    layout: &mut Value,
+    reservations: &mut Vec<Reservation>,
+    log: &mut Vec<String>,
+) -> Result<()> {
+    let targets = crate::Forms::cast_extremes(&wire.initial_pose())?;
+    let mut trial = plan.clone();
+    let mut original = plan.clone();
+    let mut changes = Vec::new();
+    for mut view in targets {
+        view.yaw = quality::SIDE_YAW;
+        for missing in demands(&view, None) {
+            let growth = (MIN_INSTANCE_RADIUS_PX + 1.) / missing.pixels;
+            if let Some(change) =
+                trial.expand(&mut original, &missing.path, growth, Bounds::Cast, None)
+            {
+                changes.push(format!("cast {}, try {change}", missing.reason()));
+            }
+        }
+    }
+    if !changes.is_empty() {
+        let mut pending = Vec::new();
+        if let Ok((_, candidate, next)) =
+            static_layout(key, &mut trial, None, &mut pending, None, None)
+            && quality::inspect(&next).is_ok()
+            && quality::readable(
+                &next.initial_pose(),
+                Camera::new(&next.initial_pose(), POSTER_SIZE),
+            )
+            .is_ok()
+        {
+            *layout = candidate;
+            *wire = next;
+            *plan = trial;
+            *reservations = pending;
+            log.extend(changes);
+        }
+    }
+    Ok(())
 }
 
 fn demands<'a>(pose: &'a Pose, rest: Option<&Pose>) -> impl Iterator<Item = Shortfall<'a>> {
@@ -1164,8 +1259,7 @@ impl Frame<'_> {
         let wall = wall(axis, [top, bottom]);
         let mut layout = score(vec![], vec![line(&wall, 4.), line(&[-axis, axis], 3.)]);
         for (id, point, plan) in [("north", top, north), ("south", bottom, south)] {
-            let (center, heading, radius) = cell(axis, point);
-            self.place(&mut layout, id, center, heading, [radius; 2], plan)?;
+            self.build(&mut layout, id, Slot::Cell(axis, point), plan)?;
         }
         layout["relations"] = json!([
             {"cell":{"seat":"north","walls":[[0,0],[0,1],[1,0]]}},
@@ -1290,14 +1384,48 @@ impl Frame<'_> {
         [full, bare]: [f32; 2],
         plan: &mut Option<Box<Composition>>,
     ) -> Result<()> {
+        self.build(
+            layout,
+            id,
+            Slot::Plate(center, direction, [full, bare]),
+            plan,
+        )
+    }
+
+    fn build(
+        &mut self,
+        layout: &mut Value,
+        id: &str,
+        slot: Slot,
+        plan: &mut Option<Box<Composition>>,
+    ) -> Result<()> {
+        let path = decisions::child_path(self.path, id);
+        let before = self.reservations.len();
+        let input = if let Some(cache) = &mut self.cache {
+            let input = cache.input(&path, self.scope, slot, self.pixels, plan.clone());
+            if cache.restore(&path, &input, layout, self.reservations) {
+                return Ok(());
+            }
+            cache.visits.push(path.clone());
+            Some(input)
+        } else {
+            None
+        };
+        let (center, direction, [full, bare]) = match slot {
+            Slot::Cell(axis, point) => {
+                let (center, heading, radius) = cell(axis, point);
+                (center, heading, [radius; 2])
+            }
+            Slot::Plate(center, heading, radii) => (center, heading, radii),
+        };
         // Draw from the address, independent of edits or draws in other seats.
         let key = blake3::Hasher::new()
             .update(&self.key[2..])
             .update(id.as_bytes())
             .finalize();
         let pixels = self.pixels * full;
-        let path = decisions::child_path(self.path, id);
         let mut child = Frame {
+            cache: self.cache.as_deref_mut(),
             key: key.as_bytes(),
             pixels,
             path: &path,
@@ -1356,9 +1484,6 @@ impl Frame<'_> {
         if let Some(r) = &mut self.record {
             r.choice(&region, self.trace.is_some(), plate_px, draw_px);
         }
-        if let Some(trace) = &mut self.trace {
-            trace.regions.push(region);
-        }
         let radius = if local.is_some() { full } else { bare };
         let seat = mount(layout, id, center, radius, 0., local);
         if matches!(
@@ -1366,6 +1491,18 @@ impl Frame<'_> {
             Some(Composition::Blank | Composition::Etch { .. })
         ) {
             seat["seal"] = Value::Null;
+        }
+        if let (Some(cache), Some(input)) = (&mut self.cache, input) {
+            cache.save(
+                &region.path,
+                input,
+                seat.clone(),
+                layout["formations"].get(id).cloned(),
+                &self.reservations[before..],
+            );
+        }
+        if let Some(trace) = &mut self.trace {
+            trace.regions.push(region);
         }
         Ok(())
     }

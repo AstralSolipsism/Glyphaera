@@ -684,7 +684,7 @@ fn changing_diagnostics_does_not_change_a_compatible_cast() -> Result<()> {
 }
 
 #[test]
-fn auto_cast_keeps_the_static_pick_even_when_its_lift_is_rejected() -> Result<()> {
+fn auto_cast_keeps_the_same_variant_and_only_replans_unlocked_inputs() -> Result<()> {
     let root =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/draw/tests/fixture");
     let load =
@@ -701,9 +701,15 @@ fn auto_cast_keeps_the_static_pick_even_when_its_lift_is_rejected() -> Result<()
     assert_eq!(draw::sample_for(24, Playback::Static)?.index, 3);
     for variant in [None, Some(3)] {
         let err = load(24, variant).err().unwrap();
-        assert_eq!(err.root_cause().to_string(), "occluded socket beam");
+        assert_eq!(err.root_cause().to_string(), "bridge through center");
     }
-    let error = load(24, Some(6)).err().unwrap();
+    let (planned, _) = load(24, Some(6))?;
+    let locked = draw::select(24, Playback::Static, Some(6))?.winner;
+    let original = Formation::parse(&locked.config)?;
+    assert_ne!(planned.formation, original);
+    let error = Scene::from_formation(&original)
+        .set_forms(draw::Forms::cast(&original)?)
+        .unwrap_err();
     assert_eq!(error.root_cause().to_string(), "intersecting plates");
     Ok(())
 }

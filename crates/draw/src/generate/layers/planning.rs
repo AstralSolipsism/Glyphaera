@@ -71,6 +71,7 @@ impl Trace {
                 bottom,
                 north,
                 south,
+                ..
             } => {
                 if let Some(off) = intent.eccentric {
                     let lead = Vec2::from(tip.unwrap_or_else(|| super::tips(k)[0].into()))
@@ -137,6 +138,8 @@ impl Trace {
                 Blank
             } else if i == 0 && intent.intricate == Some(true) {
                 Split {
+                    chord_deg: None,
+                    links: Vec::new(),
                     tip: None,
                     bottom: None,
                     north: Some(Box::new(Insert)),
@@ -390,7 +393,7 @@ fn settle(
 ) -> Result<(Value, Formation)> {
     let mut original = trial.clone();
     loop {
-        let (_, layout, wire) = static_layout(key, trial, None, reservations, None)?;
+        let (_, layout, wire) = static_layout(key, trial, None, reservations, None, None)?;
         let pose = wire.initial_pose();
         if let Err(missing) = quality::readable(&pose, Camera::new(&pose, POSTER_SIZE)) {
             let growth = (MIN_INSTANCE_RADIUS_PX + 1.) / missing.pixels;
@@ -403,7 +406,7 @@ fn settle(
             && let Some(positions) = super::group::fit(&pose, &layout, &[], record)
         {
             *mounts = positions;
-            let (_, layout, wire) = static_layout(key, trial, None, reservations, None)?;
+            let (_, layout, wire) = static_layout(key, trial, None, reservations, None, None)?;
             return Ok((layout, wire));
         }
         return Ok((layout, wire));

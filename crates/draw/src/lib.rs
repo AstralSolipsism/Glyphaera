@@ -11,8 +11,8 @@ pub use rotation::Rotation;
 pub use show::Show;
 
 pub use generate::{
-    Composition, DecisionLog, Emphasis, Exploration, Intent, Inversion, Ornament, Rating, Region,
-    Sample, Sector, Selection, Source, Structure, candidates, compare, dress, explore,
+    Composition, DecisionLog, Editor, Emphasis, Exploration, Intent, Inversion, Ornament, Rating,
+    Region, Sample, Sector, Selection, Source, Structure, candidates, compare, dress, explore,
     explore_with_log, generate, inspect, motions, sample, sample_for, select, studies, wireframes,
 };
 pub use geometry::{Bridge, Camera, GAUGE};
@@ -89,17 +89,18 @@ impl Pack {
 struct Frame {
     seconds: f64,
     pose: Pose,
-    rotation: Option<(Rotation, f64)>,
+    rotation: Option<rotation::Spin>,
     forms: Option<forms::Player>,
 }
 
 fn animate(rig: Res<Rig>, mut frame: ResMut<Frame>) {
+    let frame = &mut *frame;
     frame.pose = frame
         .forms
         .as_ref()
         .map_or_else(|| rig.pose(frame.seconds), |p| p.pose(&rig));
-    if let Some((rotation, elapsed)) = frame.rotation {
-        rotation.apply(&mut frame.pose, elapsed % rotation.period / rotation.period);
+    if let Some(spin) = &frame.rotation {
+        spin.apply(&mut frame.pose, 0.);
     }
 }
 
@@ -151,8 +152,8 @@ impl Scene {
             return;
         }
         let mut frame = self.0.world_mut().resource_mut::<Frame>();
-        if let Some((_, elapsed)) = &mut frame.rotation {
-            *elapsed += delta;
+        if let Some(spin) = &mut frame.rotation {
+            spin.elapsed += delta;
         }
         if let Some(player) = &mut frame.forms {
             player.advance(delta);

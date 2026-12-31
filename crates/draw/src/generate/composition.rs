@@ -116,12 +116,15 @@ fn dial_at(count: u8, angle: f32) -> Value {
     score([0.96, 0.85, 0.36, 0.23].map(circle).into(), paths)
 }
 
+const STRAND_INNER: f64 = 0.34;
+const STRAND_SCALE: f32 = 0.92;
+
 fn strand(k: &[u8; 32], angle: f32) -> Value {
     score(
         vec![],
         vec![path(
-            json!({"knot":{"lobes":3 + 2 * (k[1] % 3),"inner":0.34,"gap":0.045}}),
-            0.92,
+            json!({"knot":{"lobes":3 + 2 * (k[1] % 3),"inner":STRAND_INNER,"gap":0.045}}),
+            STRAND_SCALE,
             angle + f32::from(k[2] % 60),
             7.,
         )],
@@ -140,9 +143,25 @@ pub(super) fn insert_at(k: &[u8; 32], angle: f32) -> Value {
     }
 }
 
-pub(super) fn structure(kind: u8, k: &[u8; 32]) -> Option<(&'static str, Value)> {
+pub(super) fn structure(kind: u8, k: &[u8; 32], cast: bool) -> Option<(&'static str, Value)> {
     match kind {
-        2 => Some(("strand", strand(k, 0.))),
+        2 => {
+            let mut layout = strand(k, 0.);
+            if cast {
+                // Inscribe the hinge in the knot's open eye. Offset gives it a tangent.
+                let eye = STRAND_SCALE * STRAND_INNER as f32;
+                let axis = Vec2::from_angle(f32::from(k[2] % 60).to_radians());
+                mount(
+                    &mut layout,
+                    "eyelet",
+                    axis * (eye * 0.2),
+                    eye * 0.7,
+                    0.,
+                    Some(insert(k)),
+                );
+            }
+            Some(("strand", layout))
+        }
         3 => {
             let mut layout = dial(8);
             let shell = 0.44 + f32::from(k[1] % 8) * 0.01;
@@ -160,9 +179,9 @@ pub(super) fn structure(kind: u8, k: &[u8; 32]) -> Option<(&'static str, Value)>
                 "watch",
                 Vec2::X * (shell + 0.38),
                 0.26,
-                height,
+                if cast { 0. } else { height },
                 Some(insert(k)),
-            )["fold_deg"] = json!(22 + k[3] % 24);
+            )["fold_deg"] = json!(if cast { 0 } else { 22 + k[3] % 24 });
             layout["relations"] = json!([{"orthogonal_rims":["meridian","crown"]}]);
             Some(("shell", layout))
         }

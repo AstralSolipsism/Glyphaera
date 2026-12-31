@@ -617,10 +617,10 @@ pub struct Branch<T> {
 
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Connection {
+pub struct Connection {
     pub from: String,
     pub to: String,
-    pub power: Power,
+    pub(super) power: Power,
     #[serde(default)]
     pub route: Route<String>,
     #[serde(default)]
@@ -640,7 +640,7 @@ impl Connection {
     }
 
     /// All mounts needed before this connection can be resolved.
-    fn anchors(&self) -> impl Iterator<Item = &str> {
+    pub fn anchors(&self) -> impl Iterator<Item = &str> {
         [&self.from, &self.to]
             .into_iter()
             .chain(self.waypoints())
