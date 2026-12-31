@@ -55,7 +55,7 @@ impl Spatial {
         Ok(())
     }
 
-    pub(in crate::generate) fn angles(self) -> impl Iterator<Item = f32> {
+    pub(crate) fn angles(self) -> impl Iterator<Item = f32> {
         let [start, end] = self.yaw_deg;
         let n = (end - start).abs().ceil() as u32;
         (0..=n).map(move |i| {
@@ -77,6 +77,16 @@ impl Spatial {
         );
         quality::inspect_with(score, Some(self), |_, _| {}).map_err(anyhow::Error::msg)?;
         Ok(())
+    }
+
+    /// Keep this observation interval for all future actions, including
+    /// replacements and mid-flight redirects on the saved layout.
+    pub fn scene(self, score: &Formation) -> Result<crate::Scene> {
+        self.inspect(score)?;
+        let mut scene = crate::Scene::from_formation(score);
+        scene.0.world_mut().resource_mut::<crate::Frame>().spatial = Some(self);
+        scene.0.update();
+        Ok(scene)
     }
 
     pub(in crate::generate) fn construct(

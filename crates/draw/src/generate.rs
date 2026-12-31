@@ -119,7 +119,9 @@ impl Source<'_> {
     ) -> Result<Selection<()>> {
         let unsupported = match self {
             Self::Free(Playback::Lunar) => Some("cast requires static playback"),
-            Self::Spatial(_) => Some("spatial generation supports stills only"),
+            Self::Spatial(_) => {
+                Some("mount a spatial cast with Spatial::scene and Scene::set_cast after selection")
+            }
             _ => None,
         };
         if let Some(reason) = unsupported {

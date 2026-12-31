@@ -1,5 +1,7 @@
+pub(crate) mod planar;
+
 use crate::{
-    Camera, Frame, POSTER_SIZE, Playback, Pose, Rotation, Scene,
+    Camera, Frame, POSTER_SIZE, Playback, Pose, Rotation, Scene, Spatial,
     generate::{quality, relations},
     rotation::{Spin, check},
 };
@@ -19,6 +21,8 @@ enum Redirect {
 #[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Form {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    regions: BTreeMap<String, [f32; 4]>,
     #[serde(default)]
     offsets: BTreeMap<String, [f32; 4]>,
     #[serde(default)]
@@ -58,11 +62,15 @@ struct Flight {
     elapsed: f64,
 }
 
-pub(super) struct Player {
+struct Graph {
     nodes: BTreeMap<String, Node>,
     redirect: Redirect,
     duration: f64,
     flight: Flight,
+}
+
+pub(super) struct Player {
+    graph: Graph,
     layers: Vec<[usize; 2]>,
     joints: Vec<Option<Joint>>,
 }
@@ -84,36 +92,20 @@ fn check_joint(joint: Joint, value: Vec4) -> Result<()> {
     Ok(())
 }
 
-impl Player {
-    fn bind(asset: &Forms, base: &Pose) -> Result<Self> {
-        ensure!(
-            base.formation.playback() == Playback::Static,
-            "forms require a static composition"
-        );
+// Forms share reachability, per-channel clocks and the entire Hermite flight.
+// Each binding supplies its own coordinates and screens the resulting paths.
+impl Graph {
+    fn bind(
+        asset: &Forms,
+        count: usize,
+        index: impl Fn(&str) -> Result<usize>,
+        mut bind: impl FnMut(&str, &Form, &mut [Vec4]) -> Result<()>,
+    ) -> Result<Self> {
         let duration = asset.seconds;
         ensure!(
             (duration as f32).is_normal() && duration > 0.,
             "invalid transition duration"
         );
-        let children = base.formation.children();
-        let seat_index = |id: &str| {
-            children
-                .iter()
-                .position(|c| c.id == id)
-                .with_context(|| format!("unknown seat {id} ({} direct seats)", children.len()))
-        };
-        let mut layers = Vec::new();
-        let first = base.formation.chains().count();
-        for [front, back] in &asset.front_of {
-            ensure!(front != back, "same plate in layer pair");
-            let pair = [seat_index(front)?, seat_index(back)?];
-            ensure!(
-                pair.iter().all(|&i| children[i].face == rig::Face::Plate),
-                "front_of requires two plates"
-            );
-            layers.push(pair.map(|i| first + i));
-        }
-        let mut joints = vec![None; children.len()];
         let mut nodes = BTreeMap::new();
         let mut pending = BTreeSet::from([asset.initial.clone()]);
         while let Some(name) = pending.pop_first() {
@@ -124,7 +116,183 @@ impl Player {
                 .forms
                 .get(&name)
                 .with_context(|| format!("unknown form {name}"))?;
-            let mut offsets = vec![Vec4::ZERO; children.len()];
+            let mut offsets = vec![Vec4::ZERO; count];
+            bind(&name, form, &mut offsets)?;
+            let mut durations = vec![duration; count];
+            for (seat, &seconds) in &form.arrive {
+                ensure!(
+                    (seconds as f32).is_normal() && seconds > 0. && seconds <= duration,
+                    "form {name}: invalid arrival time for {seat}"
+                );
+                durations[index(seat)?] = seconds;
+            }
+            pending.extend(form.to.iter().cloned());
+            nodes.insert(
+                name,
+                Node {
+                    offsets,
+                    durations,
+                    to: form.to.clone(),
+                },
+            );
+        }
+        Ok(Self {
+            nodes,
+            redirect: asset.redirect,
+            duration,
+            flight: Flight {
+                settled: asset.initial.clone(),
+                target: asset.initial.clone(),
+                from: vec![],
+                elapsed: duration,
+            },
+        })
+    }
+
+    fn sample(&self, f: &Flight, t: f64) -> Vec<Track> {
+        let node = &self.nodes[&f.target];
+        if t >= self.duration {
+            return node.offsets.iter().copied().map(Track::at).collect();
+        }
+        f.from
+            .iter()
+            .zip(&node.offsets)
+            .zip(&node.durations)
+            .map(|((track, &to), &duration)| {
+                if t >= duration {
+                    Track::at(to)
+                } else {
+                    track.towards(to, t, duration)
+                }
+            })
+            .collect()
+    }
+
+    fn positions(&self, f: &Flight, t: f64) -> Vec<Vec4> {
+        self.sample(f, t).into_iter().map(|v| v.position).collect()
+    }
+
+    pub(super) fn transitioning(&self) -> bool {
+        self.flight.elapsed < self.duration
+    }
+
+    pub(super) fn advance(&mut self, delta: f64) {
+        let f = &mut self.flight;
+        f.elapsed = (f.elapsed + delta).min(self.duration);
+        if f.elapsed >= self.duration && f.settled != f.target {
+            f.settled.clone_from(&f.target)
+        }
+    }
+
+    fn next(
+        &self,
+        name: &str,
+        spin: Option<&Spin>,
+        check: impl FnOnce(&Flight) -> Result<()>,
+    ) -> Result<Option<Flight>> {
+        let f = &self.flight;
+        if name == f.target {
+            return Ok(None);
+        }
+        let source = match self.redirect {
+            Redirect::Target => &f.target,
+            Redirect::Settled if name == f.settled => &f.target,
+            Redirect::Settled => &f.settled,
+        };
+        ensure!(
+            self.nodes[source].to.iter().any(|n| n == name),
+            "no edge {source} -> {name}"
+        );
+        let next = Flight {
+            settled: f.settled.clone(),
+            target: name.into(),
+            from: self.sample(f, f.elapsed),
+            elapsed: 0.,
+        };
+        // A settled edge without spin was screened at bind time. Redirects
+        // inherit velocity and a running spin can start at a different phase.
+        if self.transitioning() || spin.is_some() {
+            check(&next)?;
+        }
+        Ok(Some(next))
+    }
+
+    fn check_path(
+        &self,
+        f: &Flight,
+        rotation: Option<&Spin>,
+        check: impl Fn(f64) -> Result<()>,
+    ) -> Result<()> {
+        let remaining = self.duration - f.elapsed;
+        let steps = rotation.map_or(24, |spin| {
+            let r = spin.rotation;
+            // Bound the per-input screen to one cycle worth of rotation samples.
+            (remaining / r.period * r.steps() as f64)
+                .ceil()
+                .clamp(24., r.steps().max(24) as f64) as usize
+        });
+        for step in 0..=steps {
+            let dt = remaining * step as f64 / steps as f64;
+            check(dt)
+                .with_context(|| format!("{} -> {} at {step}/{steps}", f.settled, f.target))?;
+        }
+        Ok(())
+    }
+
+    fn validate(
+        &self,
+        endpoint: impl Fn(&str, &[Vec4]) -> Result<()>,
+        path: impl Fn(&Flight) -> Result<()>,
+    ) -> Result<()> {
+        for (name, node) in &self.nodes {
+            endpoint(name, &node.offsets)?;
+            for target in &node.to {
+                let f = Flight {
+                    settled: name.clone(),
+                    target: target.clone(),
+                    from: node.offsets.iter().copied().map(Track::at).collect(),
+                    elapsed: 0.,
+                };
+                path(&f)?;
+            }
+        }
+        if self.transitioning() {
+            path(&self.flight)?;
+        }
+        Ok(())
+    }
+}
+
+impl Player {
+    fn bind(asset: &Forms, base: &Pose) -> Result<Self> {
+        ensure!(
+            base.formation.playback() == Playback::Static,
+            "forms require a static composition"
+        );
+        let children = base.formation.children();
+        let first = base.formation.chains().count();
+        let seat_index = |id: &str| {
+            base.formation
+                .seat_index(id)
+                .and_then(|i| i.checked_sub(first))
+                .with_context(|| format!("unknown seat {id} ({} direct seats)", children.len()))
+        };
+        let mut layers = Vec::new();
+        for [front, back] in &asset.front_of {
+            ensure!(front != back, "same plate in layer pair");
+            let pair = [seat_index(front)?, seat_index(back)?];
+            ensure!(
+                pair.iter().all(|&i| children[i].face == rig::Face::Plate),
+                "front_of requires two plates"
+            );
+            layers.push(pair.map(|i| first + i));
+        }
+        let mut joints = vec![None; children.len()];
+        let graph = Graph::bind(asset, children.len(), seat_index, |name, form, offsets| {
+            ensure!(
+                form.regions.is_empty(),
+                "form {name}: planar regions require a print"
+            );
             let mut bind = |seat: &str, joint: Joint, value: Vec4| -> Result<()> {
                 let i = seat_index(seat).with_context(|| format!("form {name}"))?;
                 if joint != Joint::Offset {
@@ -170,36 +338,12 @@ impl Player {
                 );
                 bind(seat, joint, (target - tip).extend(0.).extend(fold))?;
             }
-            let mut durations = vec![duration; children.len()];
-            for (seat, &seconds) in &form.arrive {
-                ensure!(
-                    (seconds as f32).is_normal() && seconds > 0. && seconds <= duration,
-                    "form {name}: invalid arrival time for {seat}"
-                );
-                durations[seat_index(seat)?] = seconds;
-            }
-            pending.extend(form.to.iter().cloned());
-            nodes.insert(
-                name,
-                Node {
-                    offsets,
-                    durations,
-                    to: form.to.clone(),
-                },
-            );
-        }
+            Ok(())
+        })?;
         Ok(Self {
-            nodes,
+            graph,
             joints,
             layers,
-            redirect: asset.redirect,
-            duration,
-            flight: Flight {
-                settled: asset.initial.clone(),
-                target: asset.initial.clone(),
-                from: vec![],
-                elapsed: duration,
-            },
         })
     }
 
@@ -225,7 +369,7 @@ impl Player {
             joints.push(joint);
         }
         let mut nodes = BTreeMap::new();
-        for (name, node) in &self.nodes {
+        for (name, node) in &self.graph.nodes {
             let offsets: Vec<_> = prior
                 .iter()
                 .map(|old| old.map_or(Vec4::ZERO, |i| node.offsets[i]))
@@ -247,7 +391,7 @@ impl Player {
                     offsets,
                     durations: prior
                         .iter()
-                        .map(|old| old.map_or(self.duration, |i| node.durations[i]))
+                        .map(|old| old.map_or(self.graph.duration, |i| node.durations[i]))
                         .collect(),
                     to: node.to.clone(),
                 },
@@ -264,7 +408,7 @@ impl Player {
             .iter()
             .map(|&[a, b]| Ok([index(a)?, index(b)?]))
             .collect::<Result<_>>()?;
-        let f = &self.flight;
+        let f = &self.graph.flight;
         let from = prior
             .iter()
             .map(|old| {
@@ -273,37 +417,20 @@ impl Player {
             })
             .collect();
         Ok(Self {
-            nodes,
             joints,
             layers,
-            duration: self.duration,
-            redirect: self.redirect,
-            flight: Flight {
-                settled: f.settled.clone(),
-                target: f.target.clone(),
-                from,
-                elapsed: f.elapsed,
+            graph: Graph {
+                nodes,
+                duration: self.graph.duration,
+                redirect: self.graph.redirect,
+                flight: Flight {
+                    settled: f.settled.clone(),
+                    target: f.target.clone(),
+                    from,
+                    elapsed: f.elapsed,
+                },
             },
         })
-    }
-
-    fn sample(&self, f: &Flight, t: f64) -> Vec<Track> {
-        let node = &self.nodes[&f.target];
-        if t >= self.duration {
-            return node.offsets.iter().copied().map(Track::at).collect();
-        }
-        f.from
-            .iter()
-            .zip(&node.offsets)
-            .zip(&node.durations)
-            .map(|((track, &to), &duration)| {
-                if t >= duration {
-                    Track::at(to)
-                } else {
-                    track.towards(to, t, duration)
-                }
-            })
-            .collect()
     }
 
     fn evaluate(&self, rig: &Rig, offsets: &[Vec4]) -> Pose {
@@ -311,46 +438,33 @@ impl Player {
     }
 
     fn pose_at(&self, rig: &Rig, f: &Flight, t: f64) -> Pose {
-        if t >= self.duration {
-            return self.evaluate(rig, &self.nodes[&f.target].offsets);
+        if t >= self.graph.duration {
+            return self.evaluate(rig, &self.graph.nodes[&f.target].offsets);
         }
-        let offsets = self
-            .sample(f, t)
-            .into_iter()
-            .map(|v| v.position)
-            .collect::<Vec<_>>();
+        let offsets = self.graph.positions(f, t);
         self.evaluate(rig, &offsets)
     }
 
     pub(super) fn pose(&self, rig: &Rig) -> Pose {
-        self.pose_at(rig, &self.flight, self.flight.elapsed)
+        self.pose_at(rig, &self.graph.flight, self.graph.flight.elapsed)
     }
 
     pub(super) fn transitioning(&self) -> bool {
-        self.flight.elapsed < self.duration
+        self.graph.transitioning()
     }
-
     pub(super) fn advance(&mut self, delta: f64) {
-        let f = &mut self.flight;
-        f.elapsed = (f.elapsed + delta).min(self.duration);
-        if f.elapsed >= self.duration && f.settled != f.target {
-            f.settled.clone_from(&f.target)
-        }
+        self.graph.advance(delta);
     }
 
-    fn check(&self, pose: &Pose) -> Result<()> {
-        for &[a, b] in &self.layers {
-            Camera::new(pose, POSTER_SIZE)
-                .check_layer(pose.satellites[a], pose.satellites[b])
-                .map_err(anyhow::Error::msg)
-                .with_context(|| format!("plate {a} over {b}"))?;
-        }
-        check(pose)
-    }
-
-    fn check_path(&self, rig: &Rig, f: &Flight, rotation: Option<&Spin>) -> Result<()> {
+    fn check_path(
+        &self,
+        rig: &Rig,
+        f: &Flight,
+        rotation: Option<&Spin>,
+        views: Option<Spatial>,
+    ) -> Result<()> {
         // A redirect inherits velocity. Screen that exact curve before committing.
-        let node = &self.nodes[&f.target];
+        let node = &self.graph.nodes[&f.target];
         for (i, (&joint, from)) in self.joints.iter().zip(&f.from).enumerate() {
             let Some(joint) = joint else { continue };
             let channel = match joint {
@@ -363,48 +477,33 @@ impl Player {
                     .with_context(|| format!("{} -> {} at reversal", f.settled, f.target))?;
             }
         }
-        let remaining = self.duration - f.elapsed;
-        let steps = rotation.map_or(24, |spin| {
-            let r = spin.rotation;
-            // Bound the per-input screen to one cycle worth of rotation samples.
-            (remaining / r.period * r.steps() as f64)
-                .ceil()
-                .clamp(24., r.steps().max(24) as f64) as usize
-        });
-        for step in 0..=steps {
-            let dt = remaining * step as f64 / steps as f64;
+        self.graph.check_path(f, rotation, |dt| {
             let mut pose = self.pose_at(rig, f, f.elapsed + dt);
             if let Some(spin) = rotation {
                 spin.apply(&mut pose, dt);
             }
-            self.check(&pose)
-                .with_context(|| format!("{} -> {} at {step}/{steps}", f.settled, f.target))?;
-        }
-        Ok(())
+            check(&mut pose, views, &self.layers)
+        })
     }
 
-    pub(super) fn validate(&self, rig: &Rig, rotation: Option<&Spin>) -> Result<()> {
-        for (name, node) in &self.nodes {
-            let pose = self.evaluate(rig, &node.offsets);
-            self.check(&pose).with_context(|| format!("form {name}"))?;
-            if let Some(r) = rotation {
-                r.validate(&pose)
-                    .with_context(|| format!("rotation in {name}"))?;
-            }
-            for target in &node.to {
-                let f = Flight {
-                    settled: name.clone(),
-                    target: target.clone(),
-                    from: node.offsets.iter().copied().map(Track::at).collect(),
-                    elapsed: 0.,
-                };
-                self.check_path(rig, &f, rotation)?;
-            }
-        }
-        if self.transitioning() {
-            self.check_path(rig, &self.flight, rotation)?;
-        }
-        Ok(())
+    pub(super) fn validate(
+        &self,
+        rig: &Rig,
+        rotation: Option<&Spin>,
+        views: Option<Spatial>,
+    ) -> Result<()> {
+        self.graph.validate(
+            |name, offsets| {
+                let mut pose = self.evaluate(rig, offsets);
+                check(&mut pose, views, &self.layers).with_context(|| format!("form {name}"))?;
+                if let Some(r) = rotation {
+                    r.validate(&pose, views)
+                        .with_context(|| format!("rotation in {name}"))?;
+                }
+                Ok(())
+            },
+            |f| self.check_path(rig, f, rotation, views),
+        )
     }
 }
 
@@ -515,35 +614,49 @@ impl Form {
     }
 }
 
+#[derive(PartialEq)]
+enum Cast {
+    Extremes,
+    Legacy,
+    Spatial,
+}
+
+// Keep both strokes relative to rest until the editable graph is emitted.
+// In particular a cell's stored tip is absolute, but its travel is not.
+struct CastMount {
+    id: String,
+    joint: Option<Joint>, // None for a region on a print.
+    offsets: [Vec4; 2],
+    arrive: [f64; 2],
+    halvings: u8,
+}
+
 impl Forms {
     /// Build editable targets for the charge / release / return cues.
     /// Derive from the resolved asset so archives and live draws use the same pins.
     pub fn cast(formation: &crate::Formation) -> Result<Self> {
-        Self::derive(formation, true)
+        Self::sequence(&Self::derive(formation, Cast::Legacy)?)
     }
 
     // Before reducing individual strokes, let the parent see the intended lift
     // and counter-fold of every connected plate in the same pose.
     pub(crate) fn cast_extremes(base: &Pose) -> Result<[Pose; 2]> {
-        let graph = Self::derive(&base.formation, false)?;
+        let graph = Self::sequence(&Self::derive(&base.formation, Cast::Extremes)?)?;
         let player = Player::bind(&graph, base)?;
         let rig = Rig::with_formation(crate::Phase::New, base.formation.clone());
-        Ok(["rise", "fan"].map(|name| player.evaluate(&rig, &player.nodes[name].offsets)))
+        Ok(["rise", "fan"].map(|name| player.evaluate(&rig, &player.graph.nodes[name].offsets)))
     }
 
-    fn derive(formation: &crate::Formation, fit: bool) -> Result<Self> {
+    fn derive(formation: &crate::Formation, mode: Cast) -> Result<Vec<CastMount>> {
         ensure!(
             formation.playback() == Playback::Static,
             "cast requires static playback"
         );
         let mut pose = formation.initial_pose();
-        pose.yaw = quality::SIDE_YAW;
-        let next = |name: &str| Form {
-            to: vec![name.into()],
-            ..Form::default()
-        };
-        let mut rise = next("fan");
-        let mut fan = next("lean");
+        if mode != Cast::Spatial {
+            pose.yaw = quality::SIDE_YAW;
+        }
+        let mut mounts = Vec::new();
         let first = formation.chains().count();
         let seats = &pose.satellites[first..];
         let base = pose.rings[0];
@@ -573,7 +686,9 @@ impl Forms {
             let mut beat = (distance / base.radius).min(1.);
             // Budget a degree per spare pixel at the far side of the oblique
             // view. Equal mounts at equal radii keep the same amplitude.
-            let mut angle = if child.instance.is_some() {
+            let mut angle = if mode == Cast::Spatial {
+                child.fold_deg.abs().clamp(12., 34.)
+            } else if child.instance.is_some() {
                 let px = camera
                     .swept_mount(disc)
                     .pixel_radius(Vec2::from(POSTER_SIZE.map(|n| n as f32)));
@@ -624,15 +739,22 @@ impl Forms {
                     (joint, Vec4::W * angle, Vec4::W * -angle)
                 } else if relay || feeds > 0 {
                     let lift = child.scale * 0.35;
-                    let offset = |z, fold| Vec4::new(0., 0., z, fold);
-                    (Joint::Offset, offset(lift, angle), offset(-lift, -angle))
+                    let up = if mode == Cast::Spatial {
+                        // Draw the rim inward while separating the axial layers.
+                        // A relay and its terminal plate fold in opposite directions.
+                        let [x, y, z] = child.offset;
+                        Vec4::new(-x * 0.18, -y * 0.18, z * 0.32 + lift, angle)
+                    } else {
+                        Vec4::new(0., 0., lift, angle)
+                    };
+                    (Joint::Offset, up, -up)
                 } else {
                     continue;
                 }
             };
             let charge = 0.8 + 0.7 * f64::from(beat);
             let release = 1.5 - 0.7 * f64::from(beat);
-            let [up, down] = if fit {
+            let [up, down] = if mode == Cast::Legacy {
                 fit_branch(&pose, i, joint, [up, down], (release / charge) as f32)
             } else {
                 [up, down]
@@ -640,24 +762,85 @@ impl Forms {
             if up == Vec4::ZERO && down == Vec4::ZERO {
                 continue;
             }
-            rise.mount(id, joint, up);
-            fan.mount(id, joint, down);
-            rise.arrive.insert(id.clone(), charge);
-            fan.arrive.insert(id.clone(), release);
+            mounts.push(CastMount {
+                id: id.clone(),
+                joint: Some(joint),
+                offsets: [up, down],
+                arrive: [charge, release],
+                halvings: 0,
+            });
         }
-        ensure!(!rise.arrive.is_empty(), "no compatible cast mounts");
+        Ok(mounts)
+    }
+
+    fn sequence(mounts: &[CastMount]) -> Result<Self> {
+        ensure!(!mounts.is_empty(), "no compatible cast mounts");
+        let mut rise = Form::default();
+        let mut fan = Form::default();
+        for mount in mounts {
+            for (i, form) in [&mut rise, &mut fan].into_iter().enumerate() {
+                let offset = mount.offsets[i];
+                if let Some(joint) = mount.joint {
+                    form.mount(&mount.id, joint, offset);
+                } else {
+                    form.regions.insert(mount.id.clone(), offset.into());
+                }
+                form.arrive.insert(mount.id.clone(), mount.arrive[i]);
+            }
+        }
+        rise.to.push("fan".into());
+        fan.to.push("lean".into());
         Ok(Self {
             initial: "rest".into(),
             redirect: Redirect::Target,
             seconds: 1.5,
             forms: BTreeMap::from([
-                ("rest".into(), next("rise")),
+                (
+                    "rest".into(),
+                    Form {
+                        to: vec!["rise".into()],
+                        ..Form::default()
+                    },
+                ),
                 ("rise".into(), rise),
                 ("fan".into(), fan),
                 ("lean".into(), Form::default()),
             ]),
             front_of: vec![],
         })
+    }
+
+    // A resolved asset keeps its anchors. Feed a failed sweep back into
+    // the automatic travel budget only. Never shorten a hand-authored graph.
+    fn fit(
+        mut mounts: Vec<CastMount>,
+        mut install: impl FnMut(&Forms) -> Result<()>,
+    ) -> Result<Self> {
+        loop {
+            let graph = Self::sequence(&mounts)?;
+            let Err(error) = install(&graph) else {
+                return Ok(graph);
+            };
+            let Some(hit) = error.downcast_ref::<quality::Affected>() else {
+                return Err(error);
+            };
+            let mut changed = false;
+            mounts.retain_mut(|mount| {
+                if !hit.0.contains(&mount.id) {
+                    return true;
+                }
+                changed = true;
+                if mount.halvings == 3 {
+                    return false;
+                }
+                mount.offsets = mount.offsets.map(|delta| delta * 0.5);
+                mount.halvings += 1;
+                true
+            });
+            if !changed || mounts.is_empty() {
+                return Err(error).context("no compatible cast travel");
+            }
+        }
     }
 
     /// Screen the static stream for this graph and spin, or check one exact variant.
@@ -695,22 +878,20 @@ impl Forms {
     ) -> Result<(Pose, Vec<Pose>)> {
         let player = Player::bind(self, &formation.initial_pose())?;
         let rig = Rig::with_formation(crate::Phase::New, formation);
-        player.validate(&rig, None)?;
+        player.validate(&rig, None, None)?;
         if let Some(r) = spin {
-            player.validate(&rig, Some(&Spin::start(r, &player.pose(&rig))))?;
+            player.validate(&rig, Some(&Spin::start(r, &player.pose(&rig))), None)?;
         }
         // Mount validation uses the scene camera. The front views are
         // required even if the caller never measures their ink.
         let front = |name: &str, mut pose: Pose| -> Result<Pose> {
             pose.yaw = 0.;
-            player
-                .check(&pose)
-                .with_context(|| format!("front {name}"))?;
+            check(&mut pose, None, &player.layers).with_context(|| format!("front {name}"))?;
             Ok(pose)
         };
         let first = front(&self.initial, player.pose(&rig))?;
-        let mut others = Vec::with_capacity(player.nodes.len());
-        for (name, node) in &player.nodes {
+        let mut others = Vec::with_capacity(player.graph.nodes.len());
+        for (name, node) in &player.graph.nodes {
             if name != &self.initial {
                 let pose = player.evaluate(&rig, &node.offsets);
                 others.push(front(name, pose)?);
@@ -743,9 +924,9 @@ impl Scene {
             .map(|p| p.rebind(&base, &prior))
             .transpose()?;
         if let Some(p) = &player {
-            p.validate(&rig, spin.as_ref())?;
+            p.validate(&rig, spin.as_ref(), self.frame().spatial)?;
         } else if let Some(s) = &spin {
-            s.validate(&base)?;
+            s.validate(&base, self.frame().spatial)?;
         }
         let world = self.0.world_mut();
         world.insert_resource(rig);
@@ -756,60 +937,66 @@ impl Scene {
         Ok(())
     }
 
+    /// Derive and mount a spatial cast on this fixed layout. Return the
+    /// fitted graph so offline playback needs no generation or refitting.
+    pub fn set_cast(&mut self) -> Result<Forms> {
+        ensure!(
+            self.frame().spatial.is_some(),
+            "use Spatial::scene for a spatial cast"
+        );
+        let mounts = Forms::derive(&self.pose().formation, Cast::Spatial)?;
+        Forms::fit(mounts, |g| self.mount(g))
+    }
+
     pub fn set_forms(&mut self, asset: Forms) -> Result<()> {
-        let player = Player::bind(&asset, &self.pose().formation.initial_pose())?;
+        self.mount(&asset)
+    }
+
+    fn mount(&mut self, asset: &Forms) -> Result<()> {
+        let player = Player::bind(asset, &self.pose().formation.initial_pose())?;
         player.validate(
             self.0.world().resource::<Rig>(),
             self.frame().rotation.as_ref(),
+            self.frame().spatial,
         )?;
         self.0.world_mut().resource_mut::<Frame>().forms = Some(player);
         self.0.update();
         Ok(())
     }
 
-    /// Detach the graph immediately. Independent rotation keeps its own clock.
-    pub fn clear_forms(&mut self) {
+    /// Detach without restarting rotation. Keep the graph if the original
+    /// layout cannot carry the remaining rotation through the selected views.
+    pub fn clear_forms(&mut self) -> Result<()> {
+        let frame = self.frame();
+        if let (Some(_), Some(spin)) = (&frame.forms, &frame.rotation) {
+            spin.validate(&frame.pose.formation.initial_pose(), frame.spatial)?;
+        }
         self.0.world_mut().resource_mut::<Frame>().forms = None;
         self.0.update();
+        Ok(())
     }
 
     pub fn form_target(&self) -> Option<&str> {
-        Some(&self.frame().forms.as_ref()?.flight.target)
+        Some(&self.frame().forms.as_ref()?.graph.flight.target)
     }
 
     pub fn select_form(&mut self, name: &str) -> Result<()> {
         let frame = self.frame();
         let p = frame.forms.as_ref().context("no forms mounted")?;
-        let f = &p.flight;
-        if name == f.target {
+        let spin = frame.rotation.as_ref();
+        let Some(next) = p.graph.next(name, spin, |f| {
+            p.check_path(self.0.world().resource::<Rig>(), f, spin, frame.spatial)
+        })?
+        else {
             return Ok(());
-        }
-        let source = match p.redirect {
-            Redirect::Target => &f.target,
-            Redirect::Settled if name == f.settled => &f.target,
-            Redirect::Settled => &f.settled,
         };
-        ensure!(
-            p.nodes[source].to.iter().any(|n| n == name),
-            "no edge {source} -> {name}"
-        );
-        let next = Flight {
-            settled: f.settled.clone(),
-            target: name.into(),
-            from: p.sample(f, f.elapsed),
-            elapsed: 0.,
-        };
-        p.check_path(
-            self.0.world().resource::<Rig>(),
-            &next,
-            frame.rotation.as_ref(),
-        )?;
         self.0
             .world_mut()
             .resource_mut::<Frame>()
             .forms
             .as_mut()
             .unwrap()
+            .graph
             .flight = next;
         self.0.update();
         Ok(())
@@ -820,7 +1007,7 @@ impl Scene {
         self.frame()
             .forms
             .iter()
-            .flat_map(|p| p.nodes.keys().map(String::as_str))
+            .flat_map(|p| p.graph.nodes.keys().map(String::as_str))
     }
 }
 
@@ -931,7 +1118,7 @@ mod tests {
             scene.pose().satellites[0].rotation,
             original.satellites[0].rotation
         );
-        scene.clear_forms();
+        scene.clear_forms()?;
         scene.set_rotation(None)?;
         assert_eq!(scene.pose(), &original);
 

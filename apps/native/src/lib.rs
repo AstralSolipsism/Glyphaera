@@ -291,28 +291,40 @@ fn sample_dir(out: &Path, seed: u64, variant: Option<usize>) -> Result<std::path
     Ok(dir)
 }
 
-async fn print_renderer(root: &Path, size: [u32; 2]) -> Result<Renderer> {
-    Renderer::planar(
+pub async fn print_renderer(
+    root: &Path,
+    target: Option<wgpu::SurfaceTarget<'static>>,
+    size: [u32; 2],
+) -> Result<Renderer> {
+    Renderer::planar_target(
         &fs::read(root.join("atlas.json"))?,
         &fs::read(root.join("atlas.png"))?,
+        target,
         size,
     )
     .await
 }
 
+pub fn capture_planar(
+    renderer: &mut Renderer,
+    print: &draw::Planar,
+    wire: bool,
+) -> Result<RgbaImage> {
+    capture_with(renderer, print.size(), |r, view| {
+        r.paint_planar(print, wire, view)
+    })
+}
+
 fn print_pair(file: &Path, renderer: &mut Renderer, print: &draw::Planar) -> Result<()> {
     for (name, wire) in [("planar.png", false), ("wire.png", true)] {
-        capture_with(renderer, print.size(), |r, view| {
-            r.paint_planar(print, wire, view)
-        })?
-        .save(file.with_file_name(name))?;
+        capture_planar(renderer, print, wire)?.save(file.with_file_name(name))?;
     }
     Ok(())
 }
 
 pub async fn export_planar(root: &Path, file: &Path) -> Result<()> {
     let print = draw::Planar::parse(&fs::read(file)?)?;
-    let mut renderer = print_renderer(root, print.size()).await?;
+    let mut renderer = print_renderer(root, None, print.size()).await?;
     print_pair(file, &mut renderer, &print)
 }
 
@@ -323,7 +335,7 @@ pub async fn planar_samples(
     variant: Option<usize>,
     plan: Option<&draw::PlanarPlan>,
 ) -> Result<()> {
-    let mut renderer = print_renderer(root, size).await?;
+    let mut renderer = print_renderer(root, None, size).await?;
     let out = root.join("samples/planar");
     fs::create_dir_all(&out)?;
     let mut failed = 0;
@@ -564,7 +576,7 @@ pub fn static_pack(root: &Path, seed: u64) -> Result<Pack> {
     configured_pack(root, &config)
 }
 
-fn configured_pack(root: &Path, config: &[u8]) -> Result<Pack> {
+pub fn configured_pack(root: &Path, config: &[u8]) -> Result<Pack> {
     Pack::with_formation(
         &fs::read(root.join("atlas.json"))?,
         &fs::read(root.join("atlas.png"))?,
@@ -590,7 +602,8 @@ pub fn forms_with_variant(
     variant: Option<usize>,
 ) -> Result<(Pack, Scene)> {
     let source = source.to_string();
-    let forms: Option<draw::Forms> = if path == Path::new("--auto") {
+    let auto = path == Path::new("--auto");
+    let forms: Option<draw::Forms> = if auto || path == Path::new("--none") {
         None
     } else {
         Some(serde_json::from_slice(&fs::read(path)?)?)
@@ -605,7 +618,8 @@ pub fn forms_with_variant(
         Ok(seed) => {
             let sample = match &forms {
                 Some(graph) => graph.select(seed, spin, variant)?.winner,
-                None => draw::Source::Free(Playback::Static).cast(seed, variant, None)?,
+                None if auto => draw::Source::Free(Playback::Static).cast(seed, variant, None)?,
+                None => draw::select(seed, Playback::Static, variant)?.winner,
             };
             configured_pack(root, &sample.config)?
         }
@@ -615,10 +629,16 @@ pub fn forms_with_variant(
         }
     };
     let mut scene = Scene::from_formation(&pack.formation);
-    scene.set_forms(match forms {
-        Some(graph) => graph,
-        None => draw::Forms::cast(&pack.formation)?,
-    })?;
+    if let Some(graph) = forms {
+        scene.set_forms(graph)?;
+    } else if auto {
+        scene.set_forms(draw::Forms::cast(&pack.formation)?)?;
+    } else {
+        anyhow::ensure!(
+            pack.formation.playback() == Playback::Static,
+            "expected static formation"
+        );
+    }
     if spin.is_some() {
         scene.set_rotation(spin)?;
     }

@@ -22,21 +22,31 @@ impl Renderer {
         target: Option<gpu::SurfaceTarget<'static>>,
         size: [u32; 2],
     ) -> Result<Self> {
-        Self::from_atlas(pack.atlas, target, size).await
+        Self::from_atlas(pack.atlas, target, size, false).await
     }
 
     /// Open the same artwork without loading a scene or a formation.
     pub async fn planar(json: &[u8], png: &[u8], size: [u32; 2]) -> Result<Self> {
+        Self::planar_target(json, png, None, size).await
+    }
+
+    pub async fn planar_target(
+        json: &[u8],
+        png: &[u8],
+        target: Option<gpu::SurfaceTarget<'static>>,
+        size: [u32; 2],
+    ) -> Result<Self> {
         crate::Planar::check_size(size)?;
         let atlas = atlas::Atlas::open(json, png)?;
         crate::mesh::validate_catalog(&atlas.sprites)?;
-        Self::from_atlas(atlas, None, size).await
+        Self::from_atlas(atlas, target, size, true).await
     }
 
     async fn from_atlas(
         atlas: atlas::Atlas,
         target: Option<gpu::SurfaceTarget<'static>>,
         [w, h]: [u32; 2],
+        direct: bool,
     ) -> Result<Self> {
         let instance = gpu::Instance::default();
         let surface = target.map(|t| instance.create_surface(t)).transpose()?;
@@ -95,13 +105,16 @@ impl Renderer {
                 module: &shader,
                 entry_point: None,
                 compilation_options: Default::default(),
-                targets: &[const {
-                    Some(gpu::ColorTargetState {
-                        format: bloom::FORMAT,
-                        blend: Some(gpu::BlendState::ALPHA_BLENDING),
-                        write_mask: gpu::ColorWrites::ALL,
-                    })
-                }; 2],
+                // Prints bypass the bloom pass, including on BGRA windows.
+                targets: &[if direct { format } else { bloom::FORMAT }, bloom::FORMAT].map(
+                    |format| {
+                        Some(gpu::ColorTargetState {
+                            format,
+                            blend: Some(gpu::BlendState::ALPHA_BLENDING),
+                            write_mask: gpu::ColorWrites::ALL,
+                        })
+                    },
+                ),
             }),
             primitive: Default::default(),
             depth_stencil: None,
@@ -164,7 +177,7 @@ impl Renderer {
         })
     }
 
-    pub fn present(&mut self, pose: &Pose, size: [u32; 2]) -> Result<()> {
+    fn acquire(&mut self, size: [u32; 2]) -> Result<gpu::SurfaceTexture> {
         let (surface, config) = self.screen.as_mut().context("no surface")?;
         if [config.width, config.height] != size {
             [config.width, config.height] = size;
@@ -174,6 +187,22 @@ impl Renderer {
             gpu::CurrentSurfaceTexture::Success(f) | gpu::CurrentSurfaceTexture::Suboptimal(f) => f,
             error => bail!("surface: {error:?}"),
         };
+        Ok(frame)
+    }
+
+    pub fn present_planar(&mut self, print: &crate::Planar) -> Result<()> {
+        let frame = self.acquire(print.size())?;
+        self.paint_planar(
+            print,
+            false,
+            &frame.texture.create_view(&Default::default()),
+        );
+        self.queue.present(frame);
+        Ok(())
+    }
+
+    pub fn present(&mut self, pose: &Pose, size: [u32; 2]) -> Result<()> {
+        let frame = self.acquire(size)?;
         self.paint(pose, size, &frame.texture.create_view(&Default::default()));
         self.queue.present(frame);
         Ok(())

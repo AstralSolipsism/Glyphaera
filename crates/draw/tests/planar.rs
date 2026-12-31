@@ -143,3 +143,129 @@ fn masks_and_crossings_are_local_to_the_saved_drawing() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn a_flat_show_releases_from_the_moving_region_and_replays_without_spatial_mounts() -> Result<()> {
+    use std::time::Duration;
+    let mut print = Planar::select(2078000, [1344, 960], Some(0), None)?.winner;
+    let bytes = serde_json::to_vec(&print)?;
+    let centers = |p: &Planar| p.placements().map(|(_, pt, a)| (pt, a)).collect::<Vec<_>>();
+    let still = centers(&print);
+    let cast = print.set_cast()?;
+    let mut replay = Planar::parse(&bytes)?;
+    replay.set_forms(serde_json::from_slice(&serde_json::to_vec(&cast)?)?)?;
+    let mut show: draw::Show = serde_json::from_value(json!({"cues":[
+        {"when":{"event":"charge"},"target":"rise"},
+        {"when":{"event":"release"},"target":"fan"},
+        {"when":{"after_ms":2000},"target":"lean"}]}))?;
+    assert!(!show.tick(&mut print, Duration::ZERO, Some("release"))?);
+    show.tick(&mut print, Duration::ZERO, Some("charge"))?;
+    show.tick(&mut print, Duration::from_millis(400), None)?;
+    assert!(print.is_animating());
+    let moving = centers(&print);
+    assert_ne!(moving[1].0, still[1].0);
+    assert_eq!(moving[0], still[0]);
+    assert!(print.select_form("lean").is_err());
+    show.tick(&mut print, Duration::ZERO, Some("release"))?;
+    assert_eq!(centers(&print), moving);
+    replay.select_form("rise")?;
+    replay.advance(0.4);
+    replay.select_form("fan")?;
+    replay.advance(0.25);
+    show.tick(&mut print, Duration::from_millis(250), None)?;
+    assert_eq!(centers(&print), centers(&replay));
+    show.tick(&mut print, Duration::from_secs(4), None)?;
+    assert_eq!(centers(&print), still);
+    assert!(!print.is_animating());
+    assert_eq!(serde_json::to_vec(&print)?, bytes);
+    Ok(())
+}
+
+#[test]
+fn a_region_carries_its_children_and_rejects_only_reachable_bad_paths() -> Result<()> {
+    let mut print = Planar::select(2078000, [1344, 960], Some(0), None)?.winner;
+    let position =
+        |p: &Planar, id: &str| p.placements().find(|(name, _, _)| *name == id).unwrap().1;
+    let before = position(&print, "relay/eye");
+    let mut graph = json!({"initial":"a","seconds":1.,"redirect":"target","forms":{
+        "a":{"to":["b"]},"b":{"regions":{"relay":[8,-10,0,0]}},
+        "unused":{"offsets":{"north":[0,0,0,90]}}
+    }});
+    print.set_forms(serde_json::from_value(graph.clone())?)?;
+    print.select_form("b")?;
+    print.advance(1.);
+    let after = [before[0] + 8., before[1] - 10.];
+    assert_eq!(position(&print, "relay/eye"), after);
+    graph["forms"]["b"]["to"] = json!(["unused"]);
+    assert!(
+        print
+            .set_forms(serde_json::from_value(graph.clone())?)
+            .is_err()
+    );
+    // Move between the two horizontal margins via the short dimension.
+    graph["forms"]["unused"] = json!({"regions":{"relay":[0,310,180,0]}});
+    let error = print.set_forms(serde_json::from_value(graph)?).unwrap_err();
+    assert!(format!("{error:#}").contains("b -> unused at"));
+    assert_eq!(position(&print, "relay/eye"), after);
+    let missing = json!({"initial":"a","seconds":1.,"redirect":"target","forms":{
+        "a":{"arrive":{"missing":0.5}}
+    }});
+    let error = print
+        .set_forms(serde_json::from_value(missing)?)
+        .unwrap_err();
+    assert!(error.to_string().contains("unknown layer missing"));
+    let spin = draw::Rotation {
+        period: 4.,
+        primary: 1,
+        others: 0,
+    };
+    print.set_rotation(Some(spin))?;
+    print.advance(0.5);
+    print.clear_forms()?;
+    assert_eq!(print.form_target(), None);
+    assert!(print.is_animating());
+    print.advance(0.5);
+    let rotated = position(&print, "relay/eye");
+    assert!((rotated[0] + before[1]).abs() < 0.001 && (rotated[1] - before[0]).abs() < 0.001);
+    print.set_rotation(Some(draw::Rotation {
+        primary: 0,
+        others: -1,
+        ..spin
+    }))?;
+    print.advance(1.);
+    assert_eq!(position(&print, "relay/eye"), before);
+    print.set_rotation(None)?;
+    assert!(!print.is_animating());
+    Ok(())
+}
+
+#[test]
+fn a_spinning_print_keeps_the_form_that_holds_its_cover_on_the_sheet() -> Result<()> {
+    let line = json!({"paths":[{"shape":{"fold":[[-1,0],[1,0]]},"scale":1,"width":2}]});
+    let sheet = json!({"size":[256,256],"index":0,"style":"frost","layers":[
+        {"address":"","center":[0,0],"radius":100,"cover":false,"drawing":line},
+        {"address":"tip","center":[95,95],"radius":12,"cover":true,"drawing":line}
+    ]});
+    let mut print = Planar::parse(&serde_json::to_vec(&sheet)?)?;
+    print.set_forms(serde_json::from_value(json!({
+        "initial":"in","seconds":1,"redirect":"target",
+        "forms":{"in":{"regions":{"tip":[-40,-40,0,0]}}}
+    }))?)?;
+    print.set_rotation(Some(draw::Rotation {
+        period: 8.,
+        primary: 1,
+        others: 0,
+    }))?;
+    print.advance(1.);
+    // At 45° the original (95,95) would rotate past the 128 px half-height.
+    let tip = |p: &Planar| p.placements().nth(1).unwrap().1;
+    let before = tip(&print);
+    assert!((before[1] - 77.782).abs() < 0.001);
+    let error = print.clear_forms().unwrap_err();
+    assert_eq!(error.root_cause().to_string(), "clipped cover at /tip");
+    assert_eq!(print.form_target(), Some("in"));
+    assert_eq!(tip(&print), before);
+    print.advance(1.);
+    assert!((tip(&print)[0] + 55.).abs() < 0.001);
+    Ok(())
+}

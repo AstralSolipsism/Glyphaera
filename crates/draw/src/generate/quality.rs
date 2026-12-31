@@ -204,13 +204,14 @@ fn detail<'a>(pose: &'a crate::Pose, camera: Camera, view: View<'_>) -> Result<(
     Ok(())
 }
 
-/// Indices are local to the failing group. Parents accumulate from leaf to root.
+/// Seats index the group's satellites, including any leading chains.
+/// Parents accumulate from leaf to root.
 #[derive(Default)]
 pub(super) struct Conflict {
     pub parents: Vec<usize>,
     pub seats: Vec<(usize, Option<usize>)>,
     pub bridge: Option<BridgeFailure>,
-    pub relation: Option<usize>,
+    pub relation: Option<super::relations::Violation>,
     pub stroke: Option<[usize; 2]>,
     pub distance: Option<f32>,
 }
@@ -224,6 +225,51 @@ pub(super) struct BridgeFailure {
 
 pub(crate) fn check(pose: &crate::Pose) -> Result<(), &'static str> {
     check_with(pose, |_, _| {})
+}
+
+// Carry the actual joint names through the same errors returned to the
+// host. Fitting never infers a cause from the human-readable reason.
+#[derive(Debug)]
+pub(crate) struct Affected(pub Vec<String>);
+
+impl std::fmt::Display for Affected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "motion at {}", self.0.join(", "))
+    }
+}
+
+pub(crate) fn motion(pose: &crate::Pose) -> anyhow::Result<()> {
+    let mut hit = Conflict::default();
+    if let Err(reason) = check_pose(pose, &mut hit) {
+        let mut seats = Vec::new();
+        if let Some(&carrier) = hit.parents.last() {
+            seats.push(carrier);
+        } else {
+            seats.extend(hit.seats.iter().map(|s| s.0));
+            if let Some(rule) = hit.relation {
+                let ids = rule.seats(pose.formation.relations());
+                seats.extend(ids.iter().filter_map(|id| pose.formation.seat_index(id)));
+            }
+            if let Some(beam) = hit.bridge {
+                let (ends, via) = pose.formation.link_anchors().nth(beam.index).unwrap();
+                seats.extend(ends.into_iter().chain(via).flatten());
+            }
+        }
+        seats.sort_unstable();
+        seats.dedup();
+        let first = pose.formation.chains().count();
+        let ids = seats
+            .into_iter()
+            .filter_map(|i| i.checked_sub(first))
+            .map(|i| pose.formation.children()[i].id.clone())
+            .collect();
+        return Err(anyhow::Error::msg(reason).context(Affected(ids)));
+    }
+    if let Err(missing) = readable(pose, Camera::new(pose, POSTER_SIZE)) {
+        let id = missing.path.last().unwrap().seat().id.clone();
+        return Err(anyhow::Error::msg(missing.reason()).context(Affected(vec![id])));
+    }
+    Ok(())
 }
 
 pub(super) fn check_with(
@@ -249,6 +295,7 @@ fn check_group(
     playback: Playback,
     hit: &mut Conflict,
 ) -> Result<(), &'static str> {
+    let first = pose.formation.chains().count();
     // A declaration in an unexpanded instance has no evaluated geometry.
     if pose.instances.len()
         != pose
@@ -258,10 +305,9 @@ fn check_group(
             .filter(|s| s.instance.is_some())
             .count()
     {
-        let first = pose.formation.chains().count();
         for (i, child) in pose.formation.children().iter().enumerate() {
             if child.instance.is_some() && !pose.instances.iter().any(|(j, _)| *j == first + i) {
-                hit.seats.push((i, None));
+                hit.seats.push((first + i, None));
                 break;
             }
         }
@@ -276,7 +322,7 @@ fn check_group(
     }
     // Coplanar plates may share engraving. A ring wall still excludes
     // any material in its radial interval, including on the same plane.
-    let seats = &pose.satellites[pose.formation.chains().count()..];
+    let seats = &pose.satellites[first..];
     let children = pose.formation.children();
     for (i, child) in children.iter().enumerate() {
         let Some(a) = child.face.bore() else { continue };
@@ -286,7 +332,7 @@ fn check_group(
             if (ring || (child.face == rig::Face::Plate && other.face == rig::Face::Plate))
                 && crate::geometry::intersect(seats[i], seat, [a, b], ring)
             {
-                hit.seats.extend([(i, None), (j, None)]);
+                hit.seats.extend([(first + i, None), (first + j, None)]);
                 return Err(if ring {
                     "intersecting annulus"
                 } else {
@@ -502,7 +548,7 @@ pub(super) fn visit_bridges(
                                 && radius < inner
                             {
                                 return Err(BridgeFailure {
-                                    blocker: Some(i),
+                                    blocker: Some(first + i),
                                     ..failure("socket inside bore")
                                 });
                             }
@@ -523,7 +569,7 @@ pub(super) fn visit_bridges(
                                 && cam.covers(plate, bore, a.midpoint(b))
                             {
                                 return Err(BridgeFailure {
-                                    blocker: Some(i),
+                                    blocker: Some(first + i),
                                     ..failure("occluded socket beam")
                                 });
                             }

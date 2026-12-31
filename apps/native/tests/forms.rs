@@ -684,6 +684,44 @@ fn changing_diagnostics_does_not_change_a_compatible_cast() -> Result<()> {
 }
 
 #[test]
+fn no_forms_keeps_the_static_pick_and_allows_spin_but_not_a_show() -> Result<()> {
+    let app = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = app.join("../../crates/draw/tests/fixture");
+    let off = "--none".as_ref();
+    // This raw variant is valid at rest but fails automatic casting.
+    let (_, still) = native::forms_with_variant(&root, 24, off, None, Some(3))?;
+    let original = draw::select(24, Playback::Static, Some(3))?.winner;
+    assert_eq!(
+        still.pose(),
+        &Formation::parse(&original.config)?.initial_pose()
+    );
+    assert!(!still.is_animating());
+    assert_eq!(still.form_target(), None);
+
+    let (_, mut spin) = native::forms(
+        &root,
+        app.join("examples/lyra.json").display(),
+        off,
+        Some(&app.join("examples/spin.json")),
+    )?;
+    assert_eq!(spin.form_target(), None);
+    let before = spin.pose().clone();
+    spin.advance(0.5);
+    assert_ne!(spin.pose(), &before);
+    spin.set_rotation(None)?;
+    assert_eq!(spin.pose(), &before);
+
+    let rejected = std::process::Command::new(env!("CARGO_BIN_EXE_native"))
+        .arg(root)
+        .args(["--show", "24", "--none"])
+        .arg(app.join("examples/cast.json"))
+        .output()?;
+    assert!(!rejected.status.success());
+    assert!(String::from_utf8(rejected.stderr)?.contains("show requires forms"));
+    Ok(())
+}
+
+#[test]
 fn auto_cast_keeps_the_same_variant_and_only_replans_unlocked_inputs() -> Result<()> {
     let root =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/draw/tests/fixture");
@@ -696,7 +734,7 @@ fn auto_cast_keeps_the_same_variant_and_only_replans_unlocked_inputs() -> Result
     scene.select_form("rise")?;
     scene.advance(0.75);
     assert!(scene.pose().satellites[0].center.z > original.satellites[0].center.z);
-    scene.clear_forms();
+    scene.clear_forms()?;
     assert_eq!(*scene.pose(), original);
     assert_eq!(draw::sample_for(24, Playback::Static)?.index, 3);
     for variant in [None, Some(3)] {

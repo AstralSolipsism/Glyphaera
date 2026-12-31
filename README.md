@@ -508,6 +508,40 @@ target/debug/native "$dir" --export
 - `Source::Spatial(request).select` 沿用原号 0 至 127、前三个合格项和种子抽取规则。`--variant` 只验指定原号。输出在 `samples/spatial/<种子>`，指定原号时追加 `-<原号>`。换机位或骨架请另备目录。`spatial.json` 保存请求，`quality.json` 记录原号，`--diagnostics` 在 `decisions.json` 记录各次骨架、分配和拒绝位置。失败保留 `failure.txt`。
 - 同版图集与 `formation.json` 即可重放。用 `Spatial::inspect` 按给定机位复核已加载的静态阵，不重排或换号。`--spatial` 独立于 `--planar`、旧 `--static` 和 `--cast`。旧档省略 `yaw_deg` 时仍取原时钟机位。
 
+### 给原生平面和空间成品挂动作
+
+沿用上面两个批次的静态成品和图集。两边可分别看静止、只自转、手选形态、按事件演出。同号在两个生成器中独立选号。
+
+```sh
+p=target/print/samples/planar/2078000/planar.json
+s=target/space/samples/spatial/2078000
+spin=apps/native/examples/spin.json
+show=apps/native/examples/cast.json
+target/debug/native target/print --forms --planar "$p" --none
+target/debug/native target/print --forms --planar "$p" --none "$spin"
+target/debug/native target/print --forms --planar "$p" --auto
+target/debug/native target/print --show --planar "$p" --auto "$show"
+target/debug/native target/space --forms --spatial "$s/spatial.json" "$s/formation.json" --none
+target/debug/native target/space --forms --spatial "$s/spatial.json" "$s/formation.json" --none "$spin"
+target/debug/native target/space --forms --spatial "$s/spatial.json" "$s/formation.json" --auto
+target/debug/native target/space --show --spatial "$s/spatial.json" "$s/formation.json" --auto "$show"
+```
+
+用 ← → 选目标，Enter 依次进入 `rise → fan → lean`。事件模式按 C 蓄力，可在途中按 R 释放，两秒后回收。Esc 退出。任一 `--auto` 可换成形态文件，命令末尾可追加自转文件。下面的双向两态图可直接用于 2078000 平面成品，试着在进入 `open` 后立即切回 `rest`。
+
+```json
+{"initial":"rest","redirect":"target","seconds":1.2,"forms":{
+  "rest":{"to":["open"]},
+  "open":{"regions":{"relay":[0,0,36,20],"start":[42,55,0,30]},"to":["rest"]}
+}}
+```
+
+- **平面**用 `Planar::parse` 或 `Planar::select` 的成品。每个 `regions` 键是图层地址，空串为根。四值依次为父层坐标内的水平、垂直位移（像素）、绕父心公转和本层自转（度）。下层沿斜杠地址继承变换，遮罩、印章和编织缺口随图层移动，绘制顺序固定。自动动作按相对半径和距离收拢、绕行。用 `placements()` 读当前地址、像素中心和弧度。持续自转的 `primary` 作用于首层，`others` 作用于其余各层，父子转角叠加。
+- **空间**用 `Spatial::scene(&formation)` 按请求的首角显示，并沿整个偏航区间检查后续动作。形态沿用下文的 `offsets` 等挂点语法。自动动作依据座位、轴向高差和接梁关系内收、抬升、反向翻折。仅需正视时传 `{"yaw_deg":[0,0]}`。转视预检通过的动作可以直接交给该区间内的固定机位。
+- **游戏接入**用 `set_rotation(Some(rotation))?` 开启或替换自转，传 `None` 关闭。显式图与自转一起使用时，先用 `set_forms(forms)?` 挂图，再开启自转。自动图先开启所需自转，再用 `set_cast()?` 按该运动拟合，返回的 `Forms` 可直接重放。手选用 `select_form` 和 `advance`，接事件时由 `Show::tick` 推进时钟。静态档不写入播放状态。
+- **卸下形态**时调用 `clear_forms()?`。原构图能单独自转时，卸图后沿用当前相位。若单独自转会越界或遮挡，调用返回错误，保留原图、目标、在途动作和自转相位。要一并停用两者，可先 `set_rotation(None)?` 再卸图。
+- **适配范围**只检查从初态可达的动作。自动图遇到裁切或遮挡时，仅对关联区域或挂点最多减半三次，仍冲突则保留原位。无可动分支时返回错误。显式图原样检查，失败保留原播放。中途改向继承当前速度，按实际曲线和自转相位复检。路径至少分 24 段，自转加密采样最多取一周期的采样数，偏航步长至多 1°。采样间仍可能有短暂冲突。
+
 ### 独立静态法阵
 
 烘焙并构建原生程序后，以下命令在空目录中生成 30 号，保存后重新装包出图。批量复跑可将 `30 1` 换成 `0 100`。静态与四态请使用不同的输出目录。
@@ -855,7 +889,7 @@ cargo run --locked -p native -- target/glyphaera --show 31 "$ex/five.json" "$ex/
 
 - [结界](apps/native/examples/ward.json) 每 2 秒交替选择 rise 和 rest，循环播放。即使省略末尾的自转文件，计时仍有效。
 - [施法](apps/native/examples/cast.json) 按 C 蓄力，等多久都只会停在 rise 自转。按 R 释放，选中 fan 后 2 秒转向 lean。蓄力不足 1.5 秒时释放可观察途中改向。提前按 R 或长按重复输入不会预订下一次释放。
-- 窗口标题显示当前目标和下一目标。只需持续运动时继续用 `--forms 30 "$ex/one.json" "$ex/spin.json"`。
+- 窗口标题显示当前目标和下一目标。`--show` 需要形态图。只看静态成品用 `--forms 30 --none`，末尾加 `"$ex/spin.json"` 可单独自转。数字种子按静态流选号，也可直接传静态构型文件。
 
 游戏拿到上节挂好形态的场景后，用一个播放器推进时钟。每次传入距上次调用的时间和区间末尾的可选事件，同一时刻的后续事件传零时长。事件名由宿主约定，示例窗口把 C、R 分别映射到 charge、release。
 
@@ -887,7 +921,7 @@ target/debug/native target/glyphaera --show "$file" --auto "$ex/cast.json" "$ex/
 target/debug/examples/show "$file" "$ex/cast.json" --auto 38 | ffmpeg -f rawvideo -pix_fmt rgba -s 1344x960 -r 24 -i - -pix_fmt yuv420p target/side.mp4
 ```
 
-`draw::Forms::cast(&formation)?` 只读取已定稿的挂点、关系和实际位姿，生成 rest → rise → fan → lean。事件名、提前释放时机、回落等待与自转仍由宿主选择。可直接用 `serde_json::to_vec(&forms)?` 存成形态文件，编辑后照旧挂载。跨版复现请同时保存成品、图集、动作、事件时刻和自转。运行中用 `scene.set_forms(forms)?` 替换，停送事件并调用 `scene.clear_forms()` 立即回到静态构图，自转另用 `scene.set_rotation(None)?` 关闭。
+`draw::Forms::cast(&formation)?` 只读取已定稿的挂点、关系和实际位姿，生成 rest → rise → fan → lean。事件名、提前释放时机、回落等待与自转仍由宿主选择。可直接用 `serde_json::to_vec(&forms)?` 存成形态文件，编辑后照旧挂载。跨版复现请同时保存成品、图集、动作、事件时刻和自转。运行中用 `scene.set_forms(forms)?` 替换。要回到静止原图，停送事件后依次调用 `scene.set_rotation(None)?` 和 `scene.clear_forms()?`。
 
 - 只驱动首环无公转的直属挂点。盘内图形和子阵随挂盘，声明前后遮挡的一对盘保持原位。携阵盘用 38° 侧视下同半径远端的投影余量分配折角，超过 48 px 的部分每像素一度，限制在 1–22°。其他席取 34°。这是初始幅度，细节显示仍按实际机位判断。
 - 若挂盘内还携带子阵，自动施法对该分支的蓄力和释放分别求解。按场景、正面、38° 机位复算从静止到目标的中点和端点。投影或净空不足时，直径舱优先扩大内切圆，按两段时长给提前释放的继承速度留出行程。仍放不下再单独缩减该方向的折角，可单向停在原位。已有侧视不足的挂点按各自静止时的远端投影约束，原有场景预检和绘制门槛不变。这一步只在生成动作时执行，不能保证任意自转相位、途中改向和跨层遮挡都安全。
