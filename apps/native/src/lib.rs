@@ -171,21 +171,41 @@ pub async fn export_samples(
             None => seed.to_string(),
         });
         fs::create_dir(&dir).with_context(|| format!("creating sample {}", dir.display()))?;
+        let mut log = diagnostics.then(draw::DecisionLog::default);
+        let write_log = |log: Option<draw::DecisionLog>| -> Result<()> {
+            if let Some(log) = log {
+                fs::write(dir.join("decisions.json"), serde_json::to_vec_pretty(&log)?)?;
+            }
+            Ok(())
+        };
         let result = match mode {
-            Sampling::Free => draw::select(seed, playback, variant),
-            Sampling::Composition(plan) => plan.select(seed, variant),
+            Sampling::Free => draw::Source::Free(playback).select(seed, variant, log.as_mut()),
+            Sampling::Composition(plan) => {
+                draw::Source::Plan(plan, None).select(seed, variant, log.as_mut())
+            }
             Sampling::Intent(intent) => {
                 fs::write(dir.join("intent.json"), serde_json::to_vec_pretty(&intent)?)?;
-                intent.select(seed, variant)
+                draw::Source::Intent(intent).select(seed, variant, log.as_mut())
             }
-            Sampling::Explore(additional) => match draw::explore(seed, additional) {
-                Ok(page) => {
-                    write_exploration(&mut renderer, &dir, seed, additional, page, diagnostics)?;
-                    continue;
+            Sampling::Explore(additional) => {
+                match draw::explore_with_log(seed, additional, log.as_mut()) {
+                    Ok(page) => {
+                        write_log(log)?;
+                        write_exploration(
+                            &mut renderer,
+                            &dir,
+                            seed,
+                            additional,
+                            page,
+                            diagnostics,
+                        )?;
+                        continue;
+                    }
+                    Err(error) => Err(error),
                 }
-                Err(error) => Err(error),
-            },
+            }
         };
+        write_log(log)?;
         let selection = match result {
             Ok(sample) => sample,
             Err(error) => {

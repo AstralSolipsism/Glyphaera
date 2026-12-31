@@ -304,6 +304,38 @@ for index in [1, 2, 3] {
 
 `unscreened` 表示缺少可判定的几何或检查能力，例如用实心区域声明空环。此类候选不入选。检查只覆盖指定关系和采样时刻，不保证连续区间、任意遮罩与孔槽、跨实例穿插、线宽光晕或自定义视角。
 
+### 按原号追踪生成决策
+
+给原生 `--samples` 追加 `--diagnostics`，每粒种子的输出目录会多一份 `decisions.json`。拒绝时也写入，原有的 `failure.txt`、退出码和停止顺序保留。下例从已烘焙的图集开始，顺取两段种子的前三个合格项，再单取指定构图和一个会被拒的原号。
+
+```sh
+dir=target/decisions
+mkdir "$dir"
+cp target/glyphaera/atlas.json target/glyphaera/atlas.png "$dir/"
+target/debug/native "$dir" --samples 2078000 16 --static --diagnostics
+target/debug/native "$dir" --samples 2092400 6 --static --diagnostics
+printf '%s\n' '{"split":{"north":{"split":{"north":{"rail":{}}}}}}' > "$dir/input.json"
+target/debug/native "$dir" --samples 15 1 --static --composition "$dir/input.json" --variant 0 --diagnostics
+target/debug/native "$dir" --samples 2078006 1 --static --variant 2 --diagnostics
+```
+
+默认选取看 `samples/<种子>/`，单取看 `samples/<种子>-<原号>/`。在 `--static` 后加 `--explore 0` 可在 `samples/explore/<种子>/` 取回同一前缀的全部成品。库调用也能选用 `draw::Source::Plan`、`draw::Source::Intent` 或 `draw::explore_with_log`。每次调用重置记录，关闭时传 `None`。既有 `select` 接口保持可用。
+
+```rust
+let mut log = draw::DecisionLog::default();
+let source = draw::Source::Free(draw::Playback::Static);
+let result = source.select(2078006, Some(2), Some(&mut log));
+std::fs::write("decisions.json", serde_json::to_vec_pretty(&log)?)?;
+assert!(result.is_err());
+```
+
+- `seed`、`source` 和 `winner` 标识输入和选中原号。`attempts` 按访问顺序排列，单取时以 `variant` 为准。`origin` 区分分层构图、单带或正交环组和旧盘群。`root_input` 保留展开前的方案。空路径指根，挂点路径用 `/` 分隔。
+- `choices` 区分指定、预占、估算不足、抽样停止和抽样通过。`budget_px` 估计挂载半径，`plate_px` 估计裸盘半径。只有实际抽样才有 `draw_px`。用 `selected` 分辨停止、留空和转为细纹，`ink` 只记录实际展开的笔画选择。`withdrawn_by` 指向撤掉本次选择的席位。
+- `initial` 是初版。`adjustments` 逐次列出缺口、由近到远检查的边界、撤掉的子树和重建的 `trial`。每次以上一份保留的构图为起点，`keep_static` 放弃本次试调。`fitted` 是完成分层调整的构图。独立子阵按半径 48 px 检查。旧盘群的后置简化另列在 `pruned`。
+- `projection` 按构建机位列出各席的盘半径 `px` 和相对画面中心的 `center_px`（向右、向上为正），`yaw` 用弧度。未执行的阶段为 `null`，撤掉的后代只在撤除前有读数。
+- `swept_trial` 按 38° 侧视逐层取偏心子盘转到远端时的半径和盘心。上例 `15/0` 的 `north/north` 两次试调分别为 44.12 px、盘心 (172.72, 51.75) 和 52.24 px、盘心 (71.72, 102.33)。`fitted` 沿用最后采纳的 `trial`，在构建机位的半径为 61.46 px。
+- `rejection` 保留首个工程拒绝，`conflict` 标明局部路径、涉事挂点和触发检查的连线或关系。桥号与支路号从 0 起算。试调中的冲突跟随各次调整。`final` 记录合格构图的实投、结构和成品字节摘要。条件不符另记 `mismatch`。记录不参与抽样、准入或选取。
+
 ### 游戏静态构图的条件与探索
 
 只给种子时，`draw::sample_for(seed, Playback::Static)` 仍取原来的自由成品。以下两种调用共用它的变体号与工程检查，互不保存浏览状态。

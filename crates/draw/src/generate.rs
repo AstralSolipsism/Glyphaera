@@ -1,4 +1,5 @@
 mod composition;
+mod decisions;
 mod diagnostics;
 mod intent;
 mod layers;
@@ -9,15 +10,16 @@ use composition::{
     chain, circle, dial, dress_from, knot, mount, offset_circle, path, plane, polygon, score,
 };
 pub use composition::{dress, motions, studies, wireframes};
+pub use decisions::DecisionLog;
 pub use diagnostics::{Rating, compare};
-pub use intent::{Exploration, Intent, Structure, explore};
+pub use intent::{Exploration, Intent, Structure, explore, explore_with_log};
 pub use layers::{Composition, Inversion, Ornament, Region, Sector};
 pub use quality::inspect;
 
 use crate::{Camera, Formation, POSTER_SIZE, Phase, Playback, Style, geometry::spiral, mesh};
 use anyhow::Result;
 use bevy::math::Vec2;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// Game and batch callers use the same selection, independent of batch history.
@@ -56,7 +58,7 @@ const POOL_SIZE: usize = 3;
 /// Resolve a seed or replay one exact raw index, without visual diagnostics.
 /// A rejected index is an error, never a request to find a replacement.
 pub fn select(seed: u64, playback: Playback, variant: Option<usize>) -> Result<Selection<()>> {
-    choose(seed, playback, variant, None, |_| Ok(()))
+    Source::Free(playback).select(seed, variant, None)
 }
 
 impl Composition {
@@ -72,23 +74,31 @@ impl Composition {
         variant: Option<usize>,
         emphasis: Option<Emphasis>,
     ) -> Result<Selection<()>> {
-        choose(
-            seed,
-            Playback::Static,
-            variant,
-            Some(Input::Plan(self, emphasis)),
-            |_| Ok(()),
-        )
+        Source::Plan(self, emphasis).select(seed, variant, None)
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum Input<'a> {
+/// The same source can be selected with or without a decision log.
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source<'a> {
+    Free(Playback),
     Plan(&'a Composition, Option<Emphasis>),
     Intent(Intent),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+impl Source<'_> {
+    pub fn select(
+        self,
+        seed: u64,
+        variant: Option<usize>,
+        log: Option<&mut DecisionLog>,
+    ) -> Result<Selection<()>> {
+        choose(seed, self, variant, log, |_| Ok(()))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Emphasis {
     /// Follow the boundary in positive ink and close the arc with a cut seal.
     Trace,
@@ -105,11 +115,14 @@ pub struct Selection<T = Rating> {
 // The payload of a successful check is opaque to the selector.
 pub(crate) fn choose<T>(
     seed: u64,
-    playback: Playback,
+    source: Source,
     variant: Option<usize>,
-    input: Option<Input>,
+    mut log: Option<&mut DecisionLog>,
     admit: impl Fn(Formation) -> Result<T>,
 ) -> Result<Selection<T>> {
+    if let Some(log) = &mut log {
+        log.reset(seed, source);
+    }
     let indices = match variant {
         Some(index) => {
             anyhow::ensure!(index < BUDGET, "variant {index} out of range 0..{BUDGET}");
@@ -119,19 +132,22 @@ pub(crate) fn choose<T>(
     };
     let mut trials = Vec::new();
     let mut pool = Vec::new();
-    let mut next = search(seed, playback, indices, input);
+    let mut next = search(seed, indices, source);
     let mut tail = Vec::new();
     let mut mismatches = 0;
-    while let Some(sample) = next(&mut tail)? {
+    while let Some(sample) = next(&mut tail, log.as_deref_mut())? {
         trials.extend(
             sample
                 .rejected
                 .iter()
                 .map(|reason| Err((*reason).to_owned())),
         );
-        if let Some(Input::Intent(intent)) = input
+        if let Source::Intent(intent) = source
             && let Some(reason) = intent.mismatch(sample.structure())
         {
+            if let Some(log) = &mut log {
+                log.last().mismatch = Some(reason);
+            }
             mismatches += 1;
             trials.push(Err(reason.to_owned()));
             continue;
@@ -163,10 +179,11 @@ pub(crate) fn choose<T>(
         )
     }
 
-    Ok(Selection {
-        winner: pool.swap_remove(default_slot(seed, pool.len())),
-        trials,
-    })
+    let winner = pool.swap_remove(default_slot(seed, pool.len()));
+    if let Some(log) = log {
+        log.winner = Some(winner.index);
+    }
+    Ok(Selection { winner, trials })
 }
 
 // A separate seed draw leaves the layout and decoration bytes untouched.
@@ -181,22 +198,21 @@ fn default_slot(seed: u64, count: usize) -> usize {
 /// Yield admitted, assembled candidates in stream order. Each carries the
 /// rejection history since the previous success. A caller can stop at any time.
 pub fn candidates(seed: u64, playback: Playback) -> impl Iterator<Item = Result<Sample>> {
-    let mut next = search(seed, playback, 0..BUDGET, None);
-    std::iter::from_fn(move || next(&mut Vec::new()).transpose())
+    let mut next = search(seed, 0..BUDGET, Source::Free(playback));
+    std::iter::from_fn(move || next(&mut Vec::new(), None).transpose())
 }
 
 // Keep the final run of failures available to the caller even when
 // fewer than three compatible candidates exist in the entire budget.
 fn search(
     seed: u64,
-    playback: Playback,
     mut indices: std::ops::Range<usize>,
-    input: Option<Input>,
-) -> impl FnMut(&mut Vec<&'static str>) -> Result<Option<Sample>> {
-    let (requested, emphasis, theme) = match input {
-        Some(Input::Plan(plan, emphasis)) => (Some(plan), emphasis, None),
-        Some(Input::Intent(intent)) => (None, None, intent.theme),
-        None => (None, None, None),
+    source: Source,
+) -> impl FnMut(&mut Vec<&'static str>, Option<&mut DecisionLog>) -> Result<Option<Sample>> {
+    let (playback, requested, emphasis, theme) = match source {
+        Source::Plan(plan, emphasis) => (Playback::Static, Some(plan), emphasis, None),
+        Source::Intent(intent) => (Playback::Static, None, None, intent.theme),
+        Source::Free(playback) => (playback, None, None, None),
     };
     let mut stream = blake3::Hasher::new()
         .update(&seed.to_le_bytes())
@@ -214,7 +230,7 @@ fn search(
             .collect(),
         _ => Vec::new(),
     };
-    move |rejected| {
+    move |rejected, mut log| {
         let mut first_rejected = None;
         for index in indices.by_ref() {
             let mut key = [0; 32];
@@ -226,6 +242,9 @@ fn search(
             } else {
                 requested.cloned()
             };
+            let mut record = log
+                .as_deref_mut()
+                .map(|l| l.begin(index, key[0], composition.as_ref()));
             let mut reservations = Vec::new();
             let layered = composition
                 .as_mut()
@@ -235,13 +254,36 @@ fn search(
                 if let Composition::Group { seats, .. } = plan
                     && seats.len() != cluster_count(&key)
                 {
-                    rejected.push("group seat count mismatch");
+                    const MISMATCH: &str = "group seat count mismatch";
+                    if let Some(r) = &mut record {
+                        r.conflict = Some(
+                            json!({"path":"", "expected":cluster_count(&key),"actual":seats.len()}),
+                        );
+                        r.rejection = Some(MISMATCH.into());
+                    }
+                    rejected.push(MISMATCH);
                     continue;
                 }
-                layers::fit(&key, automatic, plan, &mut trace, &mut reservations)?
+                layers::fit(
+                    &key,
+                    automatic,
+                    plan,
+                    &mut trace,
+                    &mut reservations,
+                    record.as_deref_mut(),
+                )
+                .inspect_err(|error| {
+                    if let Some(r) = &mut record {
+                        r.observe(&trace.adjustments, &trace.regions);
+                        r.rejection = Some(format!("{error:#}"));
+                    }
+                })?
             } else if automatic
                 && let Some((name, mut layout)) = composition::structure(key[0] >> 4, &key)
             {
+                if let Some(r) = &mut record {
+                    r.origin = "structure";
+                }
                 layout["playback"] = json!(playback);
                 let wire = Formation::deserialize(&layout)?;
                 (name, layout, wire, None)
@@ -250,8 +292,22 @@ fn search(
                 if let Some(Composition::Cluster { links }) = &composition {
                     layout["links"] = json!(links);
                 }
-                let Some(wire) = outline::apply(&mut layout, key[6], &optional)? else {
-                    rejected.push("missing cluster mount");
+                if let Some(r) = &mut record {
+                    r.origin = "legacy";
+                    r.distribution = Some(name);
+                }
+                let Some(wire) =
+                    outline::apply(&mut layout, key[6], &optional).inspect_err(|error| {
+                        if let Some(r) = &mut record {
+                            r.cluster_failure(&layout, format!("{error:#}"));
+                        }
+                    })?
+                else {
+                    const MISSING: &str = "missing cluster mount";
+                    if let Some(r) = &mut record {
+                        r.cluster_failure(&layout, MISSING.into());
+                    }
+                    rejected.push(MISSING);
                     continue;
                 };
                 (name, layout, wire, None)
@@ -259,18 +315,39 @@ fn search(
             if automatic {
                 trace.regions.insert(0, Region::root(distribution));
             }
+            if let Some(r) = &mut record {
+                r.distribution = Some(distribution);
+                if !structured {
+                    r.initial = Some(decisions::snapshot(
+                        &wire.initial_pose(),
+                        composition.as_ref(),
+                    ));
+                }
+            }
             let inspection = if let Some(reason) = shortage {
                 const FAILURE: &str =
                     "composition below detail threshold: no room for requested layer";
                 if exact {
+                    if let Some(r) = &mut record {
+                        r.observe(&trace.adjustments, &trace.regions);
+                        r.rejection = Some(format!("{FAILURE} at {reason}"));
+                    }
                     anyhow::bail!("seed {seed} variant {index} rejected: {FAILURE} at {reason}");
                 }
                 Err(FAILURE)
             } else {
-                inspect(&wire)
+                quality::inspect_with(&wire, |hit, pose| {
+                    if let Some(r) = &mut record {
+                        r.conflict = Some(hit.describe(&layout, pose));
+                    }
+                })
             };
             let skeleton = match inspection {
                 Err(reason) => {
+                    if let Some(r) = &mut record {
+                        r.observe(&trace.adjustments, &trace.regions);
+                        r.rejection = Some(reason.into());
+                    }
                     first_rejected.get_or_insert(wire);
                     rejected.push(reason);
                     continue;
@@ -286,7 +363,7 @@ fn search(
             let wire = if structured {
                 wire
             } else {
-                simplify(&mut layout, wire)?
+                simplify(&mut layout, wire, record.as_deref_mut())?
             };
             let pose = wire.initial_pose();
             let camera = Camera::new(&pose, POSTER_SIZE);
@@ -321,7 +398,10 @@ fn search(
                 }
                 single_pose(&mut layout);
             }
-            return Ok(Some(Sample {
+            if let Some(r) = &mut record {
+                r.observe(&trace.adjustments, &trace.regions);
+            }
+            let sample = Sample {
                 index,
                 config: serde_json::to_vec_pretty(&layout)?,
                 wire,
@@ -332,7 +412,11 @@ fn search(
                 regions: trace.regions,
                 rejected: std::mem::take(rejected),
                 skeleton,
-            }));
+            };
+            if let Some(r) = record {
+                r.finish(&sample, &pose);
+            }
+            return Ok(Some(sample));
         }
         if rejected.len() == BUDGET {
             anyhow::bail!("seed {seed} exhausted candidates: {rejected:?}")
@@ -392,13 +476,19 @@ fn single_pose(layout: &mut Value) {
 // A small insert can cross the renderer's detail threshold during a fold.
 // Keep its plate and incident links for the whole motion, and let dress_from
 // put one seal on it. Each generated definition belongs to just one seat.
-fn simplify(layout: &mut Value, wire: Formation) -> serde_json::Result<Formation> {
+fn simplify(
+    layout: &mut Value,
+    wire: Formation,
+    mut record: Option<&mut decisions::Attempt>,
+) -> serde_json::Result<Formation> {
     fn prune(
         layout: &mut Value,
         pose: &crate::Pose,
         camera: Camera,
         playback: Playback,
         spinning: bool,
+        mut record: Option<&mut decisions::Attempt>,
+        parent: &str,
     ) {
         let size = Vec2::from_array(POSTER_SIZE.map(|n| n as f32));
         let margin = if playback == Playback::Lunar { 2. } else { 0. };
@@ -412,19 +502,35 @@ fn simplify(layout: &mut Value, wire: Formation) -> serde_json::Result<Formation
             } else {
                 camera.mounted(seat)
             };
-            if mounted.pixel_radius(size) < mesh::MIN_INSTANCE_RADIUS_PX + margin {
-                locals.remove(key);
+            let px = mounted.pixel_radius(size);
+            let minimum = mesh::MIN_INSTANCE_RADIUS_PX + margin;
+            if px < minimum {
+                let removed = locals.remove(key);
+                if let Some(r) = &mut record
+                    && removed.is_some()
+                {
+                    r.pruned.push(json!({
+                        "path": decisions::child_path(parent, key), "px": px, "minimum_px": minimum,
+                        "yaw": pose.yaw, "seconds": pose.seconds, "swept": playback == Playback::Lunar && spinning
+                    }));
+                }
                 layout["children"][*i]
                     .as_object_mut()
                     .unwrap()
                     .remove("instance");
             } else if let Some(child) = locals.get_mut(key) {
+                let path = record
+                    .as_ref()
+                    .map(|_| decisions::child_path(parent, key))
+                    .unwrap_or_default();
                 prune(
                     child,
                     local,
                     mounted,
                     playback,
                     spinning || mount.speed != 0.,
+                    record.as_deref_mut(),
+                    &path,
                 );
             }
         }
@@ -436,6 +542,8 @@ fn simplify(layout: &mut Value, wire: Formation) -> serde_json::Result<Formation
             Camera::new(pose, POSTER_SIZE),
             wire.playback(),
             false,
+            record.as_deref_mut(),
+            "",
         )
     };
     if wire.playback() == Playback::Static {
@@ -834,6 +942,28 @@ mod tests {
     }
 
     #[test]
+    fn a_broken_cell_reports_its_relation_before_the_clipped_wall() -> Result<()> {
+        let sample = select(2092403, Playback::Static, Some(4))?.winner;
+        let mut layout: Value = serde_json::from_slice(&sample.config)?;
+        layout["rings"][0]["motif"]["drawing"]["paths"][1]["scale"] = json!(2.);
+        let conflict = |layout: &Value, reason| {
+            let wire = Formation::deserialize(layout).unwrap();
+            let mut hit = Value::Null;
+            let result = quality::inspect_with(&wire, |c, pose| hit = c.describe(layout, pose));
+            assert_eq!(result.err(), Some(reason));
+            hit
+        };
+        let cell = conflict(&layout, "unscreened relation");
+        assert_eq!(cell["relation"], layout["relations"][0]);
+        assert!(cell.get("ring_path").is_none());
+        layout["relations"] = json!([]);
+        let wall = conflict(&layout, "clipped path");
+        assert_eq!(wall["ring_path"], json!([0, 1]));
+        assert!(wall.get("relation").is_none());
+        Ok(())
+    }
+
+    #[test]
     fn spiral_leaves_share_an_imprint_without_a_layer_plan() -> Result<()> {
         let sample = select(2080004, Playback::Static, Some(0))?.winner;
         assert!(sample.composition.is_none());
@@ -880,7 +1010,7 @@ mod tests {
                 // the same geometry against the moving detail threshold.
                 assert_eq!(lunar.rejected[index], "intersecting plates");
                 let (mut layout, wire) = quality::cluster(seed, index as u64, Playback::Lunar);
-                simplify(&mut layout, wire)?.initial_pose()
+                simplify(&mut layout, wire, None)?.initial_pose()
             } else {
                 assert_eq!(lunar.index, index);
                 lunar.wire.initial_pose()

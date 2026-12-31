@@ -1,6 +1,6 @@
 use super::{
-    BUDGET, Formation, Input, POOL_SIZE, Playback, Sample, Selection, Style, choose, default_slot,
-    search,
+    BUDGET, DecisionLog, Formation, POOL_SIZE, Playback, Sample, Selection, Source, Style,
+    default_slot, search,
 };
 use anyhow::Result;
 use bevy::math::Vec2;
@@ -57,13 +57,7 @@ impl Sample {
 
 impl Intent {
     pub fn select(self, seed: u64, variant: Option<usize>) -> Result<Selection<()>> {
-        choose(
-            seed,
-            Playback::Static,
-            variant,
-            Some(Input::Intent(self)),
-            |_| Ok(()),
-        )
+        Source::Intent(self).select(seed, variant, None)
     }
 
     pub(super) fn mismatch(self, structure: Structure) -> Option<&'static str> {
@@ -93,14 +87,26 @@ pub struct Exploration {
 /// Keep the entire free pool. Then step forward until `additional` previously
 /// unseen combinations have appeared or the seed's stream is exhausted.
 pub fn explore(seed: u64, additional: usize) -> Result<Exploration> {
-    let mut next = search(seed, Playback::Static, 0..BUDGET, None);
+    explore_with_log(seed, additional, None)
+}
+
+pub fn explore_with_log(
+    seed: u64,
+    additional: usize,
+    mut log: Option<&mut DecisionLog>,
+) -> Result<Exploration> {
+    let source = Source::Free(Playback::Static);
+    if let Some(log) = &mut log {
+        log.reset(seed, source);
+    }
+    let mut next = search(seed, 0..BUDGET, source);
     let mut seen = BTreeSet::new();
     let mut samples = Vec::new();
     let mut discoveries = Vec::new();
     let mut trials = Vec::new();
     let mut tail = Vec::new();
     while samples.len() < POOL_SIZE || discoveries.len() < additional {
-        let Some(sample) = next(&mut tail)? else {
+        let Some(sample) = next(&mut tail, log.as_deref_mut())? else {
             break;
         };
         let structure = sample.structure();
@@ -113,6 +119,9 @@ pub fn explore(seed: u64, additional: usize) -> Result<Exploration> {
     }
     trials.extend(tail.into_iter().map(Err));
     let initial = samples[default_slot(seed, samples.len().min(POOL_SIZE))].index;
+    if let Some(log) = log {
+        log.winner = Some(initial);
+    }
     Ok(Exploration {
         initial,
         discoveries,

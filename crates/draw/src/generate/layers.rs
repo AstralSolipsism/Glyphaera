@@ -12,6 +12,7 @@ pub use inversion::Inversion;
 
 use super::{
     composition::{circle, insert, insert_at, line, mount, offset_circle, path, polygon, score},
+    decisions::{self, Adjustment, Attempt},
     quality::{self, Mount, Shortfall},
 };
 use crate::{
@@ -268,37 +269,57 @@ impl Composition {
         }
     }
 
-    fn expand(&mut self, original: &mut Self, path: &[Mount], factor: f32) -> Option<String> {
+    fn expand(
+        &mut self,
+        original: &mut Self,
+        path: &[Mount],
+        factor: f32,
+        mut step: Option<&mut Adjustment>,
+    ) -> Option<String> {
         let (mount, rest) = path.split_last()?;
         let seat = mount.seat();
         let child = self.child(&seat.id).as_deref_mut().unwrap();
         let source = original.child(&seat.id).as_deref_mut().unwrap();
-        if let Some(change) = child.expand(source, rest, factor) {
+        if let Some(change) = child.expand(source, rest, factor, step.as_deref_mut()) {
             return Some(format!("{}/{}", seat.id, change));
         }
 
         // Locks come from the input. A second child may need to enlarge
         // the same boundary again until it reaches its limit.
         let needed = seat.scale * factor;
-        match (self, original) {
+        let (boundary, change) = match (self, original) {
             (Self::Split { tip, .. }, Self::Split { tip: None, .. }) if seat.id == "north" => {
                 // A centered vertex yields the greatest inradius for a given
                 // height. Invert r = h / (1 + sqrt(1 + h²)) inside the unit disc.
                 let r = needed.min(std::f32::consts::SQRT_2 - 1.);
                 let h = 2. * r / (1. - r * r);
                 if *tip == Some([0., h]) {
-                    return None;
+                    ("tip_limit", None)
+                } else {
+                    *tip = Some([0., h]);
+                    ("tip", Some(format!("tip=[0,{h}]")))
                 }
-                *tip = Some([0., h]);
-                Some(format!("tip=[0,{h}]"))
             }
             (Self::Rail { sweep, .. }, Self::Rail { sweep: None, .. }) => {
-                let fitted = mount.fit_sweep(rest, needed, sweep.is_some())?;
-                *sweep = Some(fitted);
-                Some(format!("sweep={fitted}"))
+                if let Some(fitted) = mount.fit_sweep(rest, needed, sweep.is_some()) {
+                    *sweep = Some(fitted);
+                    ("sweep", Some(format!("sweep={fitted}")))
+                } else {
+                    ("sweep_limit", None)
+                }
             }
-            _ => None,
+            (_, Self::Inherit { .. }) => ("inherited", None),
+            (_, Self::Split { .. }) if seat.id != "north" => ("fixed_south", None),
+            (_, Self::Split { .. }) => ("locked_tip", None),
+            (_, Self::Rail { .. }) => ("locked_sweep", None),
+            _ => ("fixed", None),
+        };
+        if let Some(step) = step {
+            step.boundaries.push(json!({
+                "seat": seat.id, "boundary": boundary, "scale": seat.scale, "needed": needed
+            }));
         }
+        change
     }
 
     fn adjust(
@@ -306,12 +327,13 @@ impl Composition {
         original: &mut Self,
         missing: &Shortfall<'_>,
         automatic: bool,
+        mut step: Option<&mut Adjustment>,
     ) -> Result<String, String> {
         let reason = missing.reason();
         // Leave one pixel for the perspective shift of the moving center.
         // Reproject after each adjustment, even at the geometric limit.
         let growth = (MIN_INSTANCE_RADIUS_PX + 1.) / missing.pixels;
-        if let Some(change) = self.expand(original, &missing.path, growth) {
+        if let Some(change) = self.expand(original, &missing.path, growth, step.as_deref_mut()) {
             return Ok(format!("{reason}, try {change}"));
         }
         if !automatic {
@@ -329,10 +351,15 @@ impl Composition {
             .replace(Box::new(Self::Blank))
             .unwrap();
         self.clone_from(original);
-        Ok(format!(
+        let change = format!(
             "{reason}, no room, reset geometry and replace {} with blank",
             json!(removed)
-        ))
+        );
+        if let Some(step) = step {
+            step.action = "blank";
+            step.removed = Some(removed);
+        }
+        Ok(change)
     }
 
     fn orbit(k: &[u8; 32]) -> Self {
@@ -608,7 +635,7 @@ impl Composition {
 
 /// Mount decisions use the first-pass estimate. Plate strokes use the
 /// projected radius after fitting and their branch's remaining allowance.
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Region {
     pub path: String,
     pub budget_px: f32,
@@ -678,6 +705,7 @@ pub(super) struct Frame<'a> {
     path: &'a str,
     // Only the first automatic pass can make new choices.
     trace: Option<&'a mut Trace>,
+    record: Option<&'a mut Attempt>,
     scope: Scope,
     reservations: &'a mut Vec<Reservation>,
 }
@@ -687,6 +715,7 @@ fn static_layout(
     plan: &mut Composition,
     trace: Option<&mut Trace>,
     reservations: &mut Vec<Reservation>,
+    record: Option<&mut Attempt>,
 ) -> Result<(&'static str, Value, Formation)> {
     let axis = Vec2::from_angle((f32::from(key[2]) / 255. - 0.5) * 1.2);
     reservations.clear();
@@ -696,6 +725,7 @@ fn static_layout(
         pixels: POSTER_SIZE[1] as f32 * 0.5,
         path: "",
         trace,
+        record,
         scope: Scope::Root,
     };
     let (name, mut layout) = plan.layer(frame, axis)?;
@@ -716,32 +746,59 @@ pub(super) fn fit(
     current: &mut Composition,
     trace: &mut Trace,
     reservations: &mut Vec<Reservation>,
+    mut record: Option<&mut Attempt>,
 ) -> Result<(&'static str, Value, Formation, Option<String>)> {
     let mut original = None;
-    let (name, mut layout, mut wire) =
-        static_layout(key, current, automatic.then_some(trace), reservations)?;
+    let (name, mut layout, mut wire) = static_layout(
+        key,
+        current,
+        automatic.then_some(trace),
+        reservations,
+        record.as_deref_mut(),
+    )?;
+    let mut pose = wire.initial_pose();
+    if let Some(r) = &mut record {
+        r.initial = Some(decisions::snapshot(&pose, Some(current)));
+    }
     let log = &mut trace.adjustments;
     'fit: loop {
-        let mut pose = wire.initial_pose();
         if let Err(missing) = quality::readable(&pose, Camera::new(&pose, POSTER_SIZE)) {
             let source = original.get_or_insert_with(|| current.clone());
-            match current.adjust(source, &missing, automatic) {
-                Ok(record) => log.push(record),
-                Err(reason) => return Ok((name, layout, wire, Some(reason))),
+            let mut step = record.as_deref_mut().map(|r| r.request(&missing, "static"));
+            match current.adjust(source, &missing, automatic, step.as_deref_mut()) {
+                Ok(change) => log.push(change),
+                Err(reason) => {
+                    if let Some(step) = step {
+                        step.action = "reject";
+                    }
+                    return Ok((name, layout, wire, Some(reason)));
+                }
             }
-            (_, layout, wire) = static_layout(key, current, None, reservations)?;
+            (_, layout, wire) = static_layout(key, current, None, reservations, None)?;
+            pose = wire.initial_pose();
+            if let Some(step) = step {
+                step.trial = Some(decisions::snapshot(&pose, Some(current)));
+            }
             continue;
         }
 
         // Never spend a seat or a candidate on side-view headroom. Trial
         // changes use the same tree and must preserve the other branches.
-        pose.yaw = quality::SIDE_YAW;
-        for missing in demands(&pose, None) {
+        let mut side = pose;
+        side.yaw = quality::SIDE_YAW;
+        for missing in demands(&side, None) {
             let source = original.get_or_insert_with(|| current.clone());
             let mut trial = current.clone();
-            let change = match trial.adjust(source, &missing, false) {
+            let mut step = record
+                .as_deref_mut()
+                .map(|r| r.request(&missing, "swept_38"));
+            let change = match trial.adjust(source, &missing, false, step.as_deref_mut()) {
                 Ok(change) => change,
                 Err(reason) => {
+                    if let Some(step) = step {
+                        step.action = "keep_static";
+                        step.reason = Some("no adjustable boundary".into());
+                    }
                     log.push(format!(
                         "38°: {reason}, no adjustable boundary, keep static"
                     ));
@@ -749,17 +806,36 @@ pub(super) fn fit(
                 }
             };
             let mut pending = Vec::new();
-            let (_, candidate, next) = static_layout(key, &mut trial, None, &mut pending)?;
-            if let Err(reason) = clearance(next.initial_pose(), &pose, &missing) {
-                log.push(format!("38°: {change}, {reason}, keep static"));
-                continue;
+            let (_, candidate, next) = static_layout(key, &mut trial, None, &mut pending, None)?;
+            let projected = next.initial_pose();
+            if let Some(step) = &mut step {
+                step.trial = Some(decisions::snapshot(&projected, Some(&trial)));
             }
+            pose = match clearance(
+                projected,
+                &side,
+                &missing,
+                step.as_deref_mut().map(|s| (&candidate, s)),
+            ) {
+                Ok(accepted) => accepted,
+                Err(reason) => {
+                    if let Some(step) = step {
+                        step.action = "keep_static";
+                        step.reason = Some(reason.clone());
+                    }
+                    log.push(format!("38°: {change}, {reason}, keep static"));
+                    continue;
+                }
+            };
             log.push(format!("38°: {change}"));
             *reservations = pending;
             *current = trial;
             layout = candidate;
             wire = next;
             continue 'fit;
+        }
+        if let Some(r) = record {
+            r.fitted();
         }
         return Ok((name, layout, wire, None));
     }
@@ -789,11 +865,25 @@ fn demands<'a>(pose: &'a Pose, rest: Option<&Pose>) -> impl Iterator<Item = Shor
         })
 }
 
-fn clearance(mut pose: Pose, rest: &Pose, request: &Shortfall<'_>) -> Result<(), String> {
+fn clearance(
+    mut pose: Pose,
+    rest: &Pose,
+    request: &Shortfall<'_>,
+    mut record: Option<(&Value, &mut Adjustment)>,
+) -> Result<Pose, String> {
     quality::readable(&pose, Camera::new(&pose, POSTER_SIZE)).map_err(|m| m.reason())?;
-    quality::check(&pose)?;
+    let mut report = |hit: &quality::Conflict, view: &Pose| {
+        if let Some((layout, step)) = &mut record {
+            step.conflict = Some(hit.describe(layout, view));
+        }
+    };
+    quality::check_with(&pose, &mut report)?;
+    let yaw = pose.yaw;
     pose.yaw = quality::SIDE_YAW;
-    quality::check(&pose)?;
+    quality::check_with(&pose, report)?;
+    if let Some((_, step)) = record {
+        step.swept_trial = Some(decisions::projection(&pose, true));
+    }
     if let Some(missing) = demands(&pose, Some(rest)).next() {
         return Err(missing.reason());
     }
@@ -806,7 +896,8 @@ fn clearance(mut pose: Pose, rest: &Pose, request: &Shortfall<'_>) -> Result<(),
     }) {
         return Err("no projection gain".into());
     }
-    Ok(())
+    pose.yaw = yaw;
+    Ok(pose)
 }
 
 fn hub_score(n: usize, hub: f32, angle: f32) -> Value {
@@ -955,17 +1046,18 @@ impl Frame<'_> {
         &mut self,
         plan: &mut Option<Box<Composition>>,
         plate: f32,
-    ) -> &'static [&'static str] {
+    ) -> (&'static [&'static str], Option<f32>) {
         let Some(trace) = &mut self.trace else {
-            return &[];
+            return (&[], None);
         };
         if plan.is_some() && self.pixels >= MIN_INSTANCE_RADIUS_PX {
-            return &[];
+            return (&[], None);
         }
         let k = self.key;
         let lead = frieze::Lead::new(k, self.pixels);
         let available = self.scope.operations(self.pixels, plate, lead.is_ok());
-        let choice = if self.pixels * f32::from(k[1]) / 256. < MIN_INSTANCE_RADIUS_PX {
+        let draw_px = self.pixels * f32::from(k[1]) / 256.;
+        let choice = if draw_px < MIN_INSTANCE_RADIUS_PX {
             if k[0] & 1 != 0 {
                 Some(Composition::Blank)
             } else if plate >= MIN_SEAL_PX && k[10] & 1 != 0 {
@@ -983,7 +1075,7 @@ impl Frame<'_> {
             }
         };
         *plan = choice.map(Box::new);
-        available
+        (available, Some(draw_px))
     }
 
     pub(super) fn place(
@@ -1001,20 +1093,18 @@ impl Frame<'_> {
             .update(id.as_bytes())
             .finalize();
         let pixels = self.pixels * full;
-        let path = if self.path.is_empty() {
-            id.to_owned()
-        } else {
-            format!("{}/{id}", self.path)
-        };
+        let path = decisions::child_path(self.path, id);
         let mut child = Frame {
             key: key.as_bytes(),
             pixels,
             path: &path,
             trace: self.trace.as_deref_mut(),
+            record: self.record.as_deref_mut(),
             scope: self.scope,
             reservations: self.reservations,
         };
-        let available = child.choose(plan, self.pixels * bare);
+        let plate_px = self.pixels * bare;
+        let (available, draw_px) = child.choose(plan, plate_px);
         let (selected, local) = match plan.as_deref_mut() {
             None => ("stop", None),
             Some(Composition::Blank) => ("blank", None),
@@ -1031,18 +1121,26 @@ impl Frame<'_> {
                 ("insert", Some(insert_at(self.key, angle)))
             }
             Some(node) => {
-                let (name, drawing) = node.layer(child, direction)?;
+                let (name, drawing) = node.layer(child, direction).inspect_err(|_| {
+                    if let Some(r) = &mut self.record {
+                        r.conflict.get_or_insert_with(|| json!({"path":path}));
+                    }
+                })?;
                 (name, Some(drawing))
             }
         };
+        let region = Region {
+            path,
+            budget_px: pixels,
+            budget_strokes: None,
+            available,
+            selected,
+        };
+        if let Some(r) = &mut self.record {
+            r.choice(&region, self.trace.is_some(), plate_px, draw_px);
+        }
         if let Some(trace) = &mut self.trace {
-            trace.regions.push(Region {
-                path,
-                budget_px: pixels,
-                budget_strokes: None,
-                available,
-                selected,
-            });
+            trace.regions.push(region);
         }
         let radius = if local.is_some() { full } else { bare };
         let seat = mount(layout, id, center, radius, 0., local);

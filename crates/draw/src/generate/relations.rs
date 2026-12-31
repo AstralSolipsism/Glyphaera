@@ -176,9 +176,14 @@ fn rim(pose: &Pose, id: &str) -> Result<rig::Disc, &'static str> {
     Ok(disc)
 }
 
-pub(super) fn check(pose: &Pose, cam: crate::Camera) -> Result<Vec<[usize; 2]>, &'static str> {
+pub(super) fn check(
+    pose: &Pose,
+    cam: crate::Camera,
+    current: &mut Option<usize>,
+) -> Result<Vec<[usize; 2]>, &'static str> {
     let mut covers = Vec::new();
-    for rule in pose.formation.relations() {
+    for (index, rule) in pose.formation.relations().iter().enumerate() {
+        *current = Some(index);
         match rule {
             Relation::Cover([front, back]) => {
                 let plate = |id: &str| {
@@ -271,5 +276,6 @@ pub(super) fn check(pose: &Pose, cam: crate::Camera) -> Result<Vec<[usize; 2]>, 
             }
         }
     }
+    *current = None;
     Ok(covers)
 }
