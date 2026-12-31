@@ -1,7 +1,7 @@
 mod ink;
 pub(crate) use ink::Ink;
 
-use super::{Parent, Pen, detail_weight, fade_in, polar};
+use super::{Corner, Parent, Pen, Splitter, detail_weight, fade_in, polar};
 use bevy::math::{Vec2, Vec4, Vec4Swizzles};
 use rig::{Circle, Disc, Drawing, Path, Pose, Shape};
 use std::f32::consts::{PI, TAU};
@@ -89,6 +89,72 @@ impl Disk {
 struct Area {
     outer: Disk,
     cut: Option<Disk>,
+}
+
+// Clip the full planar stroke, including its round joins. Each disc is
+// bounded by chords with at most a quarter pixel of sag under its rim.
+pub(super) struct Mask {
+    outer: Vec<Vec4>,
+    hole: Option<Vec<Vec4>>,
+}
+
+impl Mask {
+    fn new(area: Area, d: Disc, size: Vec2) -> Self {
+        let planes = |disk: Disk| {
+            let r = disk.radius * d.radius;
+            let center = d.point(disk.center * d.radius).truncate();
+            // A larger cutting disc can reach the mask only on its near arc.
+            // Bound the tessellation by the visible disc, even for a huge cut.
+            let (angle, half) = if disk.radius > area.outer.radius {
+                (
+                    (area.outer.center - disk.center).to_angle(),
+                    (area.outer.radius / disk.radius).asin(),
+                )
+            } else {
+                (0., PI)
+            };
+            let n = (PI * (2. * r.min(area.outer.radius * d.radius)).sqrt())
+                .ceil()
+                .max(3.);
+            let offset = r * (half / n).cos();
+            (0..n as usize)
+                .map(|i| {
+                    let normal = Vec2::from_angle(angle + half * ((2 * i + 1) as f32 / n - 1.));
+                    (normal * size * 0.5)
+                        .extend(0.)
+                        .extend(-normal.dot(center) - offset)
+                })
+                .collect()
+        };
+        Self {
+            outer: planes(area.outer),
+            hole: area.cut.map(planes),
+        }
+    }
+
+    pub(super) fn clip(face: [Corner; 4], masks: &[Self], mut paint: impl FnMut(&[Corner])) {
+        if masks.is_empty() {
+            return paint(&face);
+        }
+        let mut pieces = vec![face.to_vec()];
+        let mut next = Vec::new();
+        let mut split = Splitter::default();
+        for mask in masks {
+            for piece in pieces.drain(..) {
+                // Keep the outside. Of the interior, only the bore survives.
+                let inside = split.intersect(piece, &mask.outer, |p| next.push(p.to_vec()));
+                if let (Some(inside), Some(hole)) = (inside, &mask.hole)
+                    && let Some(bore) = split.intersect(inside, hole, |_| {})
+                {
+                    next.push(bore);
+                }
+            }
+            std::mem::swap(&mut pieces, &mut next);
+        }
+        for piece in pieces {
+            paint(&piece);
+        }
+    }
 }
 
 impl Area {
@@ -186,6 +252,7 @@ pub(crate) fn validate_planar(
             "seal does not fit region"
         );
     }
+    let mut strokes: Vec<Stroke> = Vec::with_capacity(drawing.paths.len());
     for (i, path) in drawing.paths.iter().enumerate() {
         let stroke = Stroke::sample(path, Input(None));
         ensure!(
@@ -201,15 +268,42 @@ pub(crate) fn validate_planar(
                     .all(|s| fits(s.center, s.radius * pixels + 1.)),
             "empty or clipped stroke {i}"
         );
+        // The two radii include the half-pixel fringe of each ROUND stroke.
+        let clearance = |other_width| (0.5 * (path.width + other_width) + 1.) / pixels;
         if let Some(w) = &path.weave {
-            ensure!(
-                w.gap * pixels > 0.5 * path.width.max(drawing.paths[w.with].width),
-                "closed underpass at stroke {i}"
-            );
+            let other = &strokes[w.with];
+            let partner = &drawing.paths[w.with];
+            let gap = w.gap * detail_weight(pixels, path.min_radius_px.max(partner.min_radius_px));
+            if gap > 0. {
+                for (first, at) in stroke.crossings(other) {
+                    let (under, over) = if first {
+                        (&stroke, other)
+                    } else {
+                        (other, &stroke)
+                    };
+                    ensure!(
+                        under.clears(at, gap, &over.edges, clearance(partner.width)),
+                        "closed underpass at stroke {i}"
+                    );
+                }
+            }
         }
         if let Shape::Knot { gap, .. } = path.shape {
-            ensure!(gap * pixels > 0.5 * path.width, "closed knot at stroke {i}");
+            // Every underpass is a rotation of the seam. Its other visit
+            // is half a circuit away, between the two adjacent crossings.
+            let mid = stroke.edges.len() / 2;
+            let half = LOBE_STEPS / 2;
+            let over = &stroke.edges[mid - half..mid + half];
+            ensure!(
+                gap < arc_length(&over[..half]).min(arc_length(&over[half..])),
+                "knot underpasses would merge at stroke {i}"
+            );
+            ensure!(
+                stroke.clears(0., gap, over, clearance(path.width)),
+                "closed knot at stroke {i}"
+            );
         }
+        strokes.push(stroke);
     }
     Ok(())
 }
@@ -297,6 +391,10 @@ struct Stroke {
     edges: Vec<[Vec2; 2]>,
     anchors: Vec<Disk>,
     gaps: Vec<(f32, f32)>,
+}
+
+fn arc_length(edges: &[[Vec2; 2]]) -> f32 {
+    edges.iter().map(|[a, b]| a.distance(*b)).sum()
 }
 
 impl Stroke {
@@ -514,7 +612,7 @@ impl Stroke {
         if let Shape::Knot { gap, .. } = path.shape {
             // Two turns meet at every half wave. Odd lobe count puts the
             // second visit on the opposite parity, including at the seam.
-            let length = stroke.segments().map(|(_, _, _, len)| len).sum();
+            let length = arc_length(&stroke.edges);
             let mut at = 0.;
             for i in 0..stroke.edges.len() {
                 if i % LOBE_STEPS == 0 {
@@ -583,9 +681,13 @@ impl Stroke {
         });
     }
 
+    fn closed(&self) -> bool {
+        self.edges[0][0] == self.edges[self.edges.len() - 1][1]
+    }
+
     fn interrupt(&mut self, at: f32, gap: f32, length: f32) {
         self.gaps.push((at - gap, at + gap));
-        if self.edges.first().unwrap()[0] == self.edges.last().unwrap()[1] {
+        if self.closed() {
             if at < gap {
                 self.gaps.push((length + at - gap, length));
             }
@@ -597,7 +699,7 @@ impl Stroke {
 
     // Sort along the first strand, including multiple crossings on one
     // edge. Half-open parameters count shared vertices only once.
-    fn weave(&mut self, other: &mut Self, gap: f32) {
+    fn crossings(&self, other: &Self) -> impl Iterator<Item = (bool, f32)> + use<> {
         let mut hits = Vec::new();
         for (a, b, offset, len) in self.segments() {
             // Subtract in f64 too: rounding a near-vertex hit to t=1 on
@@ -619,13 +721,46 @@ impl Stroke {
             }
         }
         hits.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-        let length = |p: &Self| p.segments().map(|(_, _, _, len)| len).sum();
-        let (a_len, b_len) = (length(self), length(other));
-        for (i, (a, b)) in hits.into_iter().enumerate() {
-            if i % 2 == 0 {
-                self.interrupt(a, gap, a_len);
+        hits.into_iter().enumerate().map(
+            |(i, (a, b))| {
+                if i % 2 == 0 { (true, a) } else { (false, b) }
+            },
+        )
+    }
+
+    // Measure each actual round tip against the overpass chords. For straight
+    // lines this is gap * sin(angle), but a cut can straddle a bend or seam.
+    fn clears(&self, at: f32, gap: f32, over: &[[Vec2; 2]], clearance: f32) -> bool {
+        let length = arc_length(&self.edges);
+        if 2. * gap >= length {
+            return false;
+        }
+        [at - gap, at + gap].into_iter().all(|s| {
+            let s = if self.closed() {
+                s.rem_euclid(length)
             } else {
-                other.interrupt(b, gap, b_len);
+                s
+            };
+            self.segments().any(|(a, b, start, len)| {
+                if s < start || s > start + len {
+                    return false;
+                }
+                let cap = Disk {
+                    center: a.lerp(b, (s - start) / len),
+                    radius: clearance,
+                };
+                over.iter().all(|&[p, q]| cap.chord(p, q).is_none())
+            })
+        })
+    }
+
+    fn weave(&mut self, other: &mut Self, gap: f32) {
+        let (a_len, b_len) = (arc_length(&self.edges), arc_length(&other.edges));
+        for (first, at) in self.crossings(other) {
+            if first {
+                self.interrupt(at, gap, a_len);
+            } else {
+                other.interrupt(at, gap, b_len);
             }
         }
     }
@@ -1300,6 +1435,17 @@ impl Pen<'_> {
                 pixels,
                 pose.is_some() && self.style.is_some() && !wire,
             );
+            // Perspective: cut chords in the drawing plane. Planar: cut the
+            // ink quad itself, so the pen cannot reach back into the mask.
+            let (masks, clips) = if pose.is_some() {
+                (masks, Vec::new())
+            } else {
+                let clips = masks
+                    .into_iter()
+                    .map(|area| Mask::new(area, d, self.size))
+                    .collect();
+                (Vec::new(), clips)
+            };
             stroke.visible(&masks, |a, b| {
                 // Cover the subpixel wedges between consecutive chords of a curve.
                 let fringe = if pose.is_some()
@@ -1314,7 +1460,7 @@ impl Pen<'_> {
                 } else {
                     Vec2::ZERO
                 };
-                self.line(point(a - fringe), point(b + fringe), 1., width)
+                self.segment(point(a - fringe), point(b + fringe), 1., width, &clips)
             });
             if assemble
                 && let Shape::Polygon { opening, sides, .. } = path.shape
@@ -2775,7 +2921,9 @@ mod tests {
         let mut ink = |wire| {
             batch
                 .planar(&print, wire)
-                .chunks_exact(6)
+                .as_chunks::<6>()
+                .0
+                .iter()
                 .map(|q| (q[0].params[0], q[0].ink[2]))
                 .collect::<Vec<_>>()
         };
@@ -2808,30 +2956,39 @@ mod tests {
         let print = Planar::parse(&serde_json::to_vec(&json!({
             "size":[512,256],"index":0,"style":"frost","layers":[
                 {"address":"","center":[0,0],"radius":96,"cover":false,"drawing":{
-                    "regions":[{"outer":{"radius":0.5},"cut":{"radius":0.25},"reverse":true}],
+                    "regions":[
+                        {"outer":{"radius":0.5},"cut":{"radius":0.09375},"reverse":true},
+                        {"outer":{"x":-0.75,"radius":0.125},"cut":{"x":-0.5,"radius":0.25}}
+                    ],
                     "paths":[
-                        {"shape":{"fold":[[-1,0],[1,0]]},"scale":1,"width":5,"behind":[0]},
+                        {"shape":{"fold":[[-1,0],[1,0]]},"scale":1,"width":20,"behind":[0,1]},
                         {"shape":{"fold":[[0.75,-0.5],[0.75,0.5]]},"scale":1,"width":4,
-                         "weave":{"with":0,"gap":0.125}}
+                         "weave":{"with":0,"gap":0.1875}},
+                        {"shape":{"fold":[[-1,0.5],[1,0.5]]},"scale":1,"width":4,"behind":[0]}
                     ]
                 }}
             ]
         }))?)?;
         let mut batch = fixture_batch();
         for wire in [false, true] {
-            // The 48 px hole and the two outer ends survive the annular mask.
-            // The vertical crossing loses 12 px on either side.
-            let spans: Vec<_> = batch
-                .planar(&print, wire)
-                .chunks_exact(6)
-                .map(|q| q[0].params)
-                .filter(|p| p[0] == ROUND)
-                .map(|p| (p[1], 2. * p[2]))
-                .collect();
-            assert_eq!(
-                spans,
-                [(5., 48.), (5., 48.), (5., 48.), (4., 36.), (4., 36.)]
-            );
+            // Probe the emitted triangles, including the tips. The 18 px
+            // bore is narrower than the stroke and the tangent grazes the rim.
+            let vertices = batch.planar(&print, wire);
+            let covered = |x, y| {
+                vertices.as_chunks::<3>().0.iter().any(|t| {
+                    if t[0].params[0] != ROUND {
+                        return false;
+                    }
+                    let [a, b, c] = [0, 1, 2].map(|i| {
+                        Vec4::from(t[i].clip).xy() * Vec2::new(256., 128.) - Vec2::new(x, y)
+                    });
+                    a.perp_dot(b) <= 0. && b.perp_dot(c) <= 0. && c.perp_dot(a) <= 0.
+                })
+            };
+            assert!(covered(2., 3.) && covered(2., 49.) && covered(52., 1.));
+            assert!(!covered(42., 1.) && !covered(10., 1.) && !covered(8., 8.));
+            assert!(!covered(-78., 1.) && covered(-66., 1.));
+            assert!(covered(72., 16.) && !covered(72., 14.));
         }
         Ok(())
     }

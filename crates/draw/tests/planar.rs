@@ -70,6 +70,49 @@ fn print_size_controls_strokes_and_script_while_preserving_the_lobes() -> Result
 }
 
 #[test]
+fn shallow_knot_keeps_its_raw_index_and_rejects_the_old_closed_gap() -> Result<()> {
+    let plan = PlanarPlan::Knot { knot: 31 };
+    let print = Planar::select(2078012, [1344, 960], Some(5), Some(&plan))?.winner;
+    assert_eq!(Planar::parse(&serde_json::to_vec(&print)?)?.index(), 5);
+    assert!(Planar::select(2078012, [96, 72], Some(5), Some(&plan)).is_err());
+    let mut sheet = serde_json::to_value(print)?;
+    // The old 15.852 px cut puts a round tip only 5.84 px from the
+    // other strand. The two half-widths alone take up 11.04 px.
+    // A cut wider than a half-wave would swallow the next crossing.
+    for gap in [0.035896737, 0.8] {
+        sheet["layers"][0]["drawing"]["paths"][0]["shape"]["knot"]["gap"] = json!(gap);
+        assert!(Planar::parse(&serde_json::to_vec(&sheet)?).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn underpasses_need_clearance_between_the_two_ink_edges() -> Result<()> {
+    let cross = |end: [f32; 2], gap: f32, width: f32| {
+        let mut under = json!({"shape":{"fold":[[-end[0],-end[1]],end]},"scale":1,"width":width});
+        if gap > 0. {
+            under["weave"] = json!({"with":0,"gap":gap});
+        }
+        let sheet = json!({"size":[256,256],"index":0,"style":"frost","layers":[{
+            "address":"","center":[0,0],"radius":100,"cover":false,"drawing":{"paths":[
+                {"shape":{"fold":[[-1,0],[1,0]]},"scale":1,"width":8}, under
+            ]}
+        }]});
+        Planar::parse(&serde_json::to_vec(&sheet).unwrap())
+    };
+    // Two 4 px radii consume a 6 px setback. At a shallow crossing,
+    // even 12 px measured along the strand leaves less than 6 px across it.
+    assert!(cross([0., 1.], 0.06, 8.).is_err());
+    assert!(cross([0., 1.], 1., 8.).is_err());
+    cross([0., 1.], 0.12, 8.)?;
+    assert!(cross([0.9, 0.4], 0.12, 8.).is_err());
+    cross([0.9, 0.4], 0., 8.)?;
+    cross([0., 1.], 0.08, 2.)?;
+    assert!(cross([0., 1.], 0.08, 10.).is_err());
+    Ok(())
+}
+
+#[test]
 fn masks_and_crossings_are_local_to_the_saved_drawing() -> Result<()> {
     let line = json!({"shape":{"fold":[[-0.9,0],[0.9,0]]},"scale":1,"width":3,"behind":[0]});
     let cross = json!({"shape":{"fold":[[0.7,-0.6],[0.7,0.6]]},"scale":1,"width":3,"weave":{"with":0,"gap":0.06}});

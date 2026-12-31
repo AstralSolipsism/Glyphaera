@@ -485,6 +485,7 @@ target/debug/native target/print --export-planar target/print/samples/planar/15-
 - 用 `--composition` 指定 `{"frame":4}`、`{"knot":5}` 或 `{"rail":{"sweep":245}}`。双框至少三边，绳结取 3 到 31 的奇数瓣。沿用 `split` 和 `rail` 的嵌套写法，可用 `"blank"`、`"insert"`、`"local"` 留空、嵌盘或按地址起构。空间连桥和其他空间方案会报错。15/0 在 336×240 下的 `north/north/traveller` 容不下盘缘，单取会留下 `failure.txt`。
 - 输出在 `samples/planar/<种子>`，指定原号时追加 `-<原号>`。目录已存在时不覆盖，同号更换尺寸或方案请另备目录。`quality.json` 记录尝试、拒绝原因和原号，显式方案另存 `composition.json`。`planar.json` 保存定形的有序图层，随同版 `atlas.json` 和 `atlas.png` 一起保留。用 `Planar::parse` 或 `--export-planar` 直接重放，后者重写成品文件旁的 `planar.png` 和去饰图 `wire.png`。旧 `formation.json` 继续用原入口。
 - 成品的 `center` 相对画布中心，向右、向上为正，和 `radius`、路径 `width` 一样以像素计。每层可用 `cover` 盖住底下的圆区，再画 `detail` 和 `drawing`。图内仍用单位圆局部坐标，复用 `Drawing` 的路径与区域语法，四值通道取首值。`behind` 引用本图的遮罩区域，`weave.with` 只能引用前序路径。去饰保留同一轮廓、遮盖、孔和交织顺序，去掉附加细纹、字带与印章。
+- 平面 `behind` 裁掉遮罩内的整幅笔画，孔比笔画窄时仍能透线。`gap` 按挂盘半径计，表示下穿线从交点向每侧退让的弧长。生成绳结时按交角调整退让量。生成与重放都会检查两侧圆头到上穿线的实际距离，预留两股线各自的半宽和合计 1 px 的抗锯齿边缘，放不下时报告对应图层和笔画。普通相交和相切无须留缝。
 
 ### 独立静态法阵
 

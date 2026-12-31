@@ -461,11 +461,19 @@ impl Field {
         let angle = self.axis.to_angle();
         let scale = 0.96;
         let w = self.width(0.025);
-        let gap = (1.3 * w + 1.5) / self.radius;
+        // Adjacent crossings share the chord between their waist points.
+        let waist = (1. + inner) * 0.5;
+        let clearance = (1.3 * w + 1.5) / self.radius;
         ensure!(
-            gap < 0.5 * PI / f32::from(n),
+            clearance < scale * waist * (PI / f32::from(n)).sin(),
             "knot underpasses would merge"
         );
+        // At the waist the two tangents have opposite radial slopes (dr/dθ)/r.
+        // Project the pen and its clearance onto the lower strand. Admission
+        // checks the resulting tips against the actual sampled curve.
+        let slope = f32::from(n) * (1. - inner) / (2. * (1. + inner));
+        let sin = 2. * slope / (1. + slope * slope);
+        let gap = clearance / sin;
         let band = path(
             json!({"knot":{"lobes":n,"inner":inner,"gap":gap}}),
             scale,
@@ -491,7 +499,6 @@ impl Field {
                 self.width(0.002),
             ));
         }
-        let waist = (1. + inner) * 0.5;
         detail.push(path(
             json!({"polygon":{"sides":n}}),
             waist,

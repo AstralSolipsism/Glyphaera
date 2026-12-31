@@ -245,6 +245,30 @@ struct Splitter {
 }
 
 impl Splitter {
+    // Peel off convex pieces while clipping to the inside of all planes.
+    fn intersect(
+        &mut self,
+        mut face: Vec<Corner>,
+        planes: &[Vec4],
+        mut outside: impl FnMut(&[Corner]),
+    ) -> Option<Vec<Corner>> {
+        for &plane in planes {
+            if face.iter().all(|v| plane.dot(v.anchor) <= 0.) {
+                continue;
+            }
+            self.plane = plane;
+            self.split(&face);
+            if self.front.len() >= 3 {
+                outside(&self.front);
+            }
+            if self.back.len() < 3 {
+                return None;
+            }
+            std::mem::swap(&mut face, &mut self.back);
+        }
+        Some(face)
+    }
+
     fn split(&mut self, face: &[Corner]) {
         self.back.clear();
         self.front.clear();
@@ -952,14 +976,33 @@ impl Pen<'_> {
         };
     }
 
+    fn corners(
+        &self,
+        anchors: [Vec4; 4],
+        points: [Vec4; 4],
+        [u, v, s, t]: [f32; 4],
+    ) -> [Corner; 4] {
+        let uv = [[u, v], [s, v], [s, t], [u, t]];
+        [0, 1, 2, 3].map(|i| Corner {
+            anchor: anchors[i] - Vec4::Z * (anchors[i].w * self.bias),
+            clip: points[i],
+            uv: uv[i].into(),
+            local: unit_square()[i],
+        })
+    }
+
     fn emit(
         &mut self,
         anchors: [Vec4; 4],
         points: [Vec4; 4],
-        [u, v, s, t]: [f32; 4],
+        uv: [f32; 4],
         alpha: f32,
-        mut params: [f32; 4],
+        params: [f32; 4],
     ) {
+        self.emit_face(&self.corners(anchors, points, uv), alpha, params);
+    }
+
+    fn emit_face(&mut self, face: &[Corner], alpha: f32, mut params: [f32; 4]) {
         let visibility = match params[0] {
             5. | FLARE | 7. | 8. | INTAGLIO | CORONA => self.visibility.detail,
             _ => self.visibility.structure,
@@ -979,20 +1022,13 @@ impl Pen<'_> {
             } * self.intensity;
             params[3] = (style == rig::Style::Amber) as u8 as f32;
         }
-        let uv = [[u, v], [s, v], [s, t], [u, t]];
         let ink = if matches!(params[0], FLARE | CORONA) {
             self.accent
         } else {
             self.silver * self.intensity
         };
-        let face = [0, 1, 2, 3].map(|i| Corner {
-            anchor: anchors[i] - Vec4::Z * (anchors[i].w * self.bias),
-            clip: points[i],
-            uv: uv[i].into(),
-            local: unit_square()[i],
-        });
         partition(
-            &face,
+            face,
             self.planes,
             self.layers,
             ink.extend(alpha).into(),
@@ -1085,6 +1121,10 @@ impl Pen<'_> {
     }
 
     fn line(&mut self, a: Vec3, b: Vec3, alpha: f32, width: f32) {
+        self.segment(a, b, alpha, width, &[]);
+    }
+
+    fn segment(&mut self, a: Vec3, b: Vec3, alpha: f32, width: f32, masks: &[drawing::Mask]) {
         let (a, b) = (self.camera.clip(a), self.camera.clip(b));
         let delta = (b.xy() / b.w - a.xy() / a.w) * self.size;
         // stroke() fades to zero half a pixel beyond each edge.
@@ -1099,18 +1139,16 @@ impl Pen<'_> {
                 .extend(0.)
                 .extend(0.);
             let end = delta.length() * 0.25;
-            self.emit(
-                [a, b, b, a],
-                [
-                    a - along + side,
-                    b + along + side,
-                    b + along - side,
-                    a - along - side,
-                ],
-                [-end - half, -half, end + half, half],
-                alpha,
-                [ROUND, width, end, 0.],
-            );
+            let corners = [
+                a - along + side,
+                b + along + side,
+                b + along - side,
+                a - along - side,
+            ];
+            let face = self.corners(corners, corners, [-end - half, -half, end + half, half]);
+            drawing::Mask::clip(face, masks, |piece| {
+                self.emit_face(piece, alpha, [ROUND, width, end, 0.])
+            });
             return;
         }
         // Sort by the centerline. The antialiasing fringe has no depth
