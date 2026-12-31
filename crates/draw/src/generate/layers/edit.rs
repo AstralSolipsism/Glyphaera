@@ -52,10 +52,11 @@ impl Scene {
         let old = self.editor().context("scene is not editable")?;
         let (seed, index) = (old.seed, old.index);
         let mut cache = Cache {
-            nodes: old.cache.nodes.clone(),
+            previous: old.cache.nodes.clone(),
             ..Cache::default()
         };
         let sample = Source::Plan(plan, None).exact(seed, index, Build::Edit(&mut cache), None)?;
+        cache.finish();
         self.install(Formation::parse(&sample.config)?)?;
         self.0.insert_resource(Editor {
             seed,
@@ -108,14 +109,43 @@ struct Node {
     reservations: Vec<Reservation>,
 }
 
+// Each path can have several inputs during fitting, including a rejected
+// side-view trial. Keep only the inputs used by the latest successful edit.
+#[derive(Clone, Default)]
+struct Trials {
+    nodes: Vec<Arc<Node>>,
+    reused: bool,
+}
+
+impl Trials {
+    fn find(&self, input: &Input) -> Option<&Arc<Node>> {
+        self.nodes.iter().find(|node| node.input == *input)
+    }
+}
+
 #[derive(Default)]
 pub(in crate::generate) struct Cache {
-    nodes: BTreeMap<String, Arc<Node>>,
+    previous: BTreeMap<String, Trials>,
+    nodes: BTreeMap<String, Trials>,
     links: BTreeMap<String, Vec<Value>>,
     pub(super) visits: Vec<String>,
 }
 
 impl Cache {
+    // A hit restores a whole drawing without visiting its children. Preserve
+    // their slots too, unless this edit collected fresh trials at that path.
+    fn finish(&mut self) {
+        // Paths sort before their descendants.
+        for (path, mut prior) in std::mem::take(&mut self.previous) {
+            if let Some((parent, _)) = path.rsplit_once('/')
+                && self.nodes.get(parent).is_some_and(|trials| trials.reused)
+            {
+                prior.reused = true;
+                self.nodes.entry(path).or_insert(prior);
+            }
+        }
+    }
+
     // Route guides and fork targets are dependencies just like the two ends.
     pub(super) fn dependencies(&mut self, path: &str, plan: &Composition) -> Result<()> {
         use Composition::*;
@@ -180,7 +210,14 @@ impl Cache {
         layout: &mut Value,
         reservations: &mut Vec<Reservation>,
     ) -> bool {
-        let Some(node) = self.nodes.get(path).filter(|n| &n.input == input) else {
+        let slots = self.nodes.entry(path.into()).or_default();
+        let node = if let Some(node) = slots.find(input) {
+            node
+        } else if let Some(node) = self.previous.get(path).and_then(|prior| prior.find(input)) {
+            slots.reused = true;
+            slots.nodes.push(Arc::clone(node));
+            node
+        } else {
             return false;
         };
         layout["children"]
@@ -202,14 +239,12 @@ impl Cache {
         drawing: Option<Value>,
         reservations: &[Reservation],
     ) {
-        self.nodes.insert(
-            path.into(),
-            Arc::new(Node {
-                input,
-                seat,
-                drawing,
-                reservations: reservations.to_vec(),
-            }),
-        );
+        // Only a miss at this path can reach save.
+        self.nodes.get_mut(path).unwrap().nodes.push(Arc::new(Node {
+            input,
+            seat,
+            drawing,
+            reservations: reservations.to_vec(),
+        }));
     }
 }

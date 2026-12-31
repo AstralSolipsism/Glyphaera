@@ -18,8 +18,10 @@ fn cell_visits_follow_walls_and_bridge_endpoints() -> Result<()> {
     for (x, angle, bridge, south) in [
         (0.36, 0., false, false),
         (0.36, 15., false, true),
-        (0.36, 15., true, true),
+        // Reuse the whole south rail, then change only its bridge endpoint.
+        (-0.46, 15., false, false),
         (-0.46, 15., true, true),
+        (0.36, 15., true, true),
     ] {
         let plan = cells(x, angle, bridge)?;
         live.edit(&plan)?;
@@ -35,6 +37,38 @@ fn cell_visits_follow_walls_and_bridge_endpoints() -> Result<()> {
             "{visits:?}"
         );
         assert!(visits.iter().any(|p| p == "north"));
+        if bridge {
+            assert!(
+                !visits.iter().any(|p| p.starts_with("south/")),
+                "{visits:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn north_edits_reuse_every_fitting_pass_of_the_south_rail() -> Result<()> {
+    let plan = |x: f32| {
+        serde_json::from_value::<Composition>(json!({"split": {
+            "tip": [x, 0.85], "north": {"rail": {}},
+            "south": {"rail": {"start": "insert", "end": "insert"}}
+        }}))
+    };
+    let mut scene = Scene::editable(15, 0, &plan(-0.46)?)?;
+    let visits = scene.editor().unwrap().visits();
+    assert!(visits.iter().filter(|p| *p == "south").count() > 1);
+    for x in [0.36, -0.46] {
+        let next = plan(x)?;
+        scene.edit(&next)?;
+        let editor = scene.editor().unwrap();
+        let visits = editor.visits();
+        assert!(!visits.iter().any(|p| p.starts_with("south")), "{visits:?}");
+        assert!(visits.iter().any(|p| p == "north"));
+        assert_eq!(
+            editor.sample().config,
+            next.select(15, Some(0))?.winner.config
+        );
     }
     Ok(())
 }
