@@ -85,9 +85,10 @@ fn first_conflict_names_the_real_insert_and_bridge() {
     assert_eq!(hit["link"]["from"], "node1");
     assert_eq!(hit["link"]["to"], "node2");
     assert_eq!(hit["seats"], json!(["node0/end"]));
-    assert!(
-        hit["distance_in_radii"].as_f64().unwrap() < hit["protected_fraction"].as_f64().unwrap()
-    );
+    let distance = hit["distance_in_radii"].as_f64().unwrap();
+    assert!((distance - 0.412).abs() < 0.001);
+    assert!(distance < hit["protected_fraction"].as_f64().unwrap());
+    assert!(hit.get("projection").is_none() && hit.get("phase").is_none());
     let rejected = one(FREE, 2078007, 3);
     assert_eq!(rejected["rejection"], "occluded socket beam");
     assert_eq!(rejected["conflict"]["seats"], json!(["node0"]));
@@ -99,6 +100,13 @@ fn withdrawn_choices_survive_and_replaying_the_input_cannot_silently_drop_them()
     let row = one(FREE, 2092403, 4);
     let reserved = at(&row["choices"], "north/south");
     assert_eq!(reserved["source"], "reserved");
+    assert_eq!(reserved["withdrawn_by"], "north/south");
+    for retained in ["north/north", "south"] {
+        assert_eq!(
+            at(&row["choices"], retained).get("withdrawn_by"),
+            Some(&Value::Null)
+        );
+    }
     assert!(reserved["draw_px"].is_null());
     assert!((reserved["budget_px"].as_f64().unwrap() - 51.45).abs() < 0.01);
     let step = &row["adjustments"][0];
@@ -132,20 +140,25 @@ fn withdrawn_choices_survive_and_replaying_the_input_cannot_silently_drop_them()
 fn recovered_tip_and_late_pruning_have_separate_histories() -> Result<()> {
     let plan = serde_json::from_value(json!({"split":{"north":{"split":{"north":{"rail":{}}}}}}))?;
     let recovered = one(Source::Plan(&plan, None), 15, 0);
-    let radius = |stage: &Value| {
-        at(&stage["projection"]["seats"], "north/north")["px"]
+    let radius = |projection: &Value| {
+        at(&projection["seats"], "north/north")["px"]
             .as_f64()
             .unwrap()
     };
-    assert!(radius(&recovered["initial"]) < 48.);
-    assert!(radius(&recovered["adjustments"][0]["trial"]) >= 48.);
-    assert!((radius(&recovered["final"]) - 61.46).abs() < 0.01);
+    let steps = &recovered["adjustments"];
+    assert!((radius(&recovered["initial"]["projection"]) - 46.23).abs() < 0.01);
+    assert!((radius(&steps[0]["trial"]["projection"]) - 48.99).abs() < 0.01);
+    assert!((radius(&steps[1]["swept_trial"]) - 44.12).abs() < 0.01);
+    assert!((radius(&steps[2]["swept_trial"]) - 52.24).abs() < 0.01);
+    assert!((radius(&recovered["final"]["projection"]) - 61.46).abs() < 0.01);
     let moving = one(Source::Free(Playback::Lunar), 91, 0);
     assert_eq!(moving["rejection"], "clipped seat");
-    assert_ne!(
-        moving["conflict"]["projection"],
-        moving["initial"]["projection"]
-    );
+    let hit = &moving["conflict"];
+    assert_eq!(hit["phase"], "Full");
+    assert_eq!(hit["seats"], json!(["node5"]));
+    let clipped = at(&hit["projection"]["seats"], "node5");
+    assert!((clipped["px"].as_f64().unwrap() - 47.77).abs() < 0.01);
+    assert_ne!(hit["projection"], moving["initial"]["projection"]);
     let old = one(FREE, 2078000, 1);
     assert!(old["fitted"].is_null());
     assert_eq!(old["pruned"][0]["path"], "node0/core");
@@ -184,6 +197,17 @@ fn missing_mount_and_intent_mismatch_do_not_invent_a_projection_or_an_error() {
     assert_eq!(missing["rejection"], "missing cluster mount");
     assert_eq!(missing["conflict"]["rings"], json!(["base"]));
     assert!(missing["initial"].is_null());
+    let group = Composition::Group {
+        seats: vec![],
+        links: vec![],
+    };
+    let count = one(Source::Plan(&group, None), 2078006, 2);
+    assert_eq!(count["rejection"], "group seat count mismatch");
+    assert_eq!(
+        count["conflict"],
+        json!({"path":"", "expected":4, "actual":0})
+    );
+    assert!(count["initial"].is_null());
     let intent = draw::Intent {
         multi_center: Some(true),
         ..Default::default()

@@ -1,8 +1,6 @@
-use super::decisions::{self, Conflict};
 use crate::{Bridge, Camera, Formation, POSTER_SIZE, Phase, Playback};
 use bevy::math::{Mat3, Vec2, Vec3, Vec4Swizzles};
 use rig::{Rig, Route};
-use serde_json::Value;
 
 /// Compare only the large-scale structure. Sorting removes node labels,
 /// reflection and rotation. Links and decoration may differ on similar frames.
@@ -33,20 +31,15 @@ impl Skeleton {
 /// Check the declared spatial requirements and sampled views for this use.
 /// Loading an archive alone does not perform candidate selection.
 pub fn inspect(score: &Formation) -> Result<Skeleton, &'static str> {
-    inspect_with(score, None)
+    inspect_with(score, |_, _| {})
 }
 
 pub(super) fn inspect_with(
     score: &Formation,
-    mut record: Option<(&Value, &mut Option<Value>)>,
+    mut on_conflict: impl FnMut(&Conflict, &crate::Pose),
 ) -> Result<Skeleton, &'static str> {
     let pose = score.initial_pose();
-    let mut view = |p: &crate::Pose| {
-        check_with(
-            p,
-            record.as_mut().map(|(layout, out)| (*layout, &mut **out)),
-        )
-    };
+    let mut view = |p: &crate::Pose| check_with(p, &mut on_conflict);
     if score.playback() == Playback::Static {
         view(&pose)?;
     } else {
@@ -198,13 +191,31 @@ fn detail<'a>(pose: &'a crate::Pose, camera: Camera, view: View<'_>) -> Result<(
     Ok(())
 }
 
+/// Indices are local to the failing group. Parents accumulate from leaf to root.
+#[derive(Default)]
+pub(super) struct Conflict {
+    pub parents: Vec<usize>,
+    pub seats: Vec<(usize, Option<usize>)>,
+    pub bridge: Option<BridgeCursor>,
+    pub relation: Option<usize>,
+    pub stroke: Option<[usize; 2]>,
+    pub distance: Option<f32>,
+}
+
+#[derive(Default)]
+pub(super) struct BridgeCursor {
+    pub index: usize,
+    pub branch: Option<usize>,
+    blocker: Option<usize>,
+}
+
 pub(crate) fn check(pose: &crate::Pose) -> Result<(), &'static str> {
-    check_with(pose, None)
+    check_with(pose, |_, _| {})
 }
 
 pub(super) fn check_with(
     pose: &crate::Pose,
-    record: Option<(&Value, &mut Option<Value>)>,
+    on_conflict: impl FnOnce(&Conflict, &crate::Pose),
 ) -> Result<(), &'static str> {
     let mut hit = Conflict::default();
     check_group(
@@ -213,11 +224,7 @@ pub(super) fn check_with(
         pose.formation.playback(),
         &mut hit,
     )
-    .inspect_err(|_| {
-        if let Some((layout, out)) = record {
-            *out = Some(hit.describe(layout, pose));
-        }
-    })
+    .inspect_err(|_| on_conflict(&hit, pose))
 }
 
 fn check_group(
@@ -375,7 +382,7 @@ fn screen(
         }
     }
 
-    let mut bridge = decisions::Bridge::default();
+    let mut bridge = BridgeCursor::default();
     visit_bridges(pose, cam, &mut bridge, |point, sockets| {
         let q = cam.clip(point);
         if q.x.abs().max(q.y.abs()) >= q.w {
@@ -405,7 +412,7 @@ fn screen(
 pub(super) fn visit_bridges(
     pose: &crate::Pose,
     cam: Camera,
-    cursor: &mut decisions::Bridge,
+    cursor: &mut BridgeCursor,
     mut clear: impl FnMut(Vec3, &[Option<usize>]) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
     for (index, ((link, route), (seats, mut waypoints))) in

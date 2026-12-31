@@ -867,17 +867,14 @@ fn clearance(
     mut record: Option<(&Value, &mut Adjustment)>,
 ) -> Result<(), String> {
     quality::readable(&pose, Camera::new(&pose, POSTER_SIZE)).map_err(|m| m.reason())?;
-    let mut check = |pose: &Pose| {
-        quality::check_with(
-            pose,
-            record
-                .as_mut()
-                .map(|(layout, step)| (*layout, &mut step.conflict)),
-        )
+    let mut report = |hit: &quality::Conflict, view: &Pose| {
+        if let Some((layout, step)) = &mut record {
+            step.conflict = Some(hit.describe(layout, view));
+        }
     };
-    check(&pose)?;
+    quality::check_with(&pose, &mut report)?;
     pose.yaw = quality::SIDE_YAW;
-    check(&pose)?;
+    quality::check_with(&pose, report)?;
     if let Some((_, step)) = record {
         step.swept_trial = Some(decisions::projection(&pose, true));
     }

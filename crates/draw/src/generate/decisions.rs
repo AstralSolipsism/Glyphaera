@@ -1,6 +1,9 @@
 //! Optional observations from a single selection or exploration. Never read by
 //! the generator. In particular a missing stage is not a zero-radius plate.
-use super::{Composition, Region, Sample, Source, layers::Trace, quality::Shortfall};
+use super::{
+    Composition, Region, Sample, Source,
+    quality::{Conflict, Shortfall},
+};
 use crate::{Camera, POSTER_SIZE, Pose, mesh::MIN_INSTANCE_RADIUS_PX};
 use bevy::math::Vec2;
 use serde::Serialize;
@@ -115,11 +118,10 @@ impl Attempt {
         self.rejection = Some(reason);
     }
 
-    pub(super) fn observe(&mut self, trace: &Trace) {
-        self.changes.clone_from(&trace.adjustments);
+    pub(super) fn observe(&mut self, adjustments: &[String], regions: &[Region]) {
+        adjustments.clone_into(&mut self.changes);
         self.ink.extend(
-            trace
-                .regions
+            regions
                 .iter()
                 .filter(|r| r.budget_strokes.is_some())
                 .cloned(),
@@ -226,26 +228,8 @@ impl Attempt {
     }
 }
 
-// Indices are local to the check that failed. Resolve names only on failure,
-// against the exact layout under test (including discarded side-view trials).
-#[derive(Default)]
-pub(super) struct Conflict {
-    pub parents: Vec<usize>,
-    pub seats: Vec<(usize, Option<usize>)>,
-    pub bridge: Option<Bridge>,
-    pub relation: Option<usize>,
-    pub stroke: Option<[usize; 2]>,
-    pub distance: Option<f32>,
-}
-
-#[derive(Default)]
-pub(super) struct Bridge {
-    pub index: usize,
-    pub branch: Option<usize>,
-    pub blocker: Option<usize>,
-}
-
 impl Conflict {
+    /// Resolve names against the exact layout under test, including discarded trials.
     pub(super) fn describe(&self, mut layout: &Value, pose: &Pose) -> Value {
         let id = |v: &Value, i: usize| v["children"][i]["id"].as_str().unwrap().to_owned();
         let mut path = String::new();

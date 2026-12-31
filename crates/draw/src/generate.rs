@@ -274,7 +274,7 @@ fn search(
                 )
                 .inspect_err(|error| {
                     if let Some(r) = &mut record {
-                        r.observe(&trace);
+                        r.observe(&trace.adjustments, &trace.regions);
                         r.rejection = Some(format!("{error:#}"));
                     }
                 })?
@@ -329,22 +329,23 @@ fn search(
                     "composition below detail threshold: no room for requested layer";
                 if exact {
                     if let Some(r) = &mut record {
-                        r.observe(&trace);
+                        r.observe(&trace.adjustments, &trace.regions);
                         r.rejection = Some(format!("{FAILURE} at {reason}"));
                     }
                     anyhow::bail!("seed {seed} variant {index} rejected: {FAILURE} at {reason}");
                 }
                 Err(FAILURE)
             } else {
-                quality::inspect_with(
-                    &wire,
-                    record.as_deref_mut().map(|r| (&layout, &mut r.conflict)),
-                )
+                quality::inspect_with(&wire, |hit, pose| {
+                    if let Some(r) = &mut record {
+                        r.conflict = Some(hit.describe(&layout, pose));
+                    }
+                })
             };
             let skeleton = match inspection {
                 Err(reason) => {
                     if let Some(r) = &mut record {
-                        r.observe(&trace);
+                        r.observe(&trace.adjustments, &trace.regions);
                         r.rejection = Some(reason.into());
                     }
                     first_rejected.get_or_insert(wire);
@@ -398,7 +399,7 @@ fn search(
                 single_pose(&mut layout);
             }
             if let Some(r) = &mut record {
-                r.observe(&trace);
+                r.observe(&trace.adjustments, &trace.regions);
             }
             let sample = Sample {
                 index,
@@ -938,6 +939,28 @@ mod tests {
             panic!()
         };
         d
+    }
+
+    #[test]
+    fn a_broken_cell_reports_its_relation_before_the_clipped_wall() -> Result<()> {
+        let sample = select(2092403, Playback::Static, Some(4))?.winner;
+        let mut layout: Value = serde_json::from_slice(&sample.config)?;
+        layout["rings"][0]["motif"]["drawing"]["paths"][1]["scale"] = json!(2.);
+        let conflict = |layout: &Value, reason| {
+            let wire = Formation::deserialize(layout).unwrap();
+            let mut hit = Value::Null;
+            let result = quality::inspect_with(&wire, |c, pose| hit = c.describe(layout, pose));
+            assert_eq!(result.err(), Some(reason));
+            hit
+        };
+        let cell = conflict(&layout, "unscreened relation");
+        assert_eq!(cell["relation"], layout["relations"][0]);
+        assert!(cell.get("ring_path").is_none());
+        layout["relations"] = json!([]);
+        let wall = conflict(&layout, "clipped path");
+        assert_eq!(wall["ring_path"], json!([0, 1]));
+        assert!(wall.get("relation").is_none());
+        Ok(())
     }
 
     #[test]
