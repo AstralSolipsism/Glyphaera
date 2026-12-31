@@ -144,6 +144,34 @@ fn a_directed_second_level_gets_a_fit_before_a_budget_stop() {
 }
 
 #[test]
+fn single_center_binds_both_seats_of_a_pair_and_keeps_the_inverted_focus() {
+    let intent = serde_json::from_value(json!({"multi_center":false})).unwrap();
+    for (seed, index, focus) in [(17, 4, "1"), (188, 4, "1"), (2078002, 3, "2")] {
+        let row = one(Source::DirectV1(intent), seed, index);
+        let choices = &row["choices"];
+        assert_eq!(at(choices, focus)["selected"], "insert");
+        assert!(
+            choices
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|s| s["path"] == focus || s["selected"] == "blank")
+        );
+        assert!(row["final"]["structure"]["centers"].as_u64().unwrap() < 2);
+        assert!(row["mismatch"].is_null());
+    }
+}
+
+#[test]
+fn a_flat_direction_stops_inherited_subdivision_without_losing_the_second_center() -> Result<()> {
+    let intent = serde_json::from_value(json!({"intricate":false}))?;
+    let flat = Source::DirectV1(intent).select(2, Some(15), None)?.winner;
+    assert_eq!(flat.structure().depth, 1);
+    assert_eq!(flat.structure().centers, 2);
+    Ok(())
+}
+
+#[test]
 fn same_variant_moves_the_beam_clear_without_losing_a_single_socket() -> Result<()> {
     let row = one(FREE, 2078006, 2);
     let sample = select(2078006, Playback::Static, Some(2))?.winner;

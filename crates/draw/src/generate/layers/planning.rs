@@ -39,6 +39,15 @@ impl Composition {
     }
 }
 
+// Inversion exchanges the primary and secondary seats. In single-center
+// mode the secondary must be bound before the free seat streams run.
+fn primary(pair: &mut super::Pair, inverted: bool, single: bool) -> &mut Option<Box<Composition>> {
+    if single {
+        pair[usize::from(!inverted)] = Some(Box::new(Composition::Blank));
+    }
+    &mut pair[usize::from(inverted)]
+}
+
 impl Trace {
     // Reserve on the raw variant, before the independent seat streams and
     // their bridges are drawn. Blank is a binding, None is still a free draw.
@@ -54,6 +63,7 @@ impl Trace {
             return;
         }
         self.direction = Some(intent);
+        let one = intent.multi_center == Some(false);
         let slots: Vec<_> = match root.get_or_insert_with(|| Composition::group(k)) {
             Group { seats, .. } => seats.iter_mut().collect(),
             Split {
@@ -104,19 +114,24 @@ impl Trace {
                     rim[i] = 1.;
                     rim[j] = 1.;
                 }
-                active.into_iter().map(|(_, s)| s.child(0)).collect()
+                active
+                    .into_iter()
+                    .map(|(_, s)| match s {
+                        Sector::Pack(pair) | Sector::Tile(pair) => primary(pair, false, one),
+                        Sector::Arm { seat, .. } | Sector::Frieze { seat, .. } => seat,
+                    })
+                    .collect()
             }
             Band {
                 seats, inversion, ..
             } => seats
                 .iter_mut()
                 .flatten()
-                .map(|pair| &mut pair[usize::from(inversion.is_some())])
+                .map(|pair| primary(pair, inversion.is_some(), one))
                 .collect(),
             Orbit { seats, .. } => seats.iter_mut().filter(|s| s.is_some()).collect(),
             _ => unreachable!(),
         };
-        let one = intent.multi_center == Some(false);
         for (i, seat) in slots.into_iter().enumerate() {
             let plan = if i > 0 && one {
                 Blank
@@ -127,7 +142,11 @@ impl Trace {
                     north: Some(Box::new(Insert)),
                     south: None,
                 }
-            } else if i == 0 || (i == 1 && intent.multi_center == Some(true)) {
+            } else if i == 0
+                || (i == 1 && intent.multi_center == Some(true))
+                || (intent.intricate == Some(false)
+                    && matches!(seat.as_deref(), Some(Inherit { .. })))
+            {
                 Insert
             } else {
                 continue;
