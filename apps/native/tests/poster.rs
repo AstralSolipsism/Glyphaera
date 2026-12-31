@@ -1,4 +1,5 @@
 use draw::{Beat, Camera, POSTER_SIZE, Phase};
+use std::{fs, path::Path};
 
 #[test]
 fn poster_pose_roundtrip() {
@@ -62,18 +63,42 @@ fn redirect_after_poster_takeover() {
     assert_eq!(scene.pose().crests, [1., 0., 0., 0.]);
 }
 
-#[test]
-fn external_formation_binds_the_release_to_the_loaded_pack() -> anyhow::Result<()> {
-    use std::{fs, path::Path};
-
+fn baked_pack(label: &str) -> anyhow::Result<std::path::PathBuf> {
     // Real bake output, with 12px masters, 2px padding/range and a 128px page.
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("pack-{}", std::process::id()));
+    let root =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{label}-{}", std::process::id()));
     fs::create_dir(&root)?;
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../crates/draw/tests/fixture");
     for name in ["atlas.json", "atlas.png"] {
         fs::copy(fixture.join(name), root.join(name))?;
     }
+    Ok(root)
+}
 
+#[test]
+fn cast_export_includes_the_selection_and_batch_diagnostics() -> anyhow::Result<()> {
+    let root = baked_pack("cast")?;
+    pollster::block_on(native::export_samples(
+        &root,
+        2092400..=2092400,
+        draw::Playback::Static,
+        Some(47),
+        true,
+        native::Sampling::Cast,
+    ))?;
+    let dir = root.join("samples/cast/2092400-47");
+    let report: serde_json::Value = serde_json::from_slice(&fs::read(dir.join("quality.json"))?)?;
+    assert_eq!(report["attempts"], 1);
+    assert_eq!(report["trials"], serde_json::json!([{"Ok": null}]));
+    assert_eq!(report["nearEarlier"], serde_json::json!([]));
+    assert!(dir.join("forms.json").exists());
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn external_formation_binds_the_release_to_the_loaded_pack() -> anyhow::Result<()> {
+    let root = baked_pack("pack")?;
     let path = root.join("formation.json");
     let fallback = native::load(&root)?;
     let bundled = include_bytes!("../../../crates/rig/formation.json");

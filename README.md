@@ -855,7 +855,7 @@ target/debug/examples/show "$file" "$ex/cast.json" --auto 38 | ffmpeg -f rawvide
 - 每个目标可选 `arrive`，按席名给出从选中到停稳的秒数，须为正且不超过 `seconds`，省略沿用整段时长。到位后保持零速，整段抵达仍按 `seconds` 判定。自动蓄力在 0.8–1.5 秒间分批到位，释放倒序，回落共用 1.5 秒。改向从各席当前速度接续。开弧和舱高按各席时长查反转极值，其余几何仍按整段采样，不能保证任意两帧之间都安全。
 - 数字种子配 `--auto` 先按静态规则确定原号，调用 `Source::cast` 在该号上为绳结、空环预留挂点，或将盘群的升降、折转和侧视投影反馈给可调挂位与弧段。显式盘位保持锁定。场景挂动作时再预检实际轨迹。无可动席或预检失败会报错，不换种、不换变体。挂载失败保留原场景。手配形态文件走原有筛选流程。旧版 2072005/2 已与当前反演构图不同，同盘对照须载入原档。
 
-预生成同一份施法成品用 `--static --cast`，输出位于 `samples/cast`。省略原号时沿用静态默认编号。预生成校验形态，宿主追加自转或输入时仍须检查返回值。下例预生成与运行时分别以文件和数字加载同一变体。使用空的目标样本目录。
+预生成同一份施法成品用 `--static --cast`，输出位于 `samples/cast`。省略原号时沿用静态默认编号。`Source::select_cast` 和批量导出保留静态选号的尝试顺序，仅以同号施法结果更新选中项。指定原号只记一次尝试。预生成校验形态，宿主追加自转或输入时仍须检查返回值。下例预生成与运行时分别以文件和数字加载同一变体。使用空的目标样本目录。
 
 ```sh
 ex=apps/native/examples
@@ -1001,7 +1001,7 @@ cp target/study/atlas.json target/study/atlas.png target/study/samples/11/
 target/debug/native target/study/samples/11
 ```
 
-- `--samples FIRST COUNT [--static] [--composition FILE | --intent FILE | --direct-v1 FILE | --explore COUNT] [--variant INDEX] [--diagnostics]` 共用一次渲染初始化。默认保存到 `samples/<种子>/`，指定变体保存到 `samples/<种子>-<变体号>/`。四态输出 `formation.json`、`quality.json`、1344 × 960 的 `new.png` 和去饰 `wire.png`。静态将 `new.png` 换成 `static.png`。遇到已有输出目录即停，保留此前输出和手工修改。复跑可换空目录。
+- `--samples FIRST COUNT [--static] [--cast | --composition FILE | --intent FILE | --direct-v1 FILE | --explore COUNT] [--variant INDEX] [--diagnostics]` 共用一次渲染初始化。默认保存到 `samples/<种子>/`，指定变体保存到 `samples/<种子>-<变体号>/`。四态输出 `formation.json`、`quality.json`、1344 × 960 的 `new.png` 和去饰 `wire.png`。静态将 `new.png` 换成 `static.png`。遇到已有输出目录即停，保留此前输出和手工修改。复跑可换空目录。
 - 用同一版生成器和图集复现，记录提交、`atlas.json` 的 `atlasId` 与构型种子。图集烘焙种子独立。批量命令只从包加载渲染资源，包内已有的 `formation.json` 不作为生成模板。
 - 对照早期版本时在独立目录用 `3524542e` 重跑相同编号。42 号在该版静态和四态分别取 13、21，在 `949abe1` 按总分均取 0，本版默认取 2、4。种子与变体号只在同版内复现。跨版本请直接加载旧 `formation.json` 和配套图集，升级程序后用 `--export` 重建定帧索引。沿用上文 `motion` 的 `--record`，将输入目录换成已复制图集的样本目录。
 - 编辑选中样本的 `children`、`links` 或纹样后用原生命令重新打开。原有 `new.png` 保留作对照。给包目录追加 `--export` 可重生成四态 WebP 和定帧索引。发布到 Web 时按上文用 `GLYPHAERA_FORMATION` 指定这一份配置，整包构建。

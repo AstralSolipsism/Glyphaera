@@ -104,15 +104,37 @@ impl Source<'_> {
         variant: Option<usize>,
         log: Option<&mut DecisionLog>,
     ) -> Result<Sample> {
-        anyhow::ensure!(
-            !matches!(self, Self::Free(Playback::Lunar)),
-            "cast requires static playback"
-        );
-        let index = match variant {
-            Some(i) => i,
-            None => self.select(seed, None, None)?.winner.index,
+        Ok(self.select_cast(seed, variant, log)?.winner)
+    }
+
+    /// Keep the original selection history when refitting its winner for motion.
+    pub fn select_cast(
+        self,
+        seed: u64,
+        variant: Option<usize>,
+        mut log: Option<&mut DecisionLog>,
+    ) -> Result<Selection<()>> {
+        if matches!(self, Self::Free(Playback::Lunar)) {
+            if let Some(log) = log {
+                log.reset(seed, self);
+            }
+            anyhow::bail!("cast requires static playback");
+        }
+        if let Some(index) = variant {
+            return self.exact(seed, index, Build::Cast, log);
+        }
+        let mut pick = self.select(seed, None, log.as_deref_mut())?;
+        let mut replay = log.as_ref().map(|_| DecisionLog::default());
+        let cast = self.exact(seed, pick.winner.index, Build::Cast, replay.as_mut());
+        if let Some((log, replay)) = log.zip(replay) {
+            log.refit(replay);
+        }
+        pick.winner = Sample {
+            rejected: pick.winner.rejected,
+            first_rejected: pick.winner.first_rejected,
+            ..cast?.winner
         };
-        self.exact(seed, index, Build::Cast, log)
+        Ok(pick)
     }
 
     fn exact(
@@ -121,8 +143,8 @@ impl Source<'_> {
         index: usize,
         build: Build,
         log: Option<&mut DecisionLog>,
-    ) -> Result<Sample> {
-        choose_with(seed, self, Some(index), build, log, |_| Ok(())).map(|s| s.winner)
+    ) -> Result<Selection<()>> {
+        choose_with(seed, self, Some(index), build, log, |_| Ok(()))
     }
 
     pub fn select(

@@ -26,6 +26,38 @@ fn one(source: Source, seed: u64, variant: usize) -> Value {
 }
 
 #[test]
+fn failed_default_cast_reports_its_own_selection() -> Result<()> {
+    let mut log = DecisionLog::default();
+    FREE.cast(2078015, Some(1), Some(&mut log))?;
+    let input = serde_json::from_value(json!({"split":{"tip":[0.95,0.85]}}))?;
+    let error = Source::Plan(&input, None)
+        .cast(15, None, Some(&mut log))
+        .err()
+        .unwrap();
+    let report = json!(log);
+    assert_eq!(report["seed"], 15);
+    assert_eq!(log.winner, None);
+    assert_eq!(report["attempts"][0]["rejection"], error.to_string());
+    Ok(())
+}
+
+#[test]
+fn default_cast_keeps_the_static_trials_and_updates_only_the_chosen_attempt() -> Result<()> {
+    let mut log = DecisionLog::default();
+    let still = FREE.select(2078015, None, Some(&mut log))?;
+    let index = still.winner.index;
+    let mut expected = json!(log);
+    let exact = FREE.cast(2078015, Some(index), Some(&mut log))?;
+    expected["attempts"][index] = json!(log)["attempts"][0].take();
+    let cast = FREE.select_cast(2078015, None, Some(&mut log))?;
+    assert_eq!(cast.trials, still.trials);
+    assert_eq!(cast.winner.rejected, still.winner.rejected);
+    assert!(cast.winner.config == exact.config);
+    assert!(json!(log) == expected);
+    Ok(())
+}
+
+#[test]
 fn free_prefix_is_identical_in_isolation_and_in_reverse() -> Result<()> {
     let mut log = DecisionLog::default();
     for seed in (2078000..2078016).chain(2092400..2092406) {

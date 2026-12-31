@@ -184,34 +184,16 @@ pub async fn export_samples(
         };
         let result = match mode {
             Sampling::Free => draw::Source::Free(playback).select(seed, variant, log.as_mut()),
-            Sampling::Cast => {
-                let result = draw::Source::Free(playback).cast(seed, variant, log.as_mut());
-                write_log(log)?;
-                let prepare = result.and_then(|sample| {
-                    let score = Formation::parse(&sample.config)?;
+            Sampling::Cast => draw::Source::Free(playback)
+                .select_cast(seed, variant, log.as_mut())
+                .and_then(|selection| {
+                    let score = Formation::parse(&selection.winner.config)?;
                     let graph = draw::Forms::cast(&score)?;
                     let bytes = serde_json::to_vec_pretty(&graph)?;
                     Scene::from_formation(&score).set_forms(graph)?;
-                    Ok((sample, bytes))
-                });
-                match prepare {
-                    Ok((sample, bytes)) => {
-                        fs::write(dir.join("forms.json"), bytes)?;
-                        write_sample(
-                            &mut renderer,
-                            &dir,
-                            &sample,
-                            json!({"seed":seed,"variant":variant}),
-                            diagnostics,
-                        )?;
-                    }
-                    Err(error) => {
-                        fs::write(dir.join("failure.txt"), format!("{error:#}"))?;
-                        failed += 1;
-                    }
-                }
-                continue;
-            }
+                    fs::write(dir.join("forms.json"), bytes)?;
+                    Ok(selection)
+                }),
             Sampling::Composition(plan) => {
                 draw::Source::Plan(plan, None).select(seed, variant, log.as_mut())
             }

@@ -11,12 +11,23 @@ use std::{collections::BTreeMap, sync::Arc};
 #[derive(Resource)]
 pub struct Editor {
     seed: u64,
-    index: usize,
     cache: Cache,
     sample: Sample,
 }
 
 impl Editor {
+    fn build(seed: u64, index: usize, plan: &Composition, mut cache: Cache) -> Result<Self> {
+        let sample = Source::Plan(plan, None)
+            .exact(seed, index, Build::Edit(&mut cache), None)?
+            .winner;
+        cache.finish();
+        Ok(Self {
+            seed,
+            cache,
+            sample,
+        })
+    }
+
     pub fn sample(&self) -> &Sample {
         &self.sample
     }
@@ -30,15 +41,9 @@ impl Editor {
 impl Scene {
     /// Keep construction data only in worlds opened for live editing.
     pub fn editable(seed: u64, index: usize, plan: &Composition) -> Result<Self> {
-        let mut cache = Cache::default();
-        let sample = Source::Plan(plan, None).exact(seed, index, Build::Edit(&mut cache), None)?;
-        let mut scene = Scene::from_formation(&Formation::parse(&sample.config)?);
-        scene.0.insert_resource(Editor {
-            seed,
-            index,
-            cache,
-            sample,
-        });
+        let editor = Editor::build(seed, index, plan, Cache::default())?;
+        let mut scene = Scene::from_formation(&Formation::parse(&editor.sample.config)?);
+        scene.0.insert_resource(editor);
         Ok(scene)
     }
 
@@ -50,20 +55,13 @@ impl Scene {
     /// cache, pose, active flight and rotation clocks.
     pub fn edit(&mut self, plan: &Composition) -> Result<()> {
         let old = self.editor().context("scene is not editable")?;
-        let (seed, index) = (old.seed, old.index);
-        let mut cache = Cache {
+        let cache = Cache {
             previous: old.cache.nodes.clone(),
             ..Cache::default()
         };
-        let sample = Source::Plan(plan, None).exact(seed, index, Build::Edit(&mut cache), None)?;
-        cache.finish();
-        self.install(Formation::parse(&sample.config)?)?;
-        self.0.insert_resource(Editor {
-            seed,
-            index,
-            cache,
-            sample,
-        });
+        let editor = Editor::build(old.seed, old.sample.index, plan, cache)?;
+        self.install(Formation::parse(&editor.sample.config)?)?;
+        self.0.insert_resource(editor);
         Ok(())
     }
 }
