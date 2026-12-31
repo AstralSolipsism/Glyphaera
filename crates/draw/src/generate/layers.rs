@@ -6,6 +6,7 @@ mod frieze;
 mod gaps;
 mod group;
 mod inversion;
+mod planning;
 pub use band::Sector;
 pub use frieze::Ornament;
 use gaps::Flank;
@@ -78,6 +79,8 @@ pub enum Composition {
         #[serde(default)]
         gaps: bool,
         hole: f32,
+        /// Omit for shared, seed-derived vertices. Supplied vertices are fixed.
+        #[serde(default)]
         rim: Vec<f32>,
         sectors: Vec<Option<Sector>>,
     },
@@ -252,6 +255,13 @@ fn shared_sweep(lo: f32, hi: f32, phase: f32, rates: &[f32]) -> f32 {
     best
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Bounds {
+    Automatic,
+    SharedRim,
+    Explicit,
+}
+
 impl Composition {
     fn child(&mut self, id: &str) -> &mut Option<Box<Self>> {
         match (self, id) {
@@ -281,14 +291,19 @@ impl Composition {
         original: &mut Self,
         path: &[Mount],
         factor: f32,
-        automatic: bool,
+        bounds: Bounds,
         mut step: Option<&mut Adjustment>,
     ) -> Option<String> {
         let (mount, rest) = path.split_last()?;
         let seat = mount.seat();
         let child = self.child(&seat.id).as_deref_mut().unwrap();
         let source = original.child(&seat.id).as_deref_mut().unwrap();
-        if let Some(change) = child.expand(source, rest, factor, automatic, step.as_deref_mut()) {
+        // Omitting the root rim never unlocks a child's supplied geometry.
+        let nested = match bounds {
+            Bounds::SharedRim => Bounds::Explicit,
+            other => other,
+        };
+        if let Some(change) = child.expand(source, rest, factor, nested, step.as_deref_mut()) {
             return Some(format!("{}/{}", seat.id, change));
         }
 
@@ -325,7 +340,7 @@ impl Composition {
                 for target in inherited.filter(|_| !repeated).into_iter().chain([mount]) {
                     let (vertex, sign, name, limit) = match target.seat().id.as_str() {
                         "north" if upper.is_none() => (&mut *tip, 1., "tip", "tip_limit"),
-                        "south" if automatic && lower.is_none() => {
+                        "south" if bounds == Bounds::Automatic && lower.is_none() => {
                             (&mut *bottom, -1., "bottom", "bottom_limit")
                         }
                         _ => continue,
@@ -362,7 +377,7 @@ impl Composition {
                     ..
                 },
                 _,
-            ) if automatic => {
+            ) if bounds == Bounds::Automatic => {
                 if inv.expand(*hole, rim.len(), factor) {
                     (
                         "inversion",
@@ -372,7 +387,9 @@ impl Composition {
                     ("inversion_limit", None)
                 }
             }
-            (Self::Radial { rim, .. } | Self::Band { rim, .. }, _) if automatic => {
+            (Self::Radial { rim, .. } | Self::Band { rim, .. }, _)
+                if bounds != Bounds::Explicit =>
+            {
                 let i = seat.id.parse::<usize>().unwrap() / 2;
                 let j = (i + 1) % rim.len();
                 if rim[i] == 1. && rim[j] == 1. {
@@ -415,7 +432,11 @@ impl Composition {
             original,
             &missing.path,
             growth,
-            automatic,
+            if automatic {
+                Bounds::Automatic
+            } else {
+                Bounds::Explicit
+            },
             step.as_deref_mut(),
         ) {
             return Ok(format!("{reason}, try {change}"));
@@ -517,11 +538,7 @@ impl Composition {
                 north: None,
                 south: None,
             },
-            (0x80..=0xaf, Scope::Root) => Self::Group {
-                links: Vec::new(),
-                seats: vec![None; super::cluster_count(k)],
-                mounts: Vec::new(),
-            },
+            (0x80..=0xaf, Scope::Root) => Self::group(k),
             (0x50..=0x5f, _) => Self::orbit(k),
             (0x68..=0x6f, _) => Self::band(k),
             // Share the radial draw. Keep non-radial candidate streams intact.
@@ -801,6 +818,8 @@ impl Scope {
 pub(super) struct Trace {
     pub(super) regions: Vec<Region>,
     pub(super) adjustments: Vec<String>,
+    direction: Option<super::Intent>,
+    request: Option<(String, f32)>,
 }
 
 pub(super) enum Reservation {
@@ -890,6 +909,7 @@ pub(super) fn fit(
     mut record: Option<&mut Attempt>,
 ) -> Result<(&'static str, Value, Formation, Option<String>)> {
     let mut original = None;
+    let bounds = current.prepare(key, automatic);
     let (name, mut layout, mut wire) = static_layout(
         key,
         current,
@@ -901,26 +921,34 @@ pub(super) fn fit(
     if let Some(r) = &mut record {
         r.initial = Some(decisions::snapshot(&pose, Some(current)));
     }
+    let planned = if let Some(bounds) = bounds
+        && let Some((candidate, next)) = trace.plan(
+            key,
+            bounds,
+            current,
+            &pose,
+            reservations,
+            record.as_deref_mut(),
+        )? {
+        layout = candidate;
+        wire = next;
+        pose = wire.initial_pose();
+        true
+    } else {
+        false
+    };
     let log = &mut trace.adjustments;
-    if let Composition::Group { mounts, .. } = current {
-        let positions = group::fit(&pose, &layout, mounts, record.as_deref_mut());
-        if let Some(step) = record.as_mut().and_then(|r| r.placement.last_mut()) {
-            step["action"] = if positions.is_some() {
-                "accept"
-            } else {
-                "reset"
-            }
-            .into();
+    if !planned
+        && let Composition::Group { mounts, .. } = current
+        && let Some(positions) = group::fit(&pose, &layout, mounts, record.as_deref_mut())
+    {
+        *mounts = positions;
+        (_, layout, wire) = static_layout(key, current, None, reservations, None)?;
+        pose = wire.initial_pose();
+        if let Some(r) = &mut record {
+            r.fitted = Some(decisions::snapshot(&pose, Some(current)));
         }
-        if let Some(positions) = positions {
-            *mounts = positions;
-            (_, layout, wire) = static_layout(key, current, None, reservations, None)?;
-            pose = wire.initial_pose();
-            if let Some(r) = &mut record {
-                r.fitted = Some(decisions::snapshot(&pose, Some(current)));
-            }
-            log.push("refit group mounts and bridge sockets".into());
-        }
+        log.push("refit group mounts and bridge sockets".into());
     }
     'fit: loop {
         if let Err(missing) = quality::readable(&pose, Camera::new(&pose, POSTER_SIZE)) {
@@ -1211,7 +1239,10 @@ impl Frame<'_> {
         let Some(trace) = &mut self.trace else {
             return (&[], None);
         };
-        if plan.is_some() && self.pixels >= MIN_INSTANCE_RADIUS_PX {
+        if plan.is_some()
+            && (self.pixels >= MIN_INSTANCE_RADIUS_PX
+                || (trace.direction.is_some() && !self.path.contains('/')))
+        {
             return (&[], None);
         }
         let k = self.key;
@@ -1232,6 +1263,12 @@ impl Frame<'_> {
                 0 => Some(Composition::Insert),
                 1 if k[2] & 1 != 0 => Some(Composition::imprint(k[3])),
                 1 => Some(Composition::Local),
+                _ if trace
+                    .direction
+                    .is_some_and(|intent| intent.intricate.is_some()) =>
+                {
+                    Some(Composition::Insert)
+                }
                 _ => Composition::seeded(k, self.scope, lead, self.path, &mut trace.adjustments),
             }
         };
@@ -1265,7 +1302,21 @@ impl Frame<'_> {
             reservations: self.reservations,
         };
         let plate_px = self.pixels * bare;
+        let vacant = plan.is_none();
         let (available, draw_px) = child.choose(plan, plate_px);
+        if vacant
+            && pixels < MIN_INSTANCE_RADIUS_PX
+            && let Some(draw) = draw_px
+            && let Some(trace) = &mut child.trace
+        {
+            // A draw stopped by its carrier can request a share of that carrier.
+            // Never reopen a draw that stopped with a sufficient budget.
+            if draw >= full * MIN_INSTANCE_RADIUS_PX
+                && trace.request.as_ref().is_none_or(|(_, best)| draw > *best)
+            {
+                trace.request = Some((path.clone(), draw));
+            }
+        }
         let (selected, local) = match plan.as_deref_mut() {
             None => ("stop", None),
             Some(Composition::Blank) => ("blank", None),

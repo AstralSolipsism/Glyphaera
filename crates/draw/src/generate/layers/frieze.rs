@@ -109,15 +109,15 @@ impl Lead {
 }
 
 pub(in crate::generate) struct Reservation {
-    path: String,
-    seat: String,
+    pub(super) path: String,
+    pub(super) seat: String,
     arc: usize,
     ornament: Ornament,
     axis: Vec2,
     step: f32,
     outer: f32,
-    depth: f32,
-    reason: Option<&'static str>,
+    pub(super) depth: f32,
+    pub(super) reason: Option<&'static str>,
 }
 
 fn radial(axis: Vec2, step: f32, t: f32) -> Vec2 {

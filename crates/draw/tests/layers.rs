@@ -148,12 +148,13 @@ fn intent_checks_fitted_subarrays_and_never_replaces_a_requested_index() -> Resu
     assert!(reject(2078008, 2).contains("intent mismatch: intricate"));
     let selection = intent.select(12, None)?;
     assert_eq!(
-        selection.trials[2],
+        selection.trials[1],
         Err("intent mismatch: intricate".into())
     );
+    assert_eq!(selection.trials[2], Ok(()));
     assert_eq!(selection.trials[7], Err("bridge through center".into()));
     let sample = selection.winner;
-    assert_eq!(sample.index, 21);
+    assert_eq!(sample.index, 15);
     let pose = Formation::parse(&sample.config)?.initial_pose();
     assert!(pose.instances.len() >= 2);
     assert!(pose.instances.iter().any(|(_, p)| !p.instances.is_empty()));
@@ -194,7 +195,7 @@ fn exhaustion_reports_unmet_conditions_and_keeps_the_exploration_tail() -> Resul
         serde_json::from_value(json!({"multi_center":false,"intricate":true,"eccentric":false}))?;
     let error = intent.select(12, None).err().unwrap().to_string();
     assert!(
-        error.contains("105 intent mismatches, 23 engineering rejections"),
+        error.contains("107 intent mismatches, 21 engineering rejections"),
         "{error}"
     );
     let page = draw::explore(13, 128)?;
@@ -1473,8 +1474,10 @@ fn mixed_gap_follows_two_seats_and_reuses_the_tiled_wall() -> Result<()> {
         let plan: Composition = serde_json::from_value(input.clone())?;
         Ok(plan.select(2077001, Some(0))?.winner.wire.initial_pose())
     };
-    let full = sample.wire.initial_pose();
-    assert_eq!(build(&input)?, full);
+    assert_eq!(build(&input)?, sample.wire.initial_pose());
+    // Reuse the original six vertices for the two-circle contact regression.
+    input["radial"]["rim"] = json!([0.6528, 0.7776, 0.71360004, 0.8976, 0.62880003, 0.9408]);
+    let full = build(&input)?;
     input["radial"]["gaps"] = false.into();
     let bare = build(&input)?;
     assert_eq!(full.satellites, bare.satellites);

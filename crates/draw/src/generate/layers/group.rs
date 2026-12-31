@@ -185,6 +185,19 @@ pub(super) fn fit(
     locks: &Mounts,
     mut record: Option<&mut Attempt>,
 ) -> Option<Vec<Option<[f32; 3]>>> {
+    let result = place(original, layout, locks, record.as_deref_mut());
+    if let Some(step) = record.and_then(|r| r.placement.last_mut()) {
+        step["action"] = if result.is_some() { "accept" } else { "reset" }.into();
+    }
+    result
+}
+
+fn place(
+    original: &Pose,
+    layout: &Value,
+    locks: &Mounts,
+    mut record: Option<&mut Attempt>,
+) -> Option<Vec<Option<[f32; 3]>>> {
     let mut pose = original.clone();
     let camera = Camera::new(&pose, POSTER_SIZE);
     let margin = 1. / camera.pixel_radius(Vec2::from(POSTER_SIZE.map(|n| n as f32)));

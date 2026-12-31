@@ -594,7 +594,7 @@ fn a_valid_still_can_fail_during_a_flight() -> Result<()> {
         "fan -> lean at 15/24: occluded center"
     );
     let cast = forms.select(42, Some(spin), None)?;
-    assert_eq!(cast.winner.index, 13);
+    assert_eq!(cast.winner.index, 4);
     assert_eq!(
         cast.trials[still.index].as_ref().unwrap_err(),
         &format!("{error:#}")
@@ -621,7 +621,7 @@ fn front_view_failures_are_replaced_without_diagnostics() -> Result<()> {
         (12, 19, "front fan: occluded center"),
         (36, 7, "front quarter turn: occluded center"),
         (21, 2, "front fan: bridge through center"),
-        (74, 11, "front rest: clipped seat"),
+        (5, 13, "front rest: clipped seat"),
     ] {
         let cast = five.select(seed, Some(spin), None)?;
         assert_eq!(cast.trials[index].as_ref().unwrap_err(), reason);
@@ -699,10 +699,12 @@ fn auto_cast_keeps_the_static_pick_even_when_its_lift_is_rejected() -> Result<()
     scene.clear_forms();
     assert_eq!(*scene.pose(), original);
     assert_eq!(draw::sample_for(24, Playback::Static)?.index, 3);
-    for variant in [None, Some(3), Some(6)] {
+    for variant in [None, Some(3)] {
         let err = load(24, variant).err().unwrap();
-        assert_eq!(err.root_cause().to_string(), "intersecting plates");
+        assert_eq!(err.root_cause().to_string(), "occluded socket beam");
     }
+    let error = load(24, Some(6)).err().unwrap();
+    assert_eq!(error.root_cause().to_string(), "intersecting plates");
     Ok(())
 }
 

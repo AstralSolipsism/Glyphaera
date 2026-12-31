@@ -39,6 +39,14 @@ pub(super) enum Mode {
 }
 
 impl Composition {
+    pub(super) fn mixed_rim(k: &[u8; 32], n: usize) -> Vec<f32> {
+        k[9..]
+            .iter()
+            .take(n)
+            .map(|&v| 1. - 0.0016 * f32::from(v))
+            .collect()
+    }
+
     // Some outer seats echo the same imprint order. Frame::place grows
     // each seat in its own space, with a key independent of previous sectors.
     pub(super) fn mixed(k: &[u8; 32]) -> Self {
@@ -61,10 +69,7 @@ impl Composition {
         Self::Radial {
             gaps: true,
             hole: 0.12 + 0.001 * f32::from(k[8]),
-            rim: k[9..9 + n]
-                .iter()
-                .map(|&v| 1. - 0.0016 * f32::from(v))
-                .collect(),
+            rim: Self::mixed_rim(k, n),
             sectors,
         }
     }

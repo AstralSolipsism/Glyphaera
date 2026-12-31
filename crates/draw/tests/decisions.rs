@@ -76,6 +76,61 @@ fn free_prefix_is_identical_in_isolation_and_in_reverse() -> Result<()> {
 }
 
 #[test]
+fn directed_inputs_reserve_centers_on_the_original_variant_before_fitting() -> Result<()> {
+    let intent = serde_json::from_value(json!({
+        "eccentric": true, "multi_center": true, "intricate": true, "theme": "frost"
+    }))?;
+    let directed = Source::DirectV1(intent);
+    for (seed, index) in [(2092403, 4), (2092402, 3), (2092404, 15), (12, 0)] {
+        let variant = Some(index);
+        let free = FREE.select(seed, variant, None)?.winner;
+        let query = Source::Intent(intent).select(seed, variant, None);
+        match seed {
+            2092403 => assert!(
+                query
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("intent mismatch: multi_center")
+            ),
+            12 => assert!(
+                query
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("intent mismatch: eccentric")
+            ),
+            _ => assert_eq!(query?.winner.wire, free.wire),
+        }
+        let mut log = DecisionLog::default();
+        let guided = directed.select(seed, variant, Some(&mut log))?.winner;
+        let actual = guided.structure();
+        assert!(actual.eccentric && actual.centers >= 2 && actual.depth >= 2);
+        assert_eq!(guided.index, index);
+        assert_ne!(guided.wire, free.wire);
+        let log = json!(log);
+        assert_eq!(log["source"]["direct_v1"], json!(intent));
+        assert_eq!(log["attempts"].as_array().unwrap().len(), 1);
+        let row = &log["attempts"][0];
+        assert!(
+            row["choices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["source"] == "reserved")
+        );
+        assert_eq!(
+            directed.select(seed, variant, None)?.winner.config,
+            guided.config
+        );
+        assert_eq!(FREE.select(seed, variant, None)?.winner.config, free.config);
+    }
+    let rejected = one(directed, 2092405, 0);
+    assert!(rejected["mismatch"].is_string());
+    Ok(())
+}
+
+#[test]
 fn same_variant_moves_the_beam_clear_without_losing_a_single_socket() -> Result<()> {
     let row = one(FREE, 2078006, 2);
     let sample = select(2078006, Playback::Static, Some(2))?.winner;
@@ -172,7 +227,7 @@ fn first_conflict_names_the_real_insert_and_bridge() {
     assert_eq!(hit["link"]["to"], "node2");
     assert_eq!(hit["seats"], json!(["node0/end"]));
     let distance = hit["distance_in_radii"].as_f64().unwrap();
-    assert!((distance - 0.412).abs() < 0.001);
+    assert!((distance - 0.624).abs() < 0.001);
     assert!(distance < hit["protected_fraction"].as_f64().unwrap());
     assert!(hit.get("projection").is_none() && hit.get("phase").is_none());
     // A spur starting inside node1 hits that plate before the trunk is screened.
@@ -194,7 +249,11 @@ fn first_conflict_names_the_real_insert_and_bridge() {
         .iter()
         .find(|step| step["reason"] == "occluded socket beam")
         .unwrap();
-    assert_eq!(socket["conflict"]["link_index"], 1);
+    assert_eq!(socket["conflict"]["link_index"], 4);
+    assert_eq!(
+        socket["conflict"]["link"],
+        fitted["initial"]["plan"]["group"]["links"][4]
+    );
     assert_eq!(socket["conflict"]["seats"], json!(["node0"]));
     for path in ["node0/10", "node0/12"] {
         let kept = at(&fitted["final"]["projection"]["seats"], path);
@@ -208,8 +267,9 @@ fn seeded_rim_can_lend_room_but_a_supplied_rim_stays_fixed() -> Result<()> {
     let row = one(FREE, 2078002, 1);
     let initial = &row["initial"]["plan"];
     let fitted = &row["fitted"]["plan"];
-    let old = &initial["radial"];
+    let old = &row["planning"].as_array().unwrap().last().unwrap()["allocation"]["radial"];
     let new = &fitted["radial"];
+    assert_ne!(old["rim"], initial["radial"]["rim"]);
     assert_eq!(old["sectors"], new["sectors"]);
     assert_eq!(old["hole"], new["hole"]);
     for i in 0..6 {
@@ -226,6 +286,160 @@ fn seeded_rim_can_lend_room_but_a_supplied_rim_stays_fixed() -> Result<()> {
     assert_eq!(refused["adjustments"][0]["action"], "reject");
     assert_eq!(refused["adjustments"][0]["path"], "4");
     Ok(())
+}
+
+#[test]
+fn extra_depth_uses_the_carrier_without_spending_a_bridge_or_a_draw_stop() {
+    let row = one(FREE, 2078001, 3);
+    let path = "node0/relay/north";
+    assert_eq!(at(&row["choices"], path)["source"], "below_minimum");
+    assert_eq!(row["planning"][0]["request"]["path"], path);
+    let kept = at(&row["final"]["projection"]["seats"], path);
+    assert_eq!(kept["instance"], true);
+    assert!(kept["px"].as_f64().unwrap() >= 48.);
+    let original = &row["initial"]["plan"]["group"];
+    let fitted = &row["fitted"]["plan"]["group"];
+    assert_eq!(original["links"], fitted["links"]);
+    assert_eq!(
+        original["seats"][0]["rail"]["links"],
+        fitted["seats"][0]["rail"]["links"]
+    );
+    assert_eq!(at(&row["choices"], "node1")["source"], "draw_stop");
+    assert_eq!(fitted["seats"][1], "blank");
+    assert_ne!(
+        at(&row["initial"]["projection"]["seats"], "node0")["center_px"],
+        at(&row["final"]["projection"]["seats"], "node0")["center_px"]
+    );
+}
+
+fn shared_rim(hole: f32, arm: &str) -> Value {
+    json!({"radial":{"hole":hole,"sectors":[
+        {"frieze":{"seat":"blank"}},{"arm":{"mirror":false,"seat":arm}},
+        null,{"pack":["blank",null]},{"arm":{"mirror":true,"seat":"blank"}}
+    ]}})
+}
+
+#[test]
+fn shared_vertices_move_both_adjacent_joints_only_for_usable_ornaments() -> Result<()> {
+    let mut plan = shared_rim(0.18, "blank");
+    let sample = |input: &Value| -> Result<_> {
+        let plan: Composition = serde_json::from_value(input.clone())?;
+        Ok(plan.select(15, Some(0))?.winner)
+    };
+    let bare = sample(&plan)?;
+    let rim = json!(bare.composition)["radial"]["rim"].take();
+    plan["radial"]["sectors"][0]["frieze"]["ornament"] = json!({"stars":40});
+    assert_eq!(sample(&plan)?.wire, bare.wire);
+    plan["radial"]["sectors"][0]["frieze"]["ornament"] = json!({"stars":3});
+    let marked = sample(&plan)?;
+    let radial = &json!(marked.composition)["radial"];
+    assert!(radial["sectors"][2].is_null());
+    for i in 0..5 {
+        assert_eq!(radial["rim"][i] != rim[i], i < 2);
+    }
+    let seat = |s: &draw::Sample, id: &str| {
+        s.wire
+            .children()
+            .iter()
+            .find(|c| c.id == id)
+            .unwrap()
+            .offset
+    };
+    for id in ["left2", "left8"] {
+        assert_ne!(seat(&bare, id), seat(&marked, id));
+    }
+    assert_eq!(seat(&bare, "6"), seat(&marked, "6"));
+    assert_eq!(
+        bare.wire.initial_pose().links().len(),
+        marked.wire.initial_pose().links().len()
+    );
+    plan["radial"]["rim"] = rim.clone();
+    let locked = sample(&plan)?;
+    assert_eq!(json!(locked.composition)["radial"]["rim"], rim);
+    assert_eq!(seat(&bare, "left2"), seat(&locked, "left2"));
+    Ok(())
+}
+
+#[test]
+fn an_omitted_rim_can_grow_to_fit_a_required_arm() -> Result<()> {
+    let mut input = shared_rim(0.38, "insert");
+    let plan = serde_json::from_value(input.clone())?;
+    let row = one(Source::Plan(&plan, None), 15, 0);
+    assert!(
+        at(&row["initial"]["projection"]["seats"], "2")["px"]
+            .as_f64()
+            .unwrap()
+            < 48.
+    );
+    assert!(
+        at(&row["final"]["projection"]["seats"], "2")["px"]
+            .as_f64()
+            .unwrap()
+            >= 48.
+    );
+    input["radial"]["rim"] = row["initial"]["plan"]["radial"]["rim"].clone();
+    let locked = serde_json::from_value(input)?;
+    let failed = one(Source::Plan(&locked, None), 15, 0);
+    assert!(
+        failed["rejection"]
+            .as_str()
+            .unwrap()
+            .contains("no room for requested layer at 2")
+    );
+    Ok(())
+}
+
+#[test]
+fn equal_starting_discs_share_space_according_to_their_contents() -> Result<()> {
+    let mut plan = json!({"group":{"seats":["blank","blank","blank","blank"],
+        "links":[{"from":"node0","to":"node3","power":"always","route":{"beam":{"rim":[1,1],"gauge":0.035}}}]}});
+    let mut radii = Vec::new();
+    for content in [
+        json!("blank"),
+        json!({"etch":{"budget":12}}),
+        json!("insert"),
+        json!({"split":{"north":"insert","south":"blank"}}),
+    ] {
+        plan["group"]["seats"][0] = content;
+        let input = serde_json::from_value(plan.clone())?;
+        let row = one(Source::Plan(&input, None), 2078006, 2);
+        let initial = at(&row["initial"]["projection"]["seats"], "node0");
+        let installed = at(&row["final"]["projection"]["seats"], "node0");
+        assert_eq!(
+            row["fitted"]["plan"]["group"]["links"],
+            plan["group"]["links"]
+        );
+        radii.push((initial["px"].clone(), installed["px"].as_f64().unwrap()));
+    }
+    assert!(
+        radii
+            .windows(2)
+            .all(|w| w[0].0 == w[1].0 && w[0].1 < w[1].1)
+    );
+    Ok(())
+}
+
+#[test]
+fn an_unaffordable_request_leaves_the_original_subtrees_free_to_share_space() {
+    let row = one(FREE, 107, 3);
+    assert_eq!(row["planning"][0]["request"]["path"], "node0/9");
+    assert!(
+        row["planning"][0]["failure"]
+            .as_str()
+            .unwrap()
+            .contains("node0/9")
+    );
+    assert_eq!(row["planning"].as_array().unwrap().len(), 2);
+    assert!(row["planning"][1]["failure"].is_null());
+    let seats = &row["final"]["projection"]["seats"];
+    assert_eq!(at(seats, "node0/9")["instance"], false);
+    for id in ["node0/8", "node1/south"] {
+        assert!(at(seats, id)["px"].as_f64().unwrap() >= 48.);
+    }
+    assert_eq!(
+        row["initial"]["plan"]["group"]["links"],
+        row["fitted"]["plan"]["group"]["links"]
+    );
 }
 
 #[test]
