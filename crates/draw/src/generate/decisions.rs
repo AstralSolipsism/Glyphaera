@@ -296,8 +296,8 @@ impl Conflict {
             hit["link_index"] = bridge.index.into();
             hit["branch"] = bridge.branch.into();
         }
-        if let Some(index) = self.relation {
-            hit["relation"] = layout["relations"][index].clone();
+        if let Some(rule) = &self.relation {
+            hit["relation"] = layout["relations"][rule.index].clone();
         }
         if let Some(stroke) = self.stroke {
             hit["ring_path"] = stroke.into();

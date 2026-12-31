@@ -142,6 +142,89 @@ fn turning_checks_interior_angles_and_keeps_physical_sockets() -> Result<()> {
 }
 
 #[test]
+fn a_tight_side_view_shortens_only_the_obstructed_hinge() -> Result<()> {
+    let sample = draw::select(5, Playback::Static, Some(3))?.winner;
+    let score = Formation::parse(&sample.config)?;
+    let full = view(0., 0.).scene(&score)?.set_cast()?;
+    let mut turn = view(0., 38.).scene(&score)?;
+    let mut expected = serde_json::to_value(&full)?;
+    // The full 12° fold leaves less than 48 px for seat 0 at 34°.
+    assert!(turn.set_forms(full).is_err());
+    expected["forms"]["rise"]["tangent_fold"]["0"] = json!(-6.);
+    expected["forms"]["fan"]["tangent_fold"]["0"] = json!(6.);
+    let fitted = turn.set_cast()?;
+    assert_eq!(serde_json::to_value(fitted)?, expected);
+    Ok(())
+}
+
+#[test]
+fn a_shorter_gesture_keeps_the_original_cell_tip_and_other_arc_pins() -> Result<()> {
+    let cast = |plan: Value, seed, angle| -> Result<Value> {
+        let plan: draw::Composition = serde_json::from_value(plan)?;
+        let sample = plan.select(seed, Some(0))?.winner;
+        let mut scene = view(angle, angle).scene(&Formation::parse(&sample.config)?)?;
+        Ok(serde_json::to_value(scene.set_cast()?)?["forms"].take())
+    };
+    let split = json!({"split":{"tip":[0.4,0.31],"north":"insert","south":"blank"}});
+    let cell = cast(split, 15, 38.)?;
+    // A quarter of the way from the original tip to (0.28, 0.517).
+    for (form, expected) in [("rise", [0.37, 0.36175, 3.]), ("fan", [0.4, 0.31, -3.])] {
+        let actual: [f32; 3] = serde_json::from_value(cell[form]["cell_tip"]["north"].clone())?;
+        assert!(
+            actual
+                .into_iter()
+                .zip(expected)
+                .all(|(a, b)| (a - b).abs() < 1e-6)
+        );
+    }
+
+    let rail = json!({"rail":{"start":"insert","relay":"blank","end":"blank"}});
+    let arc = cast(rail, 1, 70.)?;
+    assert_eq!(arc["rise"]["along_arc"]["start"][1], 6.);
+    assert_eq!(arc["rise"]["along_arc"]["traveller"][1], 12.);
+    Ok(())
+}
+
+#[test]
+fn the_last_mount_gets_three_halvings_or_keeps_the_running_scene() -> Result<()> {
+    let front = view(0., 0.);
+    let sample = Source::Spatial(front)
+        .select(2078000, Some(0), None)?
+        .winner;
+    let mut asset: Value = serde_json::from_slice(&sample.config)?;
+    asset["links"] = json!([{"from":"base","to":"edge","power":"always",
+        "route":{"beam":{"gauge":0.035,"rim":[0.2,1]}}}]);
+    let mut near_edge = |x: f32| {
+        asset["children"] = json!([{"id":"edge","parent":"base","offset":[x,0,0.1],
+            "scale":0.1,"face":"plate"}]);
+        front.scene(&Formation::parse(&serde_json::to_vec(&asset)?)?)
+    };
+    let fitted = near_edge(1.54)?.set_cast()?;
+    assert_eq!(
+        serde_json::to_value(fitted)?["forms"]["rise"]["offsets"]["edge"][3],
+        -1.5
+    );
+
+    let mut scene = near_edge(1.58)?;
+    scene.set_forms(serde_json::from_value(json!({
+        "initial":"a","seconds":1.,"redirect":"target","forms":{
+            "a":{"to":["b"]},"b":{"offsets":{"edge":[-0.2,0,0,0]}}
+        }
+    }))?)?;
+    scene.select_form("b")?;
+    scene.advance(0.5);
+    let moving = scene.pose().clone();
+    let err = scene.set_cast().err().unwrap();
+    assert_eq!(err.to_string(), "no compatible cast travel");
+    assert_eq!(err.root_cause().to_string(), "clipped seat");
+    assert_eq!(scene.pose(), &moving);
+    assert_eq!(scene.form_target(), Some("b"));
+    scene.advance(0.5);
+    assert!(scene.pose().satellites[0].center.x < moving.satellites[0].center.x);
+    Ok(())
+}
+
+#[test]
 fn cast_holds_only_obstructed_seats_and_rechecks_the_selected_interval() -> Result<()> {
     let turn = view(0., 38.);
     let sample = Source::Spatial(turn).select(2078001, Some(4), None)?.winner;
@@ -175,6 +258,28 @@ fn cast_holds_only_obstructed_seats_and_rechecks_the_selected_interval() -> Resu
 }
 
 #[test]
+fn rejected_motion_names_the_seat_that_left_its_cell_or_arc() -> Result<()> {
+    for (plan, seat, reason) in [
+        (json!({"split":{}}), "north", "outside cell"),
+        (json!({"rail":{}}), "traveller", "off arc"),
+    ] {
+        let plan: draw::Composition = serde_json::from_value(plan)?;
+        let sample = plan.select(15, Some(0))?.winner;
+        let mut scene = view(0., 0.).scene(&Formation::parse(&sample.config)?)?;
+        let graph = json!({"initial":"away","seconds":1,"redirect":"target","forms":{
+            "away":{"offsets":{(seat):[0.12,0,0,0]}}
+        }});
+        let error = scene.set_forms(serde_json::from_value(graph)?).unwrap_err();
+        assert_eq!(error.root_cause().to_string(), reason);
+        assert!(
+            format!("{error:#}").contains(&format!("motion at {seat}:")),
+            "{error:#}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_plate_can_pass_through_the_bore_but_cannot_sweep_through_the_wall() -> Result<()> {
     let front = view(0., 0.);
     let sample = Source::Spatial(front)
@@ -182,6 +287,9 @@ fn a_plate_can_pass_through_the_bore_but_cannot_sweep_through_the_wall() -> Resu
         .winner;
     let mut asset: Value = serde_json::from_slice(&sample.config)?;
     asset["links"] = json!([]);
+    // Legacy chain seats precede the two named children in the pose.
+    let legacy: Value = serde_json::from_slice(rig::DEFAULT_FORMATION)?;
+    asset["satellites"] = json!([legacy["satellites"][0]]);
     asset["children"] = json!([
         {"id":"outer","parent":"base","offset":[0,0,0],"scale":0.55,"face":{"annulus":{"inner":0.75}}},
         {"id":"inset","parent":"base","offset":[0,0,-0.3],"scale":0.18,"face":"plate"}
@@ -199,6 +307,7 @@ fn a_plate_can_pass_through_the_bore_but_cannot_sweep_through_the_wall() -> Resu
     let before = scene.pose().clone();
     let err = scene.set_forms(graph(0.70)?).unwrap_err();
     let why = format!("{err:#}");
+    assert!(why.contains("motion at outer, inset"), "{why}");
     assert!(
         why.contains("a -> b at 12/24") && why.contains("intersecting annulus"),
         "{why}"

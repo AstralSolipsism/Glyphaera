@@ -622,23 +622,33 @@ enum Cast {
     Spatial,
 }
 
+// Keep both strokes relative to rest until the editable graph is emitted.
+// In particular a cell's stored tip is absolute, but its travel is not.
+struct CastMount {
+    id: String,
+    joint: Option<Joint>, // None for a region on a print.
+    offsets: [Vec4; 2],
+    arrive: [f64; 2],
+    halvings: u8,
+}
+
 impl Forms {
     /// Build editable targets for the charge / release / return cues.
     /// Derive from the resolved asset so archives and live draws use the same pins.
     pub fn cast(formation: &crate::Formation) -> Result<Self> {
-        Self::derive(formation, Cast::Legacy)
+        Self::sequence(&Self::derive(formation, Cast::Legacy)?)
     }
 
     // Before reducing individual strokes, let the parent see the intended lift
     // and counter-fold of every connected plate in the same pose.
     pub(crate) fn cast_extremes(base: &Pose) -> Result<[Pose; 2]> {
-        let graph = Self::derive(&base.formation, Cast::Extremes)?;
+        let graph = Self::sequence(&Self::derive(&base.formation, Cast::Extremes)?)?;
         let player = Player::bind(&graph, base)?;
         let rig = Rig::with_formation(crate::Phase::New, base.formation.clone());
         Ok(["rise", "fan"].map(|name| player.evaluate(&rig, &player.graph.nodes[name].offsets)))
     }
 
-    fn derive(formation: &crate::Formation, mode: Cast) -> Result<Self> {
+    fn derive(formation: &crate::Formation, mode: Cast) -> Result<Vec<CastMount>> {
         ensure!(
             formation.playback() == Playback::Static,
             "cast requires static playback"
@@ -647,8 +657,7 @@ impl Forms {
         if mode != Cast::Spatial {
             pose.yaw = quality::SIDE_YAW;
         }
-        let mut rise = Form::default();
-        let mut fan = Form::default();
+        let mut mounts = Vec::new();
         let first = formation.chains().count();
         let seats = &pose.satellites[first..];
         let base = pose.rings[0];
@@ -754,16 +763,32 @@ impl Forms {
             if up == Vec4::ZERO && down == Vec4::ZERO {
                 continue;
             }
-            rise.mount(id, joint, up);
-            fan.mount(id, joint, down);
-            rise.arrive.insert(id.clone(), charge);
-            fan.arrive.insert(id.clone(), release);
+            mounts.push(CastMount {
+                id: id.clone(),
+                joint: Some(joint),
+                offsets: [up, down],
+                arrive: [charge, release],
+                halvings: 0,
+            });
         }
-        Self::sequence(rise, fan)
+        Ok(mounts)
     }
 
-    fn sequence(mut rise: Form, mut fan: Form) -> Result<Self> {
-        ensure!(!rise.arrive.is_empty(), "no compatible cast mounts");
+    fn sequence(mounts: &[CastMount]) -> Result<Self> {
+        ensure!(!mounts.is_empty(), "no compatible cast mounts");
+        let mut rise = Form::default();
+        let mut fan = Form::default();
+        for mount in mounts {
+            for (i, form) in [&mut rise, &mut fan].into_iter().enumerate() {
+                let offset = mount.offsets[i];
+                if let Some(joint) = mount.joint {
+                    form.mount(&mount.id, joint, offset);
+                } else {
+                    form.regions.insert(mount.id.clone(), offset.into());
+                }
+                form.arrive.insert(mount.id.clone(), mount.arrive[i]);
+            }
+        }
         rise.to.push("fan".into());
         fan.to.push("lean".into());
         Ok(Self {
@@ -788,43 +813,35 @@ impl Forms {
 
     // A resolved asset keeps its anchors. Feed a failed sweep back into
     // the automatic travel budget only. Never shorten a hand-authored graph.
-    fn fit(mut self, mut install: impl FnMut(&Forms) -> Result<()>) -> Result<Self> {
-        let mut reductions = BTreeMap::<String, u8>::new();
-        while let Err(error) = install(&self) {
+    fn fit(
+        mut mounts: Vec<CastMount>,
+        mut install: impl FnMut(&Forms) -> Result<()>,
+    ) -> Result<Self> {
+        loop {
+            let graph = Self::sequence(&mounts)?;
+            let Err(error) = install(&graph) else {
+                return Ok(graph);
+            };
             let Some(hit) = error.downcast_ref::<quality::Affected>() else {
                 return Err(error);
             };
             let mut changed = false;
-            for id in &hit.0 {
-                let steps = reductions.entry(id.clone()).or_default();
-                // Three halvings, then hold this joint at rest. Other
-                // branches can still perform the complete gesture.
-                if *steps == 4 {
-                    continue;
+            mounts.retain_mut(|mount| {
+                if !hit.0.contains(&mount.id) {
+                    return true;
                 }
-                *steps += 1;
-                for form in self.forms.values_mut() {
-                    if let Some(v) = form
-                        .regions
-                        .get_mut(id)
-                        .or_else(|| form.offsets.get_mut(id))
-                    {
-                        changed = true;
-                        if *steps == 4 {
-                            form.regions.remove(id);
-                            form.offsets.remove(id);
-                            form.arrive.remove(id);
-                        } else {
-                            *v = v.map(|n| n * 0.5);
-                        }
-                    }
+                changed = true;
+                if mount.halvings == 3 {
+                    return false;
                 }
-            }
-            if !changed || self.forms["rise"].arrive.is_empty() {
+                mount.offsets = mount.offsets.map(|delta| delta * 0.5);
+                mount.halvings += 1;
+                true
+            });
+            if !changed || mounts.is_empty() {
                 return Err(error).context("no compatible cast travel");
             }
         }
-        Ok(self)
     }
 
     /// Screen the static stream for this graph and spin, or check one exact variant.
@@ -928,7 +945,8 @@ impl Scene {
             self.frame().spatial.is_some(),
             "use Spatial::scene for a spatial cast"
         );
-        Forms::derive(&self.pose().formation, Cast::Spatial)?.fit(|g| self.mount(g))
+        let mounts = Forms::derive(&self.pose().formation, Cast::Spatial)?;
+        Forms::fit(mounts, |g| self.mount(g))
     }
 
     pub fn set_forms(&mut self, asset: Forms) -> Result<()> {

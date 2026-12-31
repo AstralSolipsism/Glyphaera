@@ -1,6 +1,6 @@
 //! Rigid regions in the ordered print. Children travel with the entire
 //! parent drawing, including its negative spaces and underpasses.
-use super::{Flight, Form, Forms, Graph, Spin, Vec2, Vec4, index};
+use super::{CastMount, Flight, Forms, Graph, Spin, Vec2, Vec4, index};
 use crate::{Planar, Rotation, generate::planar::Layer};
 use anyhow::{Context, Result, ensure};
 
@@ -189,8 +189,7 @@ impl Planar {
     /// Draw each region in toward its parent's center, then let it pass
     /// along the rim. Small distant seats lead, large ones turn less.
     pub fn set_cast(&mut self) -> Result<Forms> {
-        let mut rise = Form::default();
-        let mut fan = Form::default();
+        let mut mounts = Vec::new();
         let layers = self.layers();
         for (i, layer) in layers.iter().enumerate() {
             let Some(j) = parent(layers, i) else { continue };
@@ -202,12 +201,15 @@ impl Planar {
             let beat = (span / layers[j].radius).min(1.);
             let arc = (layer.radius / span).atan().to_degrees().min(40.);
             let shift = -at * (0.22 * beat);
-            let id = &layer.address;
-            rise.regions.insert(id.clone(), [shift.x, shift.y, 0., arc]);
-            fan.regions.insert(id.clone(), [0., 0., -arc, -arc]);
-            rise.arrive.insert(id.clone(), 1.5 - 0.7 * f64::from(beat));
-            fan.arrive.insert(id.clone(), 0.8 + 0.7 * f64::from(beat));
+            let lag = 0.7 * f64::from(beat);
+            mounts.push(CastMount {
+                id: layer.address.clone(),
+                joint: None,
+                offsets: [shift.extend(0.).extend(arc), Vec4::new(0., 0., -arc, -arc)],
+                arrive: [1.5 - lag, 0.8 + lag],
+                halvings: 0,
+            });
         }
-        Forms::sequence(rise, fan)?.fit(|g| self.mount(g))
+        Forms::fit(mounts, |g| self.mount(g))
     }
 }

@@ -176,14 +176,34 @@ fn rim(pose: &Pose, id: &str) -> Result<rig::Disc, &'static str> {
     Ok(disc)
 }
 
+pub(super) struct Violation {
+    pub index: usize,
+    // A shared arc can fail at just one of its pins.
+    pin: Option<usize>,
+}
+
+impl Violation {
+    pub fn seats<'a>(&self, rules: &'a [Relation]) -> &'a [String] {
+        match &rules[self.index] {
+            Relation::Cell { seat, .. } => std::slice::from_ref(seat),
+            Relation::OnArc { seats, .. } => match self.pin {
+                Some(i) => std::slice::from_ref(&seats[i]),
+                None => seats,
+            },
+            Relation::Cover(pair) => pair,
+            Relation::OrthogonalRims(_) => &[],
+        }
+    }
+}
+
 pub(super) fn check(
     pose: &Pose,
     cam: crate::Camera,
-    current: &mut Option<usize>,
+    current: &mut Option<Violation>,
 ) -> Result<Vec<[usize; 2]>, &'static str> {
     let mut covers = Vec::new();
     for (index, rule) in pose.formation.relations().iter().enumerate() {
-        *current = Some(index);
+        let rule_hit = current.insert(Violation { index, pin: None });
         match rule {
             Relation::Cover([front, back]) => {
                 let plate = |id: &str| {
@@ -243,7 +263,8 @@ pub(super) fn check(
                         }
                     }
                 }
-                for id in seats {
+                for (i, id) in seats.iter().enumerate() {
+                    rule_hit.pin = Some(i);
                     let (center, _) = local(pose, id)?;
                     arc_position(center, hub, *radius, *start, *sweep)?;
                 }
