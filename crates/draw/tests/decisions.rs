@@ -131,6 +131,46 @@ fn directed_inputs_reserve_centers_on_the_original_variant_before_fitting() -> R
 }
 
 #[test]
+fn a_single_structural_flag_changes_the_wire_but_a_theme_alone_does_not() -> Result<()> {
+    let draw = |input| -> Result<_> {
+        let source = Source::DirectV1(serde_json::from_value(input)?);
+        Ok(source.select(2092403, Some(4), None)?.winner)
+    };
+    let free = FREE.select(2092403, Some(4), None)?.winner;
+    let multi = draw(json!({"multi_center":true}))?;
+    assert_eq!(multi.structure().centers, 2);
+    assert_ne!(multi.wire, free.wire);
+    let themed = draw(json!({"theme":"frost"}))?;
+    assert_eq!(themed.wire, free.wire);
+    assert_eq!(
+        draw::Formation::parse(&themed.config)?.style(),
+        Some(draw::Style::Frost)
+    );
+    assert_eq!(draw(json!({}))?.config, free.config);
+    Ok(())
+}
+
+#[test]
+fn eccentricity_moves_the_single_occupied_disc_in_a_group() -> Result<()> {
+    for (off, radius) in [(true, 0.2), (false, 0.)] {
+        let intent = serde_json::from_value(json!({"eccentric":off}))?;
+        let sample = Source::DirectV1(intent).select(5, Some(5), None)?.winner;
+        let structure = sample.structure();
+        assert_eq!(structure.centers, 1);
+        assert_eq!(structure.eccentric, off);
+        let [x, y, _] = sample
+            .wire
+            .children()
+            .iter()
+            .find(|s| s.instance.is_some())
+            .unwrap()
+            .offset;
+        assert!((x.hypot(y) - radius).abs() < 1e-5);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_directed_second_level_gets_a_fit_before_a_budget_stop() {
     let intent = serde_json::from_value(json!({"intricate":true})).unwrap();
     let row = one(Source::DirectV1(intent), 2078002, 3);
@@ -403,6 +443,13 @@ fn shared_vertices_move_both_adjacent_joints_only_for_usable_ornaments() -> Resu
 
 #[test]
 fn an_omitted_rim_can_grow_to_fit_a_required_arm() -> Result<()> {
+    let wide: Composition = serde_json::from_value(shared_rim(0.75, "blank"))?;
+    let sample = wide.select(15, Some(0))?.winner;
+    let Some(Composition::Radial { rim, .. }) = sample.composition else {
+        unreachable!()
+    };
+    assert!(rim.iter().all(|&r| r > 0.75 && r <= 1.));
+
     let mut input = shared_rim(0.38, "insert");
     let plan = serde_json::from_value(input.clone())?;
     let row = one(Source::Plan(&plan, None), 15, 0);
@@ -457,6 +504,20 @@ fn equal_starting_discs_share_space_according_to_their_contents() -> Result<()> 
             .windows(2)
             .all(|w| w[0].0 == w[1].0 && w[0].1 < w[1].1)
     );
+    Ok(())
+}
+
+#[test]
+fn a_nested_frieze_reserves_room_on_its_parent_disc() -> Result<()> {
+    let radius = |ornament: Value| -> Result<_> {
+        let child = json!({"radial":{"hole":0.18, "rim":[0.9,0.9,0.9,0.9,0.9],
+            "sectors":[{"frieze":{"seat":"blank","ornament":ornament}},null,null,null,null]}});
+        let input: Composition = serde_json::from_value(json!({"group":{
+            "links":[], "seats":[child,"blank","blank","blank"]
+        }}))?;
+        Ok(input.select(2078006, Some(2))?.winner.wire.children()[0].scale)
+    };
+    assert!(radius(json!({"stars":12}))? > radius(Value::Null)?);
     Ok(())
 }
 
