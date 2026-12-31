@@ -72,6 +72,13 @@ impl DecisionLog {
     pub(super) fn last(&mut self) -> &mut Attempt {
         self.attempts.last_mut().unwrap()
     }
+
+    // Replaying the static winner is a revision of that attempt, not a new draw.
+    pub(super) fn refit(&mut self, mut replay: Self) {
+        let index = self.winner.unwrap();
+        self.attempts[index] = replay.attempts.pop().unwrap();
+        self.winner = replay.winner;
+    }
 }
 
 #[derive(Serialize)]

@@ -23,32 +23,75 @@ impl Rotation {
         }
     }
 
-    pub(super) fn apply(self, pose: &mut Pose, cycle: f64) {
-        for (i, seat) in pose.satellites.iter_mut().enumerate() {
-            let turns = if i == 0 { self.primary } else { self.others };
-            seat.spin += ((cycle * f64::from(turns)).fract() * std::f64::consts::TAU) as f32;
+    fn turns(self, index: usize) -> i8 {
+        if index == 0 {
+            self.primary
+        } else {
+            self.others
         }
     }
 
     pub(super) fn steps(self) -> usize {
         120 * usize::from(self.primary.unsigned_abs().max(self.others.unsigned_abs()))
     }
+}
 
-    pub(super) fn validate(self, base: &Pose) -> Result<()> {
+// A rotation role is assigned at mount time. Array positions can change while
+// an instance lives, so edits relocate both its role and its local epoch.
+pub(super) struct Spin {
+    pub rotation: Rotation,
+    pub elapsed: f64,
+    seats: Vec<(i8, f64)>,
+}
+
+impl Spin {
+    pub fn start(rotation: Rotation, base: &Pose) -> Self {
+        let seats = (0..base.satellites.len())
+            .map(|i| (rotation.turns(i), 0.))
+            .collect();
+        Self {
+            rotation,
+            elapsed: 0.,
+            seats,
+        }
+    }
+
+    pub fn rebind(&self, prior: &[Option<usize>]) -> Self {
+        let seats = prior
+            .iter()
+            .enumerate()
+            .map(|(i, old)| old.map_or((self.rotation.turns(i), self.elapsed), |j| self.seats[j]))
+            .collect();
+        Self {
+            rotation: self.rotation,
+            elapsed: self.elapsed,
+            seats,
+        }
+    }
+
+    pub fn apply(&self, pose: &mut Pose, future: f64) {
+        let period = self.rotation.period;
+        for (seat, &(turns, start)) in pose.satellites.iter_mut().zip(&self.seats) {
+            let cycle = (self.elapsed - start + future) % period / period;
+            seat.spin += ((cycle * f64::from(turns)).fract() * std::f64::consts::TAU) as f32;
+        }
+    }
+
+    pub fn validate(&self, base: &Pose) -> Result<()> {
         ensure!(
             base.formation.playback() == Playback::Static,
             "rotation requires static playback"
         );
         ensure!(
-            self.period.is_finite() && self.period > 0.,
+            self.rotation.period.is_finite() && self.rotation.period > 0.,
             "expected a positive finite period"
         );
         let mut pose = base.clone();
         // Sample the fastest seat at intervals of at most three degrees.
-        let steps = self.steps();
+        let steps = self.rotation.steps();
         for step in 0..steps {
             pose.satellites.clone_from(&base.satellites);
-            self.apply(&mut pose, step as f64 / steps as f64);
+            self.apply(&mut pose, self.rotation.period * step as f64 / steps as f64);
             check(&pose).map_err(|reason| anyhow::anyhow!("{reason} at {step}/{steps}"))?;
         }
         Ok(())
@@ -64,15 +107,13 @@ pub(super) fn check(pose: &Pose) -> Result<()> {
 impl Scene {
     /// Restart from the saved frame, leaving the running scene intact on error.
     pub fn set_rotation(&mut self, rotation: Option<Rotation>) -> Result<()> {
+        let spin = rotation.map(|r| Spin::start(r, self.pose()));
         if let Some(p) = &self.frame().forms {
-            p.validate(
-                self.0.world().resource::<rig::Rig>(),
-                rotation.map(|r| (r, 0.)),
-            )?;
-        } else if let Some(r) = rotation {
+            p.validate(self.0.world().resource::<rig::Rig>(), spin.as_ref())?;
+        } else if let Some(r) = &spin {
             r.validate(&self.pose().formation.initial_pose())?;
         }
-        self.0.world_mut().resource_mut::<Frame>().rotation = rotation.map(|r| (r, 0.));
+        self.0.world_mut().resource_mut::<Frame>().rotation = spin;
         self.0.update();
         Ok(())
     }

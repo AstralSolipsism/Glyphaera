@@ -134,6 +134,7 @@ pub async fn sample_batch_with(
 
 pub enum Sampling<'a> {
     Free,
+    Cast,
     Composition(&'a draw::Composition),
     Intent(draw::Intent),
     DirectV1(draw::Intent),
@@ -150,7 +151,7 @@ pub async fn export_samples(
 ) -> Result<()> {
     anyhow::ensure!(
         matches!(mode, Sampling::Free) || playback == Playback::Static,
-        "--composition, --intent, --direct-v1 and --explore require --static"
+        "--cast, --composition, --intent, --direct-v1 and --explore require --static"
     );
     anyhow::ensure!(
         !matches!(mode, Sampling::Explore(_)) || variant.is_none(),
@@ -159,6 +160,7 @@ pub async fn export_samples(
     let mut renderer = Renderer::new(load(root)?, None, POSTER_SIZE).await?;
     let mut out = root.join("samples");
     match mode {
+        Sampling::Cast => out.push("cast"),
         Sampling::Intent(_) => out.push("intent"),
         Sampling::DirectV1(_) => out.push("direct_v1"),
         Sampling::Explore(_) => out.push("explore"),
@@ -182,6 +184,16 @@ pub async fn export_samples(
         };
         let result = match mode {
             Sampling::Free => draw::Source::Free(playback).select(seed, variant, log.as_mut()),
+            Sampling::Cast => draw::Source::Free(playback)
+                .select_cast(seed, variant, log.as_mut())
+                .and_then(|selection| {
+                    let score = Formation::parse(&selection.winner.config)?;
+                    let graph = draw::Forms::cast(&score)?;
+                    let bytes = serde_json::to_vec_pretty(&graph)?;
+                    Scene::from_formation(&score).set_forms(graph)?;
+                    fs::write(dir.join("forms.json"), bytes)?;
+                    Ok(selection)
+                }),
             Sampling::Composition(plan) => {
                 draw::Source::Plan(plan, None).select(seed, variant, log.as_mut())
             }
@@ -298,10 +310,10 @@ fn write_sample(
     if !sample.regions.is_empty() {
         report["regions"] = serde_json::to_value(&sample.regions)?;
     }
+    if !sample.adjustments.is_empty() {
+        report["adjustments"] = json!(sample.adjustments);
+    }
     if let Some(plan) = &sample.composition {
-        if !sample.adjustments.is_empty() {
-            report["adjustments"] = json!(sample.adjustments);
-        }
         fs::write(
             dir.join("composition.json"),
             serde_json::to_vec_pretty(plan)?,
@@ -496,11 +508,11 @@ pub fn forms_with_variant(
         .transpose()?;
     let pack = match source.parse() {
         Ok(seed) => {
-            let selection = match &forms {
-                Some(graph) => graph.select(seed, spin, variant)?,
-                None => draw::select(seed, Playback::Static, variant)?,
+            let sample = match &forms {
+                Some(graph) => graph.select(seed, spin, variant)?.winner,
+                None => draw::Source::Free(Playback::Static).cast(seed, variant, None)?,
             };
-            configured_pack(root, &selection.winner.config)?
+            configured_pack(root, &sample.config)?
         }
         Err(_) => {
             anyhow::ensure!(variant.is_none(), "--variant requires a numeric seed");

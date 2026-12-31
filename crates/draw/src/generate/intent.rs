@@ -99,7 +99,7 @@ pub fn explore_with_log(
     if let Some(log) = &mut log {
         log.reset(seed, source);
     }
-    let mut next = search(seed, 0..BUDGET, source);
+    let mut next = search(seed, 0..BUDGET, source, super::Build::Still);
     let mut seen = BTreeSet::new();
     let mut samples = Vec::new();
     let mut discoveries = Vec::new();

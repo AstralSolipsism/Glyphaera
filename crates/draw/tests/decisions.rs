@@ -26,6 +26,38 @@ fn one(source: Source, seed: u64, variant: usize) -> Value {
 }
 
 #[test]
+fn failed_default_cast_reports_its_own_selection() -> Result<()> {
+    let mut log = DecisionLog::default();
+    FREE.cast(2078015, Some(1), Some(&mut log))?;
+    let input = serde_json::from_value(json!({"split":{"tip":[0.95,0.85]}}))?;
+    let error = Source::Plan(&input, None)
+        .cast(15, None, Some(&mut log))
+        .err()
+        .unwrap();
+    let report = json!(log);
+    assert_eq!(report["seed"], 15);
+    assert_eq!(log.winner, None);
+    assert_eq!(report["attempts"][0]["rejection"], error.to_string());
+    Ok(())
+}
+
+#[test]
+fn default_cast_keeps_the_static_trials_and_updates_only_the_chosen_attempt() -> Result<()> {
+    let mut log = DecisionLog::default();
+    let still = FREE.select(2078015, None, Some(&mut log))?;
+    let index = still.winner.index;
+    let mut expected = json!(log);
+    let exact = FREE.cast(2078015, Some(index), Some(&mut log))?;
+    expected["attempts"][index] = json!(log)["attempts"][0].take();
+    let cast = FREE.select_cast(2078015, None, Some(&mut log))?;
+    assert_eq!(cast.trials, still.trials);
+    assert_eq!(cast.winner.rejected, still.winner.rejected);
+    assert!(cast.winner.config == exact.config);
+    assert!(json!(log) == expected);
+    Ok(())
+}
+
+#[test]
 fn free_prefix_is_identical_in_isolation_and_in_reverse() -> Result<()> {
     let mut log = DecisionLog::default();
     for seed in (2078000..2078016).chain(2092400..2092406) {
@@ -398,6 +430,50 @@ fn shared_rim(hole: f32, arm: &str) -> Value {
         {"frieze":{"seat":"blank"}},{"arm":{"mirror":false,"seat":arm}},
         null,{"pack":["blank",null]},{"arm":{"mirror":true,"seat":"blank"}}
     ]}})
+}
+
+#[test]
+fn editing_reuses_seats_across_layout_passes() -> Result<()> {
+    let check = |seed, index, first, next, visits: &[&str]| -> Result<()> {
+        let first = serde_json::from_value(first)?;
+        let next = serde_json::from_value(next)?;
+        let mut scene = draw::Scene::editable(seed, index, &first)?;
+        let roots: Vec<_> = visits.iter().copied().filter(|p| *p == "root").collect();
+        for (plan, paths) in [(&first, roots.as_slice()), (&next, visits), (&next, &roots)] {
+            scene.edit(plan)?;
+            let editor = scene.editor().unwrap();
+            assert_eq!(editor.visits(), paths, "{seed}/{index}");
+            assert!(editor.sample().config == plan.select(seed, Some(index))?.winner.config);
+        }
+        Ok(())
+    };
+    let group = |seat| json!({"group":{"links":[],"seats":[seat,"blank","blank","blank"]}});
+    check(
+        2078006,
+        2,
+        group("blank"),
+        group("insert"),
+        &["root", "node0", "root", "node0"],
+    )?;
+    check(
+        15,
+        0,
+        shared_rim(0.18, "blank"),
+        shared_rim(0.18, "insert"),
+        &["root", "2", "root", "0", "2"],
+    )?;
+    // A whole-branch hit must also keep the untouched grandchildren for a later edit.
+    let nested = |seat| {
+        json!({"split":{"tip":[-0.46,0.85],"north":{"rail":{}},
+        "south":{"rail":{"start":{"rail":{"start":seat}}}}}})
+    };
+    check(
+        15,
+        0,
+        nested(Value::Null),
+        nested(json!("blank")),
+        &["root", "south", "south/start", "south/start/start"].repeat(3),
+    )
 }
 
 #[test]

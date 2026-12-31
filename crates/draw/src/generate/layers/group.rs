@@ -244,3 +244,164 @@ fn place(
     }
     unreachable!()
 }
+
+// A lift along Z and a fold around the plate center stay inside the
+// same XY disc, including the inherited velocity of an early reversal.
+// The static ink test alone permits coplanar engraving to overlap.
+pub(in crate::generate) fn reserve_cast(
+    wire: &crate::Formation,
+    layout: &Value,
+    locks: &Mounts,
+    log: &mut Vec<String>,
+) -> anyhow::Result<Option<Vec<[f32; 3]>>> {
+    let mut pose = wire.initial_pose();
+    let original = pose.satellites.clone();
+    let targets = crate::Forms::cast_extremes(&pose)?;
+    let mut screens = targets.to_vec();
+    for target in &targets {
+        for &(i, ref local) in &pose.instances {
+            if !local.instances.is_empty() && pose.satellites[i] != target.satellites[i] {
+                let mut view = pose.clone();
+                view.satellites[i] = target.satellites[i];
+                screens.push(view);
+            }
+        }
+        let mut side = target.clone();
+        side.yaw = quality::SIDE_YAW;
+        for m in super::demands(&side, None) {
+            let i = m.path.last().unwrap().index;
+            let needed = target.satellites[i].radius * (MIN_INSTANCE_RADIUS_PX + 2.) / m.pixels;
+            if !locked(locks, i) && needed > pose.satellites[i].radius && needed <= 1. {
+                log.push(format!("cast {}: grow carrier to {needed}", m.reason()));
+                pose.satellites[i].radius = needed;
+            }
+        }
+    }
+    let moving: Vec<_> = pose
+        .satellites
+        .iter()
+        .enumerate()
+        .map(|(i, s)| targets.iter().any(|p| p.satellites[i] != *s))
+        .collect();
+    let margin = 1.
+        / Camera::new(&pose, POSTER_SIZE).pixel_radius(Vec2::from(POSTER_SIZE.map(|n| n as f32)));
+    let ids = wire.children();
+
+    let mut accepted = None;
+    let limit = 12 * (ids.len() + pose.links().len());
+    for _ in 0..limit {
+        let mut clear = true;
+        for i in 0..ids.len() {
+            for j in 0..i {
+                if !moving[i] && !moving[j] {
+                    continue;
+                }
+                let (a, r) = disc(&pose, (i, None));
+                let (b, s) = disc(&pose, (j, None));
+                let gap = r + s - a.distance(b);
+                if gap <= 0. {
+                    continue;
+                }
+                let pair = format!("{}/{}", ids[i].id, ids[j].id);
+                let delta = (b - a).normalize_or(Vec2::X) * (gap + margin);
+                anyhow::ensure!(
+                    shift(&mut pose, locks, &[(i, -1.), (j, 1.)], delta).is_some(),
+                    "cast {pair}: locked sweep overlap {gap}"
+                );
+                log.push(format!(
+                    "cast {pair}: separate swept plates by {}",
+                    gap + margin
+                ));
+                clear = false;
+            }
+        }
+        if !clear {
+            continue;
+        }
+        let mut hit = quality::Conflict::default();
+        if let Err(reason) = quality::check_pose(&pose, &mut hit) {
+            log.push(format!("cast {reason}: {}", hit.describe(layout, &pose)));
+            if separate(&mut pose, locks, &hit, margin).is_none() {
+                break;
+            }
+            continue;
+        }
+        if quality::readable(&pose, Camera::new(&pose, POSTER_SIZE)).is_ok() {
+            accepted = Some((log.len(), pose.satellites.clone()));
+        }
+        // The projected beam can disappear behind another plate even when
+        // both sockets are clear. Feed its actual blocker back to the same
+        // placement solver. A trial never replaces the last usable layout.
+        let mut moved = false;
+        'views: for target in std::iter::once(&pose).chain(&screens) {
+            let mut view = target.clone();
+            for (disc, rest) in view.satellites.iter_mut().zip(&pose.satellites) {
+                disc.center.z =
+                    rest.center.z + (disc.center.z - rest.center.z) * rest.radius / disc.radius;
+                disc.radius = rest.radius;
+                disc.center.x = rest.center.x;
+                disc.center.y = rest.center.y;
+            }
+            for yaw in [pose.yaw, 0., quality::SIDE_YAW] {
+                view.yaw = yaw;
+                let mut hit = quality::Conflict::default();
+                if let Err(reason) = quality::check_pose(&view, &mut hit) {
+                    log.push(format!("cast {reason}: {}", hit.describe(layout, &view)));
+                    if clear_view(&mut view, locks, &hit, 4. * margin).is_some() {
+                        for (a, b) in pose.satellites.iter_mut().zip(view.satellites) {
+                            a.center.x = b.center.x;
+                            a.center.y = b.center.y;
+                        }
+                        moved = true;
+                    }
+                    break 'views;
+                }
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+    let Some((end, seats)) = accepted else {
+        log.push("cast: no clearance, keep original for preflight".into());
+        return Ok(None);
+    };
+    log.truncate(end);
+    Ok((seats != original).then(|| {
+        seats
+            .iter()
+            .map(|s| [s.center.x, s.center.y, s.radius])
+            .collect()
+    }))
+}
+
+// Projected sockets need a visible gap. When a third plate hides a beam,
+// move both ends together to keep its length and the socket directions.
+fn clear_view(pose: &mut Pose, locks: &Mounts, hit: &quality::Conflict, step: f32) -> Option<()> {
+    let endpoints = hit.bridge.as_ref().and_then(|b| {
+        let (_, route) = pose.routes().nth(b.index)?;
+        if b.branch.is_some() || !matches!(route, rig::Route::Beam { .. }) {
+            return None;
+        }
+        pose.formation.link_seats().nth(b.index)
+    });
+    let Some([Some(i), Some(j)]) = endpoints else {
+        return separate(pose, locks, hit, step);
+    };
+    let (a, r) = disc(pose, (i, None));
+    let (b, s) = disc(pose, (j, None));
+    let axis = (b - a).try_normalize()?;
+    if hit.seats.is_empty() || hit.seats.iter().any(|s| s.0 == i || s.0 == j) {
+        return shift(
+            pose,
+            locks,
+            &[(i, -1.), (j, 1.)],
+            axis * (0.1 * (r + s) + step),
+        );
+    }
+    let (c, r) = disc(pose, hit.seats[0]);
+    let normal = axis.perp();
+    let dist = normal.dot(a - c);
+    let delta = normal * (r - dist.abs()).max(step).copysign(dist);
+    shift(pose, locks, &[(i, 0.5), (j, 0.5)], delta)
+}

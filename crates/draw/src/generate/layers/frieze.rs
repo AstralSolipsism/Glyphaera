@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::f32::consts::TAU;
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Ornament {
     Script,
@@ -108,6 +108,7 @@ impl Lead {
     }
 }
 
+#[derive(Clone)]
 pub(in crate::generate) struct Reservation {
     pub(super) path: String,
     pub(super) seat: String,

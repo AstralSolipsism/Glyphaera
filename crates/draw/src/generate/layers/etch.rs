@@ -15,6 +15,7 @@ enum Rule {
     Orbit(u8),
 }
 
+#[derive(Clone)]
 pub(in crate::generate) struct Etch {
     pub(super) path: String,
     key: [u8; 32],

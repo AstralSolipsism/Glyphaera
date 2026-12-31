@@ -548,7 +548,16 @@ let formation = draw::Formation::parse(&sample.config)?;
 let scene = draw::Scene::from_formation(&formation);
 ```
 
-运行时编辑与预生成调用同一入口。改上顶点可将第一份输入改为 `{"split":{"tip":[0.36,0.85],"north":{"rail":{}}}}`，北舱内心、半径和局部开口随之重算。每次构建完整配置，成功后再替换静态场景。手改成品只改变写入的字段，提交前用 `draw::inspect` 检查旧挂点是否越壁或脱轨。连续演出沿用独立的形态接口。
+需要运行中改构图时，用 `Scene::editable(seed, index, &plan)?` 打开指定变体，向 `scene.edit(&next)?` 提交新构图。预生成仍走 `plan.select`。两者共用分区、定形和装配规则。可编辑场景按路径缓存局部挂位、图形和装饰预留，`scene.editor().unwrap().visits()` 按实际构建顺序列出上次成功提交的重算路径，包含整阵规划和试调各轮。旧式 `cluster` 每轮重建根与全部直属挂盘。根布局、全局选材、序列化、Rig 和运动校验仍整阵执行。
+
+- `split` 可选 `chord_deg` 绕盘心旋转共享弦，`links` 可连接两舱。Rust 直接构造 `Composition::Split` 时补 `chord_deg: None, links: Vec::new()`。改北顶只影响北舱及读取该顶点的继承舱、桥端等依赖，转弦影响两舱。旧 JSON 省略这两项沿用原布局。
+- 保留的直属挂点按 ID 继承自转角色、时钟和形态运动进度，按新几何重绑定轴线。新席从自转零相位加入，不继承已拆除席位的动作。手改墙和挂位可改变空间位置。新构型或运动预检失败时，原构型和在途动作都继续有效。同版重放保存种子、原号、初始构图、自转与形态、逐次编辑输入、事件和时间步长。单独导出 `editor.sample().config` 只保存定形结果。
+- 原生窗口按 E 重读同一输入文件，终端输出重算路径或失败原因。可在自转文件前加 `--auto apps/native/examples/cast.json`，用 C、R 在途中操作。下例运行时将 `tip` 改为 `[0.36,0.85]` 后按 E。
+
+```sh
+printf '%s\n' '{"split":{"tip":[-0.46,0.85],"north":{"rail":{}},"south":{"rail":{"sweep":-245}}}}' > target/edit.json
+target/debug/native target/glyphaera --edit 15 target/edit.json apps/native/examples/spin.json --variant 0
+```
 
 ### 跨尺度分舱与选择性展开
 
@@ -827,7 +836,7 @@ cargo run --locked -p native --example show -- 30 apps/native/examples/cast.json
 
 ### 从静态成品推导演出
 
-把形态文件换成 `--auto`。下例用相同的 C 蓄力、R 提前释放和两秒后回落。12/0 有共墙、相切和单双桥，1/1 有沿弧游标，15/0 可看舱顶联动。首个命令可独立出静态成品。数字与文件入口对同一成品推导同一份动作。录制时将最后一项换为 0 可取正视。
+把形态文件换成 `--auto`。下例用相同的 C 蓄力、R 提前释放和两秒后回落。12/0 有共墙、相切和单双桥，1/1 有沿弧游标，15/0 可看舱顶联动。首个命令可独立出静态成品。数字入口允许同号调整挂位，指定成品文件时固定原构图。录制时将最后一项换为 0 可取正视。
 
 ```sh
 ex=apps/native/examples
@@ -844,7 +853,17 @@ target/debug/examples/show "$file" "$ex/cast.json" --auto 38 | ffmpeg -f rawvide
 - 若挂盘内还携带子阵，自动施法对该分支的蓄力和释放分别求解。按场景、正面、38° 机位复算从静止到目标的中点和端点。投影或净空不足时，直径舱优先扩大内切圆，按两段时长给提前释放的继承速度留出行程。仍放不下再单独缩减该方向的折角，可单向停在原位。已有侧视不足的挂点按各自静止时的远端投影约束，原有场景预检和绘制门槛不变。这一步只在生成动作时执行，不能保证任意自转相位、途中改向和跨层遮挡都安全。
 - 共弧按弧上位置依次到位，点状游标沿弧往返。直径舱联动舱顶与内切盘。固定舱壁从外向内翻折，普通盘从内向外，静态相切的内盘反折。接触不算桥。出桥席提前，单路末端反折，多路汇合延后。不能原地切向翻折的连桥席尝试沿父盘法线升降。
 - 每个目标可选 `arrive`，按席名给出从选中到停稳的秒数，须为正且不超过 `seconds`，省略沿用整段时长。到位后保持零速，整段抵达仍按 `seconds` 判定。自动蓄力在 0.8–1.5 秒间分批到位，释放倒序，回落共用 1.5 秒。改向从各席当前速度接续。开弧和舱高按各席时长查反转极值，其余几何仍按整段采样，不能保证任意两帧之间都安全。
-- 自动入口先按静态规则定稿，再在场景机位预检动作。无可动席或预检失败会报错，不换种、不换变体。挂载失败保留原场景。手配形态文件走原有筛选流程。旧版 2072005/2 已与当前反演构图不同，同盘对照须载入原档。
+- 数字种子配 `--auto` 先按静态规则确定原号，调用 `Source::cast` 在该号上为绳结、空环预留挂点，或将盘群的升降、折转和侧视投影反馈给可调挂位与弧段。显式盘位保持锁定。场景挂动作时再预检实际轨迹。无可动席或预检失败会报错，不换种、不换变体。挂载失败保留原场景。手配形态文件走原有筛选流程。旧版 2072005/2 已与当前反演构图不同，同盘对照须载入原档。
+
+预生成同一份施法成品用 `--static --cast`，输出位于 `samples/cast`。省略原号时沿用静态默认编号。`Source::select_cast` 和批量导出保留静态选号的尝试顺序，仅以同号施法结果更新选中项。指定原号只记一次尝试。预生成校验形态，宿主追加自转或输入时仍须检查返回值。下例预生成与运行时分别以文件和数字加载同一变体。使用空的目标样本目录。
+
+```sh
+ex=apps/native/examples
+target/debug/native target/glyphaera --samples 2092400 1 --static --cast --variant 47 --diagnostics
+d=target/glyphaera/samples/cast/2092400-47
+target/debug/native target/glyphaera --show "$d/formation.json" "$d/forms.json" "$ex/cast.json" "$ex/spin.json"
+target/debug/native target/glyphaera --show 2092400 --auto "$ex/cast.json" "$ex/spin.json" --variant 47
+```
 
 ### 共弧与分舱共用施法事件
 
@@ -982,7 +1001,7 @@ cp target/study/atlas.json target/study/atlas.png target/study/samples/11/
 target/debug/native target/study/samples/11
 ```
 
-- `--samples FIRST COUNT [--static] [--composition FILE | --intent FILE | --direct-v1 FILE | --explore COUNT] [--variant INDEX] [--diagnostics]` 共用一次渲染初始化。默认保存到 `samples/<种子>/`，指定变体保存到 `samples/<种子>-<变体号>/`。四态输出 `formation.json`、`quality.json`、1344 × 960 的 `new.png` 和去饰 `wire.png`。静态将 `new.png` 换成 `static.png`。遇到已有输出目录即停，保留此前输出和手工修改。复跑可换空目录。
+- `--samples FIRST COUNT [--static] [--cast | --composition FILE | --intent FILE | --direct-v1 FILE | --explore COUNT] [--variant INDEX] [--diagnostics]` 共用一次渲染初始化。默认保存到 `samples/<种子>/`，指定变体保存到 `samples/<种子>-<变体号>/`。四态输出 `formation.json`、`quality.json`、1344 × 960 的 `new.png` 和去饰 `wire.png`。静态将 `new.png` 换成 `static.png`。遇到已有输出目录即停，保留此前输出和手工修改。复跑可换空目录。
 - 用同一版生成器和图集复现，记录提交、`atlas.json` 的 `atlasId` 与构型种子。图集烘焙种子独立。批量命令只从包加载渲染资源，包内已有的 `formation.json` 不作为生成模板。
 - 对照早期版本时在独立目录用 `3524542e` 重跑相同编号。42 号在该版静态和四态分别取 13、21，在 `949abe1` 按总分均取 0，本版默认取 2、4。种子与变体号只在同版内复现。跨版本请直接加载旧 `formation.json` 和配套图集，升级程序后用 `--export` 重建定帧索引。沿用上文 `motion` 的 `--record`，将输入目录换成已复制图集的样本目录。
 - 编辑选中样本的 `children`、`links` 或纹样后用原生命令重新打开。原有 `new.png` 保留作对照。给包目录追加 `--export` 可重生成四态 WebP 和定帧索引。发布到 Web 时按上文用 `GLYPHAERA_FORMATION` 指定这一份配置，整包构建。

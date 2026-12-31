@@ -9,7 +9,7 @@ use std::{borrow::BorrowMut, f32::consts::TAU};
 
 /// Slots can be owned by a radial plan or borrowed from a uniform band.
 /// Each rule keeps the outer address 2*i across edits.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Sector<T = Option<Box<Composition>>> {
     Pack([T; 2]),

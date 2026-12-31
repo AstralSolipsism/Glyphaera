@@ -13,7 +13,7 @@ pub use composition::{dress, motions, studies, wireframes};
 pub use decisions::DecisionLog;
 pub use diagnostics::{Rating, compare};
 pub use intent::{Exploration, Intent, Structure, explore, explore_with_log};
-pub use layers::{Composition, Inversion, Ornament, Region, Sector};
+pub use layers::{Composition, Editor, Inversion, Ornament, Region, Sector};
 pub use quality::inspect;
 
 use crate::{Camera, Formation, POSTER_SIZE, Phase, Playback, Style, geometry::spiral, mesh};
@@ -90,7 +90,63 @@ pub enum Source<'a> {
     DirectV1(Intent),
 }
 
+enum Build<'a> {
+    Still,
+    Cast,
+    Edit(&'a mut layers::Cache),
+}
+
 impl Source<'_> {
+    /// Keep the static pick. Only its own unlocked geometry may satisfy the cast.
+    pub fn cast(
+        self,
+        seed: u64,
+        variant: Option<usize>,
+        log: Option<&mut DecisionLog>,
+    ) -> Result<Sample> {
+        Ok(self.select_cast(seed, variant, log)?.winner)
+    }
+
+    /// Keep the original selection history when refitting its winner for motion.
+    pub fn select_cast(
+        self,
+        seed: u64,
+        variant: Option<usize>,
+        mut log: Option<&mut DecisionLog>,
+    ) -> Result<Selection<()>> {
+        if matches!(self, Self::Free(Playback::Lunar)) {
+            if let Some(log) = log {
+                log.reset(seed, self);
+            }
+            anyhow::bail!("cast requires static playback");
+        }
+        if let Some(index) = variant {
+            return self.exact(seed, index, Build::Cast, log);
+        }
+        let mut pick = self.select(seed, None, log.as_deref_mut())?;
+        let mut replay = log.as_ref().map(|_| DecisionLog::default());
+        let cast = self.exact(seed, pick.winner.index, Build::Cast, replay.as_mut());
+        if let Some((log, replay)) = log.zip(replay) {
+            log.refit(replay);
+        }
+        pick.winner = Sample {
+            rejected: pick.winner.rejected,
+            first_rejected: pick.winner.first_rejected,
+            ..cast?.winner
+        };
+        Ok(pick)
+    }
+
+    fn exact(
+        self,
+        seed: u64,
+        index: usize,
+        build: Build,
+        log: Option<&mut DecisionLog>,
+    ) -> Result<Selection<()>> {
+        choose_with(seed, self, Some(index), build, log, |_| Ok(()))
+    }
+
     pub fn select(
         self,
         seed: u64,
@@ -120,6 +176,17 @@ pub(crate) fn choose<T>(
     seed: u64,
     source: Source,
     variant: Option<usize>,
+    log: Option<&mut DecisionLog>,
+    admit: impl Fn(Formation) -> Result<T>,
+) -> Result<Selection<T>> {
+    choose_with(seed, source, variant, Build::Still, log, admit)
+}
+
+fn choose_with<T>(
+    seed: u64,
+    source: Source,
+    variant: Option<usize>,
+    build: Build,
     mut log: Option<&mut DecisionLog>,
     admit: impl Fn(Formation) -> Result<T>,
 ) -> Result<Selection<T>> {
@@ -135,7 +202,7 @@ pub(crate) fn choose<T>(
     };
     let mut trials = Vec::new();
     let mut pool = Vec::new();
-    let mut next = search(seed, indices, source);
+    let mut next = search(seed, indices, source, build);
     let mut tail = Vec::new();
     let mut mismatches = 0;
     while let Some(sample) = next(&mut tail, log.as_deref_mut())? {
@@ -201,7 +268,7 @@ fn default_slot(seed: u64, count: usize) -> usize {
 /// Yield admitted, assembled candidates in stream order. Each carries the
 /// rejection history since the previous success. A caller can stop at any time.
 pub fn candidates(seed: u64, playback: Playback) -> impl Iterator<Item = Result<Sample>> {
-    let mut next = search(seed, 0..BUDGET, Source::Free(playback));
+    let mut next = search(seed, 0..BUDGET, Source::Free(playback), Build::Still);
     std::iter::from_fn(move || next(&mut Vec::new(), None).transpose())
 }
 
@@ -211,6 +278,7 @@ fn search(
     seed: u64,
     mut indices: std::ops::Range<usize>,
     source: Source,
+    mut build: Build,
 ) -> impl FnMut(&mut Vec<&'static str>, Option<&mut DecisionLog>) -> Result<Option<Sample>> {
     let (playback, requested, emphasis, theme) = match source {
         Source::Plan(plan, emphasis) => (Playback::Static, Some(plan), emphasis, None),
@@ -259,6 +327,7 @@ fn search(
                 .as_mut()
                 .filter(|plan| !matches!(plan, Composition::Cluster { .. }));
             let structured = layered.is_some();
+            let mut cluster = matches!(layered, Some(Composition::Group { .. }));
             let (distribution, mut layout, wire, shortage) = if let Some(plan) = layered {
                 if let Composition::Group { seats, .. } = plan
                     && seats.len() != cluster_count(&key)
@@ -280,6 +349,10 @@ fn search(
                     &mut trace,
                     &mut reservations,
                     record.as_deref_mut(),
+                    match &mut build {
+                        Build::Edit(cache) => Some(cache),
+                        _ => None,
+                    },
                 )
                 .inspect_err(|error| {
                     if let Some(r) = &mut record {
@@ -288,16 +361,26 @@ fn search(
                     }
                 })?
             } else if automatic
-                && let Some((name, mut layout)) = composition::structure(key[0] >> 4, &key)
+                && let Some((name, mut layout)) =
+                    composition::structure(key[0] >> 4, &key, matches!(build, Build::Cast))
             {
                 if let Some(r) = &mut record {
                     r.origin = "structure";
+                }
+                if matches!(build, Build::Cast) {
+                    trace
+                        .adjustments
+                        .push(format!("cast: reserve hinge on {name}"));
                 }
                 layout["playback"] = json!(playback);
                 let wire = Formation::deserialize(&layout)?;
                 (name, layout, wire, None)
             } else {
+                cluster = true;
                 let (name, mut layout) = compose(&key, playback, composition.is_some(), None)?;
+                if let Build::Edit(cache) = &mut build {
+                    cache.legacy_cluster(&layout);
+                }
                 if let Some(Composition::Cluster { links }) = &composition {
                     layout["links"] = json!(links);
                 }
@@ -351,7 +434,7 @@ fn search(
                     }
                 })
             };
-            let skeleton = match inspection {
+            let mut skeleton = match inspection {
                 Err(reason) => {
                     if let Some(r) = &mut record {
                         r.observe(&trace.adjustments, &trace.regions);
@@ -369,11 +452,57 @@ fn search(
                 Style::Frost
             });
             // Structured layers must survive export. Only optional detail may be pruned.
-            let wire = if structured {
+            let mut wire = if structured {
                 wire
             } else {
                 simplify(&mut layout, wire, record.as_deref_mut())?
             };
+            if matches!(build, Build::Cast) && cluster {
+                let mut fit_cast = || -> Result<_> {
+                    if automatic && let Some(plan) = &mut composition {
+                        layers::reserve_detail(
+                            &key,
+                            plan,
+                            &mut wire,
+                            &mut layout,
+                            &mut reservations,
+                            &mut trace.adjustments,
+                        )?;
+                    }
+                    let locks = match requested {
+                        Some(Composition::Group { mounts, .. }) => mounts.as_slice(),
+                        _ => &[],
+                    };
+                    if let Some(mounts) =
+                        layers::reserve_cast(&wire, &layout, locks, &mut trace.adjustments)?
+                    {
+                        for (child, [x, y, r]) in layout["children"]
+                            .as_array_mut()
+                            .unwrap()
+                            .iter_mut()
+                            .zip(&mounts)
+                        {
+                            child["offset"][0] = json!(x);
+                            child["offset"][1] = json!(y);
+                            child["scale"] = json!(r);
+                        }
+                        if let Some(Composition::Group { mounts: stored, .. }) = &mut composition {
+                            *stored = mounts.into_iter().map(Some).collect();
+                        }
+                        // Refit from the uncut plane. A previous contour can have removed the halo.
+                        layout["rings"] = cluster_base(&key, playback).0["rings"].take();
+                        wire = outline::apply(&mut layout, key[6], &optional)?
+                            .ok_or_else(|| anyhow::anyhow!("missing cast mount"))?;
+                    }
+                    quality::inspect(&wire).map_err(anyhow::Error::msg)
+                };
+                skeleton = fit_cast().inspect_err(|error| {
+                    if let Some(r) = &mut record {
+                        r.observe(&trace.adjustments, &trace.regions);
+                        r.rejection = Some(error.to_string());
+                    }
+                })?;
+            }
             let pose = wire.initial_pose();
             let camera = Camera::new(&pose, POSTER_SIZE);
             let mut seals = dress_from(&mut layout, style, key[1], !structured).peekable();
@@ -789,16 +918,10 @@ fn cluster_count(k: &[u8; 32]) -> usize {
     3 + usize::from((k[2] % 9).div_ceil(2))
 }
 
-fn compose(
-    k: &[u8; 32],
-    playback: Playback,
-    cluster: bool,
-    mut group: Option<layers::Group<'_, '_>>,
-) -> Result<(&'static str, Value)> {
-    let count = cluster_count(k);
-    let family = k[3] % 4;
+fn cluster_base(k: &[u8; 32], playback: Playback) -> (Value, Vec2, Vec2) {
     let axis = Vec2::from_angle((f32::from(k[4]) / 255. - 0.5) * 1.25);
     let hub = axis * (f32::from(k[5]) / 255. - 0.5) * 0.68;
+    let count = cluster_count(k);
     let mut base = match k[6] % 4 {
         0 => score(
             vec![],
@@ -837,6 +960,18 @@ fn compose(
         Playback::Static => base["playback"] = json!(playback),
         Playback::Lunar => base["rings"][0]["fold_deg"] = json!([0, 12, -18, 8]),
     }
+    (base, axis, hub)
+}
+
+fn compose(
+    k: &[u8; 32],
+    playback: Playback,
+    cluster: bool,
+    mut group: Option<layers::Group<'_, '_>>,
+) -> Result<(&'static str, Value)> {
+    let count = cluster_count(k);
+    let family = k[3] % 4;
+    let (mut base, axis, hub) = cluster_base(k, playback);
     let curl = spiral(
         hub,
         f32::from(k[8]),
