@@ -360,7 +360,10 @@ fn play(
         None
     };
     let source = args.next().context("expected seed or asset file")?;
-    let path = args.next().context("expected forms file or --auto")?;
+    let path = args
+        .next()
+        .context("expected forms file, --auto or --none")?;
+    anyhow::ensure!(!events || path != "--none", "show requires forms");
     let show = if events {
         let file = args.next().context("expected show file")?;
         Some(serde_json::from_slice(&std::fs::read(file)?)?)
@@ -392,7 +395,6 @@ fn play(
         .map(serde_json::from_slice)
         .transpose()?;
     let graph = || -> Result<draw::Forms> { Ok(serde_json::from_slice(&std::fs::read(&path)?)?) };
-    anyhow::ensure!(!events || path != "--none", "show requires forms");
     let scene = if let Some(view) = spatial {
         let pack = native::configured_pack(&root, &bytes)?;
         let mut scene = view.scene(&pack.formation)?;

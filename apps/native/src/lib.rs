@@ -602,7 +602,8 @@ pub fn forms_with_variant(
     variant: Option<usize>,
 ) -> Result<(Pack, Scene)> {
     let source = source.to_string();
-    let forms: Option<draw::Forms> = if path == Path::new("--auto") {
+    let auto = path == Path::new("--auto");
+    let forms: Option<draw::Forms> = if auto || path == Path::new("--none") {
         None
     } else {
         Some(serde_json::from_slice(&fs::read(path)?)?)
@@ -617,7 +618,8 @@ pub fn forms_with_variant(
         Ok(seed) => {
             let sample = match &forms {
                 Some(graph) => graph.select(seed, spin, variant)?.winner,
-                None => draw::Source::Free(Playback::Static).cast(seed, variant, None)?,
+                None if auto => draw::Source::Free(Playback::Static).cast(seed, variant, None)?,
+                None => draw::select(seed, Playback::Static, variant)?.winner,
             };
             configured_pack(root, &sample.config)?
         }
@@ -627,10 +629,16 @@ pub fn forms_with_variant(
         }
     };
     let mut scene = Scene::from_formation(&pack.formation);
-    scene.set_forms(match forms {
-        Some(graph) => graph,
-        None => draw::Forms::cast(&pack.formation)?,
-    })?;
+    if let Some(graph) = forms {
+        scene.set_forms(graph)?;
+    } else if auto {
+        scene.set_forms(draw::Forms::cast(&pack.formation)?)?;
+    } else {
+        anyhow::ensure!(
+            pack.formation.playback() == Playback::Static,
+            "expected static formation"
+        );
+    }
     if spin.is_some() {
         scene.set_rotation(spin)?;
     }

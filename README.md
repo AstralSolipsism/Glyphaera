@@ -888,7 +888,7 @@ cargo run --locked -p native -- target/glyphaera --show 31 "$ex/five.json" "$ex/
 
 - [结界](apps/native/examples/ward.json) 每 2 秒交替选择 rise 和 rest，循环播放。即使省略末尾的自转文件，计时仍有效。
 - [施法](apps/native/examples/cast.json) 按 C 蓄力，等多久都只会停在 rise 自转。按 R 释放，选中 fan 后 2 秒转向 lean。蓄力不足 1.5 秒时释放可观察途中改向。提前按 R 或长按重复输入不会预订下一次释放。
-- 窗口标题显示当前目标和下一目标。只需持续运动时继续用 `--forms 30 "$ex/one.json" "$ex/spin.json"`。
+- 窗口标题显示当前目标和下一目标。`--show` 需要形态图。只看静态成品用 `--forms 30 --none`，末尾加 `"$ex/spin.json"` 可单独自转。数字种子按静态流选号，也可直接传静态构型文件。
 
 游戏拿到上节挂好形态的场景后，用一个播放器推进时钟。每次传入距上次调用的时间和区间末尾的可选事件，同一时刻的后续事件传零时长。事件名由宿主约定，示例窗口把 C、R 分别映射到 charge、release。
 
