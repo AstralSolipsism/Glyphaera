@@ -356,6 +356,9 @@ fn search(
             } else {
                 cluster = true;
                 let (name, mut layout) = compose(&key, playback, composition.is_some(), None)?;
+                if let Build::Edit(cache) = &mut build {
+                    cache.legacy_cluster(&layout);
+                }
                 if let Some(Composition::Cluster { links }) = &composition {
                     layout["links"] = json!(links);
                 }

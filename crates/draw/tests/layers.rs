@@ -59,6 +59,21 @@ fn bridge(to: &str, gauge: f32) -> Composition {
 }
 
 #[test]
+fn legacy_bridge_edits_report_every_rebuilt_plate() -> Result<()> {
+    let mut scene = Scene::editable(28, 0, &bridge("node0", 0.035))?;
+    let next = bridge("node0", 0.03);
+    scene.edit(&next)?;
+    let editor = scene.editor().unwrap();
+    let rebuilt = next.select(28, Some(0))?.winner;
+    let paths: Vec<_> = std::iter::once("root")
+        .chain(rebuilt.wire.children().iter().map(|seat| seat.id.as_str()))
+        .collect();
+    assert_eq!(editor.visits(), paths);
+    assert!(editor.sample().config == rebuilt.config);
+    Ok(())
+}
+
+#[test]
 fn invalid_cluster_links_fail_even_when_the_ring_is_absent() {
     for plan in [bridge("node7", 0.035), bridge("node0", -1.)] {
         let error = plan.select(28, Some(1)).err().unwrap();

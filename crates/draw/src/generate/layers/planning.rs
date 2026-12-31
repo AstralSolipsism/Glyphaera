@@ -2,7 +2,7 @@
 //! between neighbors. Only the accepted geometry is stored in Composition.
 use super::{
     Attempt, Bounds, Camera, Composition, MIN_INSTANCE_RADIUS_PX, MIN_SEAL_PX, POSTER_SIZE, Pose,
-    Reservation, Sector, Trace, Vec2, decisions, quality, static_layout,
+    Rebuild, Reservation, Sector, Trace, Vec2, decisions, quality,
 };
 use crate::{Formation, generate::Intent};
 use anyhow::Result;
@@ -312,7 +312,7 @@ impl Trace {
     // original occupants together before reverting to the original geometry.
     pub(super) fn plan(
         &mut self,
-        key: &[u8; 32],
+        rebuild: &mut Rebuild,
         bounds: Bounds,
         current: &mut Composition,
         pose: &Pose,
@@ -333,7 +333,7 @@ impl Trace {
             let mut snapshot = None;
             let mut conflict = None;
             let candidate = settle(
-                key,
+                rebuild,
                 bounds,
                 &mut trial,
                 &mut pending,
@@ -384,7 +384,7 @@ impl Trace {
 // Solve inner demands first so a nested shortfall cannot force an oversized
 // carrier into a crowded group. A failed proposal never spends a seat.
 fn settle(
-    key: &[u8; 32],
+    rebuild: &mut Rebuild,
     bounds: Bounds,
     trial: &mut Composition,
     reservations: &mut Vec<Reservation>,
@@ -393,7 +393,7 @@ fn settle(
 ) -> Result<(Value, Formation)> {
     let mut original = trial.clone();
     loop {
-        let (_, layout, wire) = static_layout(key, trial, None, reservations, None, None)?;
+        let (layout, wire) = rebuild.layout(trial, reservations)?;
         let pose = wire.initial_pose();
         if let Err(missing) = quality::readable(&pose, Camera::new(&pose, POSTER_SIZE)) {
             let growth = (MIN_INSTANCE_RADIUS_PX + 1.) / missing.pixels;
@@ -406,8 +406,7 @@ fn settle(
             && let Some(positions) = super::group::fit(&pose, &layout, &[], record)
         {
             *mounts = positions;
-            let (_, layout, wire) = static_layout(key, trial, None, reservations, None, None)?;
-            return Ok((layout, wire));
+            return rebuild.layout(trial, reservations);
         }
         return Ok((layout, wire));
     }

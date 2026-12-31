@@ -401,6 +401,50 @@ fn shared_rim(hole: f32, arm: &str) -> Value {
 }
 
 #[test]
+fn editing_reuses_seats_across_layout_passes() -> Result<()> {
+    let check = |seed, index, first, next, visits: &[&str]| -> Result<()> {
+        let first = serde_json::from_value(first)?;
+        let next = serde_json::from_value(next)?;
+        let mut scene = draw::Scene::editable(seed, index, &first)?;
+        let roots: Vec<_> = visits.iter().copied().filter(|p| *p == "root").collect();
+        for (plan, paths) in [(&first, roots.as_slice()), (&next, visits), (&next, &roots)] {
+            scene.edit(plan)?;
+            let editor = scene.editor().unwrap();
+            assert_eq!(editor.visits(), paths, "{seed}/{index}");
+            assert!(editor.sample().config == plan.select(seed, Some(index))?.winner.config);
+        }
+        Ok(())
+    };
+    let group = |seat| json!({"group":{"links":[],"seats":[seat,"blank","blank","blank"]}});
+    check(
+        2078006,
+        2,
+        group("blank"),
+        group("insert"),
+        &["root", "node0", "root", "node0"],
+    )?;
+    check(
+        15,
+        0,
+        shared_rim(0.18, "blank"),
+        shared_rim(0.18, "insert"),
+        &["root", "2", "root", "0", "2"],
+    )?;
+    // A whole-branch hit must also keep the untouched grandchildren for a later edit.
+    let nested = |seat| {
+        json!({"split":{"tip":[-0.46,0.85],"north":{"rail":{}},
+        "south":{"rail":{"start":{"rail":{"start":seat}}}}}})
+    };
+    check(
+        15,
+        0,
+        nested(Value::Null),
+        nested(json!("blank")),
+        &["root", "south", "south/start", "south/start/start"].repeat(3),
+    )
+}
+
+#[test]
 fn shared_vertices_move_both_adjacent_joints_only_for_usable_ornaments() -> Result<()> {
     let mut plan = shared_rim(0.18, "blank");
     let sample = |input: &Value| -> Result<_> {

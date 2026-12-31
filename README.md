@@ -548,7 +548,7 @@ let formation = draw::Formation::parse(&sample.config)?;
 let scene = draw::Scene::from_formation(&formation);
 ```
 
-需要运行中改构图时，用 `Scene::editable(seed, index, &plan)?` 打开指定变体，向 `scene.edit(&next)?` 提交新构图。预生成仍走 `plan.select`。两者共用分区、定形和装配规则。可编辑场景按路径缓存局部挂位、图形和装饰预留，`scene.editor().unwrap().visits()` 列出上次成功提交实际重算的分支。根布局、全局选材、序列化、Rig 和运动校验仍整阵执行。
+需要运行中改构图时，用 `Scene::editable(seed, index, &plan)?` 打开指定变体，向 `scene.edit(&next)?` 提交新构图。预生成仍走 `plan.select`。两者共用分区、定形和装配规则。可编辑场景按路径缓存局部挂位、图形和装饰预留，`scene.editor().unwrap().visits()` 按实际构建顺序列出上次成功提交的重算路径，包含整阵规划和试调各轮。旧式 `cluster` 每轮重建根与全部直属挂盘。根布局、全局选材、序列化、Rig 和运动校验仍整阵执行。
 
 - `split` 可选 `chord_deg` 绕盘心旋转共享弦，`links` 可连接两舱。Rust 直接构造 `Composition::Split` 时补 `chord_deg: None, links: Vec::new()`。改北顶只影响北舱及读取该顶点的继承舱、桥端等依赖，转弦影响两舱。旧 JSON 省略这两项沿用原布局。
 - 保留的直属挂点按 ID 继承自转角色、时钟和形态运动进度，按新几何重绑定轴线。新席从自转零相位加入，不继承已拆除席位的动作。手改墙和挂位可改变空间位置。新构型或运动预检失败时，原构型和在途动作都继续有效。同版重放保存种子、原号、初始构图、自转与形态、逐次编辑输入、事件和时间步长。单独导出 `editor.sample().config` 只保存定形结果。

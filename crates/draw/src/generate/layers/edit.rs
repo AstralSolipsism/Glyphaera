@@ -146,6 +146,14 @@ impl Cache {
         }
     }
 
+    // Legacy clusters rebuild the whole set of mounts before fitting the outline.
+    pub(in crate::generate) fn legacy_cluster(&mut self, layout: &Value) {
+        self.visits.push("root".into());
+        for seat in layout["children"].as_array().unwrap() {
+            self.visits.push(seat["id"].as_str().unwrap().into());
+        }
+    }
+
     // Route guides and fork targets are dependencies just like the two ends.
     pub(super) fn dependencies(&mut self, path: &str, plan: &Composition) -> Result<()> {
         use Composition::*;

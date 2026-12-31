@@ -928,8 +928,32 @@ fn static_layout(
     Ok((name, layout, wire))
 }
 
-// Rebuild from the same choices after each change. Only the initial build
-// may draw occupants. The original tree records locks and survives retries.
+// Every trial after the first draw uses the same addresses and edit cache.
+struct Rebuild<'a> {
+    key: &'a [u8; 32],
+    cache: Option<&'a mut Cache>,
+}
+
+impl Rebuild<'_> {
+    fn layout(
+        &mut self,
+        plan: &mut Composition,
+        reservations: &mut Vec<Reservation>,
+    ) -> Result<(Value, Formation)> {
+        let (_, layout, wire) = static_layout(
+            self.key,
+            plan,
+            None,
+            reservations,
+            None,
+            self.cache.as_deref_mut(),
+        )?;
+        Ok((layout, wire))
+    }
+}
+
+// Only the initial build may draw occupants. The original tree records locks
+// and survives retries.
 pub(super) fn fit(
     key: &[u8; 32],
     automatic: bool,
@@ -953,9 +977,10 @@ pub(super) fn fit(
     if let Some(r) = &mut record {
         r.initial = Some(decisions::snapshot(&pose, Some(current)));
     }
+    let mut rebuild = Rebuild { key, cache };
     let planned = if let Some(bounds) = bounds
         && let Some((candidate, next)) = trace.plan(
-            key,
+            &mut rebuild,
             bounds,
             current,
             &pose,
@@ -975,8 +1000,7 @@ pub(super) fn fit(
         && let Some(positions) = group::fit(&pose, &layout, mounts, record.as_deref_mut())
     {
         *mounts = positions;
-        (_, layout, wire) =
-            static_layout(key, current, None, reservations, None, cache.as_deref_mut())?;
+        (layout, wire) = rebuild.layout(current, reservations)?;
         pose = wire.initial_pose();
         if let Some(r) = &mut record {
             r.fitted = Some(decisions::snapshot(&pose, Some(current)));
@@ -1002,8 +1026,7 @@ pub(super) fn fit(
                     return Ok((name, layout, wire, Some(reason)));
                 }
             }
-            (_, layout, wire) =
-                static_layout(key, current, None, reservations, None, cache.as_deref_mut())?;
+            (layout, wire) = rebuild.layout(current, reservations)?;
             pose = wire.initial_pose();
             if let Some(step) = step {
                 step.trial = Some(decisions::snapshot(&pose, Some(current)));
@@ -1036,14 +1059,7 @@ pub(super) fn fit(
                 }
             };
             let mut pending = Vec::new();
-            let (_, candidate, next) = static_layout(
-                key,
-                &mut trial,
-                None,
-                &mut pending,
-                None,
-                cache.as_deref_mut(),
-            )?;
+            let (candidate, next) = rebuild.layout(&mut trial, &mut pending)?;
             let projected = next.initial_pose();
             if let Some(step) = &mut step {
                 step.trial = Some(decisions::snapshot(&projected, Some(&trial)));
