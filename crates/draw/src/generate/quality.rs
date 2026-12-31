@@ -218,13 +218,16 @@ pub(super) fn check_with(
     on_conflict: impl FnOnce(&Conflict, &crate::Pose),
 ) -> Result<(), &'static str> {
     let mut hit = Conflict::default();
+    check_pose(pose, &mut hit).inspect_err(|_| on_conflict(&hit, pose))
+}
+
+pub(super) fn check_pose(pose: &crate::Pose, hit: &mut Conflict) -> Result<(), &'static str> {
     check_group(
         pose,
         Camera::new(pose, POSTER_SIZE),
         pose.formation.playback(),
-        &mut hit,
+        hit,
     )
-    .inspect_err(|_| on_conflict(&hit, pose))
 }
 
 fn check_group(

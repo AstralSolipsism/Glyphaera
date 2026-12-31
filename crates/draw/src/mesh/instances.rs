@@ -290,8 +290,8 @@ fn projection_fades_engraving_then_structure_and_culls_edge_on_and_rear_seats() 
 #[test]
 fn automatic_imprints_replay_stars_on_their_off_center_rims() -> Result<()> {
     // Rail occupant, radial material and a leaf of the zigzag cluster.
-    for (seed, seat) in [(29, "start"), (9, "0"), (0, "node3")] {
-        let sample = crate::sample_for(seed, crate::Playback::Static)?;
+    for (seed, index, seat) in [(29, 0, "start"), (9, 2, "0"), (0, 3, "node3")] {
+        let sample = crate::select(seed, crate::Playback::Static, Some(index))?.winner;
         let pose = Formation::parse(&sample.config)?.initial_pose();
         let index = pose.formation.seat_index(seat).unwrap();
         let (_, local) = pose.instances.iter().find(|(i, _)| *i == index).unwrap();

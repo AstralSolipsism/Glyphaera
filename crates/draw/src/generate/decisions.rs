@@ -28,8 +28,10 @@ pub(super) struct Attempt {
     pub distribution: Option<&'static str>,
     choices: Vec<Choice>,
     pub initial: Option<Snapshot>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub placement: Vec<Value>,
     adjustments: Vec<Adjustment>,
-    fitted: Option<Snapshot>,
+    pub fitted: Option<Snapshot>,
     pub conflict: Option<Value>,
     pub pruned: Vec<Value>,
     pub rejection: Option<String>,
@@ -126,6 +128,7 @@ impl Attempt {
             .rev()
             .filter(|step| step.action != "keep_static")
             .find_map(|step| step.trial.as_ref())
+            .or(self.fitted.as_ref())
             .or(self.initial.as_ref())
             .cloned();
     }
@@ -184,7 +187,7 @@ pub(super) fn projection(pose: &Pose, swept: bool) -> Value {
             let size = Vec2::from(POSTER_SIZE.map(|n| n as f32));
             let q = mounted.clip(Vec3::ZERO);
             seats.push(json!({
-                "path": path, "instance": seat.instance.is_some(), "scale": seat.scale,
+                "path": path, "instance": seat.instance.is_some(), "scale": disc.radius,
                 "px": mounted.pixel_radius(size),
                 "center_px": [q.x * size.x / (2. * q.w), q.y * size.y / (2. * q.w)]
             }));

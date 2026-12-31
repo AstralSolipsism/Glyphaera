@@ -784,7 +784,7 @@ fn compose(
     k: &[u8; 32],
     playback: Playback,
     cluster: bool,
-    mut group: Option<(&mut layers::Frame, &mut [Option<Box<Composition>>])>,
+    mut group: Option<layers::Group<'_, '_>>,
 ) -> Result<(&'static str, Value)> {
     let count = cluster_count(k);
     let family = k[3] % 4;
@@ -865,9 +865,8 @@ fn compose(
         } else {
             0.16 + f32::from(c % 23) * 0.01
         };
-        let id = node_id(i);
-        let seat = if let Some((frame, plans)) = &mut group {
-            frame.place(&mut base, &id, at, axis, [radius; 2], &mut plans[i])?;
+        let seat = if let Some(group) = &mut group {
+            group.place(&mut base, i, at, axis, radius)?;
             let seat = &mut base["children"][i];
             seat["offset"][2] = json!(0.06);
             seat
@@ -882,7 +881,7 @@ fn compose(
             } else {
                 Some(subtree(i == 0, radius, [a, b, c])?)
             };
-            mount(&mut base, &id, at, radius, 0.06, child)
+            mount(&mut base, &node_id(i), at, radius, 0.06, child)
         };
         let sign = if a & 2 == 0 { 1. } else { -1. };
         seat["speed"] = (sign * (0.08 + f32::from(c) * 0.001)).into();

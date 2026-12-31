@@ -15,6 +15,23 @@ pub struct Inversion {
 }
 
 impl Inversion {
+    fn radius_squared_limit(apothem: f32, offset: f32) -> f32 {
+        (apothem - offset) * (1. - offset)
+    }
+
+    // Image radii scale with the square of the inversion radius. Use the same
+    // inscribed-hole bound as seeding, leaving room for rounded arc chords.
+    pub(super) fn expand(&mut self, hole: f32, sectors: usize, factor: f32) -> bool {
+        let apothem = hole * (std::f32::consts::PI / sectors as f32).cos();
+        let offset = Vec2::from(self.pole).length();
+        let limit = Self::radius_squared_limit(apothem, offset).sqrt() * (1. - COPLANAR);
+        if self.radius >= limit {
+            return false;
+        }
+        self.radius = (self.radius * factor.sqrt()).min(limit);
+        true
+    }
+
     pub(super) fn seeded(k: &[u8; 32], apothem: f32) -> Option<Self> {
         if k[31] & 1 == 0 {
             return None;
@@ -27,7 +44,7 @@ impl Inversion {
         };
         let pole = Vec2::from_angle(std::f32::consts::TAU * unit(30)) * offset;
         // Fit even the nearest point of the inscribed circle of the hole.
-        let limit = (apothem - offset) * (1. - offset);
+        let limit = Self::radius_squared_limit(apothem, offset);
         Some(Self {
             pole: pole.to_array(),
             radius: (limit * (0.76 + 0.22 * unit(28))).sqrt(),
