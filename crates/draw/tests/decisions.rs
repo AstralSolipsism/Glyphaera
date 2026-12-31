@@ -468,12 +468,27 @@ fn an_omitted_rim_can_grow_to_fit_a_required_arm() -> Result<()> {
     input["radial"]["rim"] = row["initial"]["plan"]["radial"]["rim"].clone();
     let locked = serde_json::from_value(input)?;
     let failed = one(Source::Plan(&locked, None), 15, 0);
+    assert_eq!(
+        failed["adjustments"][0]["boundaries"][0]["boundary"],
+        "locked_rim"
+    );
     assert!(
         failed["rejection"]
             .as_str()
             .unwrap()
             .contains("no room for requested layer at 2")
     );
+    Ok(())
+}
+
+#[test]
+fn an_unaffordable_arm_exhausts_the_omitted_rim_on_fallback() -> Result<()> {
+    let input = serde_json::from_value(shared_rim(0.55, "insert"))?;
+    let row = one(Source::Plan(&input, None), 0, 0);
+    assert!(row["planning"][0]["failure"].is_string());
+    assert!(row["rejection"].is_string());
+    let last = row["adjustments"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["boundaries"][0]["boundary"], "rim_limit");
     Ok(())
 }
 

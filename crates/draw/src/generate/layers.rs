@@ -421,27 +421,19 @@ impl Composition {
         &mut self,
         original: &mut Self,
         missing: &Shortfall<'_>,
-        automatic: bool,
+        bounds: Bounds,
         mut step: Option<&mut Adjustment>,
     ) -> Result<String, String> {
         let reason = missing.reason();
         // Leave one pixel for the perspective shift of the moving center.
         // Reproject after each adjustment, even at the geometric limit.
         let growth = (MIN_INSTANCE_RADIUS_PX + 1.) / missing.pixels;
-        if let Some(change) = self.expand(
-            original,
-            &missing.path,
-            growth,
-            if automatic {
-                Bounds::Automatic
-            } else {
-                Bounds::Explicit
-            },
-            step.as_deref_mut(),
-        ) {
+        if let Some(change) =
+            self.expand(original, &missing.path, growth, bounds, step.as_deref_mut())
+        {
             return Ok(format!("{reason}, try {change}"));
         }
-        if !automatic {
+        if bounds != Bounds::Automatic {
             return Err(reason);
         }
         // Discard unsuccessful geometry changes, retain every other seed draw.
@@ -950,11 +942,17 @@ pub(super) fn fit(
         }
         log.push("refit group mounts and bridge sockets".into());
     }
+    // Keep an omitted outer rim adjustable when falling back to the initial layout.
+    let bounds = if automatic {
+        Bounds::Automatic
+    } else {
+        bounds.unwrap_or(Bounds::Explicit)
+    };
     'fit: loop {
         if let Err(missing) = quality::readable(&pose, Camera::new(&pose, POSTER_SIZE)) {
             let source = original.get_or_insert_with(|| current.clone());
             let mut step = record.as_deref_mut().map(|r| r.request(&missing, "static"));
-            match current.adjust(source, &missing, automatic, step.as_deref_mut()) {
+            match current.adjust(source, &missing, bounds, step.as_deref_mut()) {
                 Ok(change) => log.push(change),
                 Err(reason) => {
                     if let Some(step) = step {
@@ -981,7 +979,8 @@ pub(super) fn fit(
             let mut step = record
                 .as_deref_mut()
                 .map(|r| r.request(&missing, "swept_38"));
-            let change = match trial.adjust(source, &missing, false, step.as_deref_mut()) {
+            let change = match trial.adjust(source, &missing, Bounds::Explicit, step.as_deref_mut())
+            {
                 Ok(change) => change,
                 Err(reason) => {
                     if let Some(step) = step {
