@@ -13,8 +13,9 @@ pub use show::Show;
 pub use generate::planar::{Planar, PlanarPlan};
 pub use generate::{
     Composition, DecisionLog, Editor, Emphasis, Exploration, Intent, Inversion, Ornament, Rating,
-    Region, Sample, Sector, Selection, Source, Structure, candidates, compare, dress, explore,
-    explore_with_log, generate, inspect, motions, sample, sample_for, select, studies, wireframes,
+    Region, Sample, Sector, Selection, Source, Spatial, Spine, Structure, candidates, compare,
+    dress, explore, explore_with_log, generate, inspect, motions, sample, sample_for, select,
+    studies, wireframes,
 };
 pub use geometry::{Bridge, Camera, GAUGE};
 pub use renderer::Renderer;

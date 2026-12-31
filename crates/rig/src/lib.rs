@@ -409,7 +409,9 @@ impl Formation {
             split,
             seconds: time,
             tilt: mix(data.tilt_deg).to_radians(),
-            yaw: YAW * (time * 0.31).sin(),
+            yaw: data
+                .yaw_deg
+                .map_or_else(|| YAW * (time * 0.31).sin(), f32::to_radians),
             arc: mix(data.arc_turns) * TAU,
             moon: light.dot(Vec4::new(0., 0.5, 0.75, 1.)).clamp(0., 1.),
             crests: crests.to_array(),

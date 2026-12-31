@@ -487,6 +487,27 @@ target/debug/native target/print --export-planar target/print/samples/planar/15-
 - 成品的 `center` 相对画布中心，向右、向上为正，和 `radius`、路径 `width` 一样以像素计。每层可用 `cover` 盖住底下的圆区，再画 `detail` 和 `drawing`。图内仍用单位圆局部坐标，复用 `Drawing` 的路径与区域语法，四值通道取首值。`behind` 引用本图的遮罩区域，`weave.with` 只能引用前序路径。去饰保留同一轮廓、遮盖、孔和交织顺序，去掉附加细纹、字带与印章。
 - 平面 `behind` 裁掉遮罩内的整幅笔画，孔比笔画窄时仍能透线。`gap` 按挂盘半径计，表示下穿线从交点向每侧退让的弧长。生成绳结时按交角调整退让量。生成与重放都会检查两侧圆头到上穿线的实际距离，预留两股线各自的半宽和合计 1 px 的抗锯齿边缘，放不下时报告对应图层和笔画。普通相交和相切无须留缝。
 
+### 原生静态 3D
+
+烘焙并构建原生程序后，在新目录生成一个转视批次和一份指定骨架，再从成品独立重放。
+
+```sh
+mkdir -p target/space
+cp target/glyphaera/atlas.* target/space/
+echo '{"yaw_deg":[0,38]}' > target/space/turn.json
+target/debug/native target/space --samples 2078000 16 --spatial target/space/turn.json --diagnostics
+echo '{"yaw_deg":[0,38],"spine":{"count":5,"sweep_deg":245,"rise":0.8,"apex":0.30,"incline_deg":-18}}' > target/space/helix.json
+target/debug/native target/space --samples 15 1 --spatial target/space/helix.json --variant 0 --diagnostics
+dir=target/space/samples/spatial/15-0
+cp target/space/atlas.* "$dir/"
+target/debug/native "$dir" --export
+```
+
+- `yaw_deg` 是标准 1344×960 机位的起止偏航角，各在 ±180° 内。`[38,38]` 只看一个固定角度。区间沿数值方向含两端、每步至多 1°，逐次检查裁切、遮挡、穿插、接圈梁和子阵的静止投影，不能保证采样点之间无冲突。首角写入静态 `formation.json`，转视只改观察角，不启动旋转或形变。
+- 省略 `spine` 由种子给出骨架。指定时，`count` 为 3 至 8 个外座，`sweep_deg` 为 120° 至 360° 的扫角，`rise` 为首尾轴向高差（±1.2），`apex` 为极点相对中面的高度（±0.6），长度以基环半径为单位。`incline_deg` 是基环倾角（±90°）。零高差整圈带正交套环，开弧为扇面，有高差时沿渐缩螺线排座。极点到中面基圆的斜边长取 0.85，极点越高，基圆越小。空间近邻决定盘径与连边，曲面法向和来梁决定挂盘与刻纹朝向。
+- `Source::Spatial(request).select` 沿用原号 0 至 127、前三个合格项和种子抽取规则。`--variant` 只验指定原号。输出在 `samples/spatial/<种子>`，指定原号时追加 `-<原号>`。换机位或骨架请另备目录。`spatial.json` 保存请求，`quality.json` 记录原号，`--diagnostics` 在 `decisions.json` 记录各次骨架、分配和拒绝位置。失败保留 `failure.txt`。
+- 同版图集与 `formation.json` 即可重放。用 `Spatial::inspect` 按给定机位复核已加载的静态阵，不重排或换号。`--spatial` 独立于 `--planar`、旧 `--static` 和 `--cast`。旧档省略 `yaw_deg` 时仍取原时钟机位。
+
 ### 独立静态法阵
 
 烘焙并构建原生程序后，以下命令在空目录中生成 30 号，保存后重新装包出图。批量复跑可将 `30 1` 换成 `0 100`。静态与四态请使用不同的输出目录。

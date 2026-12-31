@@ -14,7 +14,7 @@ pub use composition::{dress, motions, studies, wireframes};
 pub use decisions::DecisionLog;
 pub use diagnostics::{Rating, compare};
 pub use intent::{Exploration, Intent, Structure, explore, explore_with_log};
-pub use layers::{Composition, Editor, Inversion, Ornament, Region, Sector};
+pub use layers::{Composition, Editor, Inversion, Ornament, Region, Sector, Spatial, Spine};
 pub use quality::inspect;
 
 use crate::{Camera, Formation, POSTER_SIZE, Phase, Playback, Style, geometry::spiral, mesh};
@@ -84,6 +84,8 @@ impl Composition {
 #[serde(rename_all = "snake_case")]
 pub enum Source<'a> {
     Free(Playback),
+    /// A static frame grown in space for a requested camera interval.
+    Spatial(Spatial),
     Plan(&'a Composition, Option<Emphasis>),
     /// Query the unchanged free stream after fitting.
     Intent(Intent),
@@ -115,11 +117,16 @@ impl Source<'_> {
         variant: Option<usize>,
         mut log: Option<&mut DecisionLog>,
     ) -> Result<Selection<()>> {
-        if matches!(self, Self::Free(Playback::Lunar)) {
+        let unsupported = match self {
+            Self::Free(Playback::Lunar) => Some("cast requires static playback"),
+            Self::Spatial(_) => Some("spatial generation supports stills only"),
+            _ => None,
+        };
+        if let Some(reason) = unsupported {
             if let Some(log) = log {
                 log.reset(seed, self);
             }
-            anyhow::bail!("cast requires static playback");
+            anyhow::bail!(reason);
         }
         if let Some(index) = variant {
             return self.exact(seed, index, Build::Cast, log);
@@ -195,6 +202,9 @@ fn choose_with<T>(
         log.reset(seed, source);
     }
     let indices = variants(variant)?;
+    if let Source::Spatial(request) = source {
+        request.validate()?;
+    }
     let mut trials = Vec::new();
     let mut pool = Vec::new();
     let mut next = search(seed, indices, source, build);
@@ -298,15 +308,16 @@ fn search(
     source: Source,
     mut build: Build,
 ) -> impl FnMut(&mut Vec<&'static str>, Option<&mut DecisionLog>) -> Result<Option<Sample>> {
-    let (playback, requested, emphasis, theme) = match source {
-        Source::Plan(plan, emphasis) => (Playback::Static, Some(plan), emphasis, None),
+    let (playback, requested, emphasis, theme, spatial) = match source {
+        Source::Spatial(request) => (Playback::Static, None, None, None, Some(request)),
+        Source::Plan(plan, emphasis) => (Playback::Static, Some(plan), emphasis, None, None),
         Source::Intent(intent) | Source::DirectV1(intent) => {
-            (Playback::Static, None, None, intent.theme)
+            (Playback::Static, None, None, intent.theme, None)
         }
-        Source::Free(playback) => (playback, None, None, None),
+        Source::Free(playback) => (playback, None, None, None, None),
     };
     let exact = indices.len() == 1;
-    let automatic = playback == Playback::Static && requested.is_none();
+    let automatic = playback == Playback::Static && requested.is_none() && spatial.is_none();
     let mut keys = keys(seed, indices);
     // A cluster can use two unnamed rings and one child per seat in the key.
     // Resolve against the actual mounts both before and after fitting the outline.
@@ -341,7 +352,16 @@ fn search(
                 .filter(|plan| !matches!(plan, Composition::Cluster { .. }));
             let structured = layered.is_some();
             let mut cluster = matches!(layered, Some(Composition::Group { .. }));
-            let (distribution, mut layout, wire, shortage) = if let Some(plan) = layered {
+            let (distribution, mut layout, wire, shortage) = if let Some(request) = spatial {
+                let (name, layout) = request.construct(
+                    &key,
+                    &mut trace,
+                    &mut reservations,
+                    record.as_deref_mut(),
+                )?;
+                let wire = Formation::deserialize(&layout)?;
+                (name, layout, wire, None)
+            } else if let Some(plan) = layered {
                 if let Composition::Group { seats, .. } = plan
                     && seats.len() != cluster_count(&key)
                 {
@@ -441,7 +461,7 @@ fn search(
                 }
                 Err(FAILURE)
             } else {
-                quality::inspect_with(&wire, |hit, pose| {
+                quality::inspect_with(&wire, spatial, |hit, pose| {
                     if let Some(r) = &mut record {
                         r.conflict = Some(hit.describe(&layout, pose));
                     }
@@ -465,7 +485,7 @@ fn search(
                 Style::Frost
             });
             // Structured layers must survive export. Only optional detail may be pruned.
-            let mut wire = if structured {
+            let mut wire = if structured || spatial.is_some() {
                 wire
             } else {
                 simplify(&mut layout, wire, record.as_deref_mut())?
@@ -1105,7 +1125,8 @@ mod tests {
         let conflict = |layout: &Value, reason| {
             let wire = Formation::deserialize(layout).unwrap();
             let mut hit = Value::Null;
-            let result = quality::inspect_with(&wire, |c, pose| hit = c.describe(layout, pose));
+            let result =
+                quality::inspect_with(&wire, None, |c, pose| hit = c.describe(layout, pose));
             assert_eq!(result.err(), Some(reason));
             hit
         };

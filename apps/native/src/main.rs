@@ -205,10 +205,90 @@ fn variant(
     Ok(None)
 }
 
-const SAMPLES: &str = "--samples FIRST COUNT [--planar WIDTH HEIGHT [--composition FILE] [--variant INDEX] | [--static] [--cast | --composition FILE | --intent FILE | --direct-v1 FILE | --explore COUNT] [--variant INDEX] [--diagnostics]]";
+const SAMPLES: &str = "--samples FIRST COUNT [--spatial FILE [--variant INDEX] [--diagnostics] | --planar WIDTH HEIGHT [--composition FILE] [--variant INDEX] | [--static] [--cast | --composition FILE | --intent FILE | --direct-v1 FILE | --explore COUNT] [--variant INDEX] [--diagnostics]]";
 
 fn read_plan(path: &std::path::Path) -> Result<draw::Composition> {
     Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+}
+
+fn sample_args(
+    root: PathBuf,
+    mut args: std::iter::Peekable<impl Iterator<Item = std::ffi::OsString>>,
+) -> Result<()> {
+    let mut number = || -> Result<u64> {
+        let value = args
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("expected --samples FIRST COUNT"))?;
+        Ok(value.to_string_lossy().parse()?)
+    };
+    let first = number()?;
+    let count = number()?;
+    anyhow::ensure!(count > 0, "expected {SAMPLES}");
+    let last = first.checked_add(count - 1).context("seed overflow")?;
+    if args.next_if(|arg| arg == "--planar").is_some() {
+        let mut dimension = || -> Result<u32> {
+            Ok(args
+                .next()
+                .context("expected --planar WIDTH HEIGHT")?
+                .to_string_lossy()
+                .parse()?)
+        };
+        let size = [dimension()?, dimension()?];
+        let plan = if args.next_if(|arg| arg == "--composition").is_some() {
+            let path = args.next().context("expected --composition FILE")?;
+            Some(serde_json::from_slice(&std::fs::read(path)?)?)
+        } else {
+            None
+        };
+        let variant = variant(&mut args)?;
+        anyhow::ensure!(args.next().is_none(), "expected {SAMPLES}");
+        return pollster::block_on(native::planar_samples(
+            &root,
+            first..=last,
+            size,
+            variant,
+            plan.as_ref(),
+        ));
+    }
+    let spatial = args.next_if(|arg| arg == "--spatial").is_some();
+    let playback = if spatial || args.next_if(|arg| arg == "--static").is_some() {
+        Playback::Static
+    } else {
+        Playback::Lunar
+    };
+    let composition;
+    let mode = if spatial {
+        let path = args.next().context("expected --spatial FILE")?;
+        native::Sampling::Spatial(serde_json::from_slice(&std::fs::read(path)?)?)
+    } else if args.next_if(|arg| arg == "--cast").is_some() {
+        native::Sampling::Cast
+    } else if args.next_if(|arg| arg == "--composition").is_some() {
+        let path = args.next().context("expected --composition FILE")?;
+        composition = read_plan(path.as_ref())?;
+        native::Sampling::Composition(&composition)
+    } else if args.next_if(|arg| arg == "--intent").is_some() {
+        let path = args.next().context("expected --intent FILE")?;
+        native::Sampling::Intent(serde_json::from_slice(&std::fs::read(path)?)?)
+    } else if args.next_if(|arg| arg == "--direct-v1").is_some() {
+        let path = args.next().context("expected --direct-v1 FILE")?;
+        native::Sampling::DirectV1(serde_json::from_slice(&std::fs::read(path)?)?)
+    } else if args.next_if(|arg| arg == "--explore").is_some() {
+        let count = args.next().context("expected --explore COUNT")?;
+        native::Sampling::Explore(count.to_string_lossy().parse()?)
+    } else {
+        native::Sampling::Free
+    };
+    let variant = variant(&mut args)?;
+    let diagnostics = args.next_if(|arg| arg == "--diagnostics").is_some();
+    anyhow::ensure!(args.next().is_none(), "expected {SAMPLES}");
+    pollster::block_on(native::export_samples(
+        &root,
+        first..=last,
+        playback,
+        variant,
+        diagnostics,
+        mode,
+    ))
 }
 
 fn main() -> Result<()> {
@@ -224,78 +304,7 @@ fn main() -> Result<()> {
         Some("--frames") => pollster::block_on(native::export(&root, true)),
         Some("--replay") => pollster::block_on(native::replay_pack(&root)),
         Some("--wireframes") => pollster::block_on(native::wireframes(&root)),
-        Some("--samples") => {
-            let mut number = || -> Result<u64> {
-                let value = args
-                    .next()
-                    .ok_or_else(|| anyhow::anyhow!("expected --samples FIRST COUNT"))?;
-                Ok(value.to_string_lossy().parse()?)
-            };
-            let first = number()?;
-            let count = number()?;
-            anyhow::ensure!(count > 0, "expected {SAMPLES}");
-            let last = first.checked_add(count - 1).context("seed overflow")?;
-            if args.next_if(|arg| arg == "--planar").is_some() {
-                let mut dimension = || -> Result<u32> {
-                    Ok(args
-                        .next()
-                        .context("expected --planar WIDTH HEIGHT")?
-                        .to_string_lossy()
-                        .parse()?)
-                };
-                let size = [dimension()?, dimension()?];
-                let plan = if args.next_if(|arg| arg == "--composition").is_some() {
-                    let path = args.next().context("expected --composition FILE")?;
-                    Some(serde_json::from_slice(&std::fs::read(path)?)?)
-                } else {
-                    None
-                };
-                let variant = variant(&mut args)?;
-                anyhow::ensure!(args.next().is_none(), "expected {SAMPLES}");
-                return pollster::block_on(native::planar_samples(
-                    &root,
-                    first..=last,
-                    size,
-                    variant,
-                    plan.as_ref(),
-                ));
-            }
-            let playback = if args.next_if(|arg| arg == "--static").is_some() {
-                Playback::Static
-            } else {
-                Playback::Lunar
-            };
-            let composition;
-            let mode = if args.next_if(|arg| arg == "--cast").is_some() {
-                native::Sampling::Cast
-            } else if args.next_if(|arg| arg == "--composition").is_some() {
-                let path = args.next().context("expected --composition FILE")?;
-                composition = read_plan(path.as_ref())?;
-                native::Sampling::Composition(&composition)
-            } else if args.next_if(|arg| arg == "--intent").is_some() {
-                let path = args.next().context("expected --intent FILE")?;
-                native::Sampling::Intent(serde_json::from_slice(&std::fs::read(path)?)?)
-            } else if args.next_if(|arg| arg == "--direct-v1").is_some() {
-                let path = args.next().context("expected --direct-v1 FILE")?;
-                native::Sampling::DirectV1(serde_json::from_slice(&std::fs::read(path)?)?)
-            } else if args.next_if(|arg| arg == "--explore").is_some() {
-                let count = args.next().context("expected --explore COUNT")?;
-                native::Sampling::Explore(count.to_string_lossy().parse()?)
-            } else {
-                native::Sampling::Free
-            };
-            let variant = variant(&mut args)?;
-            let diagnostics = args.next_if(|arg| arg == "--diagnostics").is_some();
-            anyhow::ensure!(args.next().is_none(), "expected {SAMPLES}");
-            pollster::block_on(native::export_samples(
-                &root,
-                first..=last,
-                playback,
-                variant,
-                diagnostics,
-                mode,
-            ))
-        }
+        Some("--samples") => sample_args(root, args),
         Some("--edit") => {
             let seed = args
                 .next()
