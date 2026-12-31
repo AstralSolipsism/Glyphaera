@@ -131,6 +131,19 @@ fn directed_inputs_reserve_centers_on_the_original_variant_before_fitting() -> R
 }
 
 #[test]
+fn a_directed_second_level_gets_a_fit_before_a_budget_stop() {
+    let intent = serde_json::from_value(json!({"intricate":true})).unwrap();
+    let row = one(Source::DirectV1(intent), 2078002, 3);
+    let choice = at(&row["choices"], "2/north");
+    assert!(choice["budget_px"].as_f64().unwrap() < 48.);
+    assert_eq!(choice["source"], "reserved");
+    let kept = at(&row["final"]["projection"]["seats"], "2/north");
+    assert_eq!(kept["instance"], true);
+    assert!(kept["px"].as_f64().unwrap() >= 48.);
+    assert!(row["mismatch"].is_null());
+}
+
+#[test]
 fn same_variant_moves_the_beam_clear_without_losing_a_single_socket() -> Result<()> {
     let row = one(FREE, 2078006, 2);
     let sample = select(2078006, Playback::Static, Some(2))?.winner;

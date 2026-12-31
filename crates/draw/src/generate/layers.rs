@@ -1239,9 +1239,15 @@ impl Frame<'_> {
         let Some(trace) = &mut self.trace else {
             return (&[], None);
         };
-        if plan.is_some()
+        // The directed split's inner insert must reach the projection fit,
+        // just like its carrier. Seeded descendants may still stop here.
+        if let Some(binding) = plan.as_deref()
             && (self.pixels >= MIN_INSTANCE_RADIUS_PX
-                || (trace.direction.is_some() && !self.path.contains('/')))
+                || trace.direction.is_some_and(|intent| {
+                    !self.path.contains('/')
+                        || (intent.intricate == Some(true)
+                            && matches!(binding, Composition::Insert))
+                }))
         {
             return (&[], None);
         }
