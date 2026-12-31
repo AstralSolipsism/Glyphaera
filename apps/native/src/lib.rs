@@ -291,12 +291,12 @@ async fn print_renderer(root: &Path, size: [u32; 2]) -> Result<Renderer> {
     .await
 }
 
-fn print_pair(dir: &Path, renderer: &mut Renderer, print: &draw::Planar) -> Result<()> {
+fn print_pair(file: &Path, renderer: &mut Renderer, print: &draw::Planar) -> Result<()> {
     for (name, wire) in [("planar.png", false), ("wire.png", true)] {
         capture_with(renderer, print.size(), |r, view| {
             r.paint_planar(print, wire, view)
         })?
-        .save(dir.join(name))?;
+        .save(file.with_file_name(name))?;
     }
     Ok(())
 }
@@ -304,7 +304,7 @@ fn print_pair(dir: &Path, renderer: &mut Renderer, print: &draw::Planar) -> Resu
 pub async fn export_planar(root: &Path, file: &Path) -> Result<()> {
     let print = draw::Planar::parse(&fs::read(file)?)?;
     let mut renderer = print_renderer(root, print.size()).await?;
-    print_pair(file.parent().unwrap(), &mut renderer, &print)
+    print_pair(file, &mut renderer, &print)
 }
 
 pub async fn planar_samples(
@@ -340,11 +340,9 @@ pub async fn planar_samples(
             dir.join("quality.json"),
             serde_json::to_vec_pretty(&report)?,
         )?;
-        fs::write(
-            dir.join("planar.json"),
-            serde_json::to_vec_pretty(&pick.winner)?,
-        )?;
-        print_pair(&dir, &mut renderer, &pick.winner)?;
+        let file = dir.join("planar.json");
+        fs::write(&file, serde_json::to_vec_pretty(&pick.winner)?)?;
+        print_pair(&file, &mut renderer, &pick.winner)?;
     }
     check_batch(failed)
 }

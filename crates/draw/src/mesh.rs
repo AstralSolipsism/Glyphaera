@@ -516,7 +516,6 @@ impl Batch {
                 pen.dial(d, [PLATE, 0., 0., 0.]);
             }
             if !wire && let Some(detail) = &layer.detail {
-                pen.intensity = detail.intensity.unwrap_or(1.);
                 pen.drawing(
                     Disc {
                         radius: interior(d.radius, layer.drawing.border),
@@ -527,7 +526,6 @@ impl Batch {
                     false,
                 );
             }
-            pen.intensity = layer.drawing.intensity.unwrap_or(1.);
             pen.drawing(d, &layer.drawing, None, wire);
         }
         self.vertices.clear();
@@ -572,13 +570,7 @@ impl Batch {
                 pen.corona(d, 0.45 * pen.sweep + 2.6 * opening);
             }
             match motif {
-                Motif::Drawing(drawing) => {
-                    if !drawing.wireframe {
-                        pen.intensity = drawing.intensity.unwrap_or(1.);
-                    }
-                    pen.drawing(d, drawing, Some(pose), drawing.wireframe);
-                    pen.intensity = 1.;
-                }
+                Motif::Drawing(drawing) => pen.drawing(d, drawing, Some(pose), drawing.wireframe),
                 Motif::Spokes => pen.spokes(d),
                 Motif::Letters => pen.inscription(d, LETTERS, 12),
                 Motif::Slice(key) => pen.lace(d, &pen.sprites[key], 1., pose.crests[0]),

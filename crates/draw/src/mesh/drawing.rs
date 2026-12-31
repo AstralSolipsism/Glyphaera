@@ -1235,6 +1235,10 @@ impl Pen<'_> {
         pose: Option<&Pose>,
         wire: bool,
     ) {
+        // Intensity belongs to this drawing, never to wire or the next cover.
+        if !wire {
+            self.intensity = drawing.intensity.unwrap_or(1.);
+        }
         let sockets: Vec<_> = pose
             .into_iter()
             .flat_map(|p| p.sockets(d, drawing))
@@ -1440,16 +1444,17 @@ impl Pen<'_> {
         for socket in sockets {
             self.dial(socket, [super::PLATE, 0., 0., 0.]);
         }
+        self.intensity = 1.;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::{
-        Batch, INTAGLIO, RUNES, fixture_batch, fixture_pack as load, sprite_params,
+        Batch, INTAGLIO, PLATE, ROUND, RUNES, fixture_batch, fixture_pack as load, sprite_params,
     };
     use super::*;
-    use crate::{Camera, Composition, Emphasis, POSTER_SIZE};
+    use crate::{Camera, Composition, Emphasis, POSTER_SIZE, Planar};
     use rig::{Formation, Motif, Phase, Rig};
     use serde_json::{Value, json};
 
@@ -2751,6 +2756,84 @@ mod tests {
             });
             assert_eq!(crossings, vec![-x]);
         }
+    }
+
+    #[test]
+    fn planar_intensity_applies_only_to_the_current_drawing() -> anyhow::Result<()> {
+        let line = json!({"shape":{"fold":[[-1,0],[1,0]]},"scale":0.75,"width":4});
+        let print = Planar::parse(&serde_json::to_vec(&json!({
+            "size":[512,256],"index":0,"style":"frost","layers":[
+                {"address":"","center":[-112,0],"radius":96,"cover":false,
+                 "drawing":{"intensity":0.1,"paths":[line]}},
+                {"address":"next","center":[112,0],"radius":80,"cover":true,
+                 "detail":{"intensity":0.5,"paths":[line]},
+                 "drawing":{"paths":[line]}}
+            ]
+        }))?)?;
+        let mut batch = fixture_batch();
+        // Frost and wire both have unit blue before the drawing's intensity.
+        let mut ink = |wire| {
+            batch
+                .planar(&print, wire)
+                .chunks_exact(6)
+                .map(|q| (q[0].params[0], q[0].ink[2]))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ink(false),
+            [(ROUND, 0.1), (PLATE, 1.), (ROUND, 0.5), (ROUND, 1.)]
+        );
+        assert_eq!(ink(true), [(ROUND, 1.), (PLATE, 1.), (ROUND, 1.)]);
+        Ok(())
+    }
+
+    #[test]
+    fn planar_wire_keeps_each_child_cover_without_its_ornaments() -> anyhow::Result<()> {
+        // An open arc with a nested knot, engraved crescents and a script band.
+        let print = Planar::select(2078000, [1344, 960], Some(0), None)?.winner;
+        let mut batch = fixture_batch();
+        for wire in [false, true] {
+            let vertices = batch.planar(&print, wire);
+            let covers = vertices.iter().filter(|v| v.params[0] == PLATE).count();
+            assert_eq!(covers, 6 * (print.layers().len() - 1));
+            for kind in [TRACK, INTAGLIO, CARVED] {
+                assert_eq!(vertices.iter().any(|v| v.params[0] == kind), !wire);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn planar_wire_preserves_the_hole_and_underpass_in_pixels() -> anyhow::Result<()> {
+        let print = Planar::parse(&serde_json::to_vec(&json!({
+            "size":[512,256],"index":0,"style":"frost","layers":[
+                {"address":"","center":[0,0],"radius":96,"cover":false,"drawing":{
+                    "regions":[{"outer":{"radius":0.5},"cut":{"radius":0.25},"reverse":true}],
+                    "paths":[
+                        {"shape":{"fold":[[-1,0],[1,0]]},"scale":1,"width":5,"behind":[0]},
+                        {"shape":{"fold":[[0.75,-0.5],[0.75,0.5]]},"scale":1,"width":4,
+                         "weave":{"with":0,"gap":0.125}}
+                    ]
+                }}
+            ]
+        }))?)?;
+        let mut batch = fixture_batch();
+        for wire in [false, true] {
+            // The 48 px hole and the two outer ends survive the annular mask.
+            // The vertical crossing loses 12 px on either side.
+            let spans: Vec<_> = batch
+                .planar(&print, wire)
+                .chunks_exact(6)
+                .map(|q| q[0].params)
+                .filter(|p| p[0] == ROUND)
+                .map(|p| (p[1], 2. * p[2]))
+                .collect();
+            assert_eq!(
+                spans,
+                [(5., 48.), (5., 48.), (5., 48.), (4., 36.), (4., 36.)]
+            );
+        }
+        Ok(())
     }
 
     #[test]

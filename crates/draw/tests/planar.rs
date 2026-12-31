@@ -31,6 +31,7 @@ fn nested_rail_uses_the_inscribed_radius_without_side_view_refits() -> Result<()
     let sample = Planar::select(15, [1344, 960], Some(0), Some(&plan))?;
     let sheet = serde_json::to_value(sample.winner)?;
     let layers = sheet["layers"].as_array().unwrap();
+    assert!(layers[1..].iter().all(|layer| layer["cover"] == true));
     let rail = layers
         .iter()
         .find(|l| l["address"] == "north/north")
@@ -74,23 +75,26 @@ fn masks_and_crossings_are_local_to_the_saved_drawing() -> Result<()> {
     let cross = json!({"shape":{"fold":[[0.7,-0.6],[0.7,0.6]]},"scale":1,"width":3,"weave":{"with":0,"gap":0.06}});
     let drawing = json!({"paths":[line,cross],"regions":[{"outer":{"radius":0.56},
         "cut":{"radius":0.33},"reverse":true,"seals":["iris"]}]});
-    let mut print = json!({"size":[480,480],"index":0,"style":"frost","layers":[
-        {"address":"","center":[0,0],"radius":216,"cover":false,"drawing":drawing}
+    // Only the painted geometry fits here. A full cover would clip its rim.
+    let print = json!({"size":[480,480],"index":0,"style":"frost","layers":[
+        {"address":"","center":[0,0],"radius":240,"cover":false,"drawing":drawing}
     ]});
     Planar::parse(&serde_json::to_vec(&print)?)?;
     for (field, value) in [
-        ("/paths/0/width", json!(0)),
-        ("/paths/0/behind/0", json!(1)),
-        ("/paths/1/weave/with", json!(1)),
-        ("/paths/1/weave/gap", json!(0.001)),
-        ("/regions/0/seals/0", json!("wing")),
-        ("/paths/0/scale", json!(2)),
+        ("/cover", json!(true)),
+        ("/drawing/regions/0/outer/radius", json!(1.1)),
+        ("/drawing/regions/0/cut/radius", json!(0.5)),
+        ("/drawing/paths/0/width", json!(0)),
+        ("/drawing/paths/0/behind/0", json!(1)),
+        ("/drawing/paths/1/weave/with", json!(1)),
+        ("/drawing/paths/1/weave/gap", json!(0.001)),
+        ("/drawing/regions/0/seals/0", json!("wing")),
+        ("/drawing/paths/0/scale", json!(2)),
     ] {
-        let mut invalid = drawing.clone();
-        *invalid.pointer_mut(field).unwrap() = value;
-        print["layers"][0]["drawing"] = invalid;
+        let mut invalid = print.clone();
+        *invalid["layers"][0].pointer_mut(field).unwrap() = value;
         assert!(
-            Planar::parse(&serde_json::to_vec(&print)?).is_err(),
+            Planar::parse(&serde_json::to_vec(&invalid)?).is_err(),
             "{field}"
         );
     }
