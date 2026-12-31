@@ -82,6 +82,7 @@ fn first_conflict_names_the_real_insert_and_bridge() {
     let hit = &row["conflict"];
     assert_eq!(hit["path"], "");
     assert_eq!(hit["link_index"], 0);
+    assert_eq!(hit.get("branch"), Some(&Value::Null));
     assert_eq!(hit["link"]["from"], "node1");
     assert_eq!(hit["link"]["to"], "node2");
     assert_eq!(hit["seats"], json!(["node0/end"]));
@@ -89,6 +90,13 @@ fn first_conflict_names_the_real_insert_and_bridge() {
     assert!((distance - 0.412).abs() < 0.001);
     assert!(distance < hit["protected_fraction"].as_f64().unwrap());
     assert!(hit.get("projection").is_none() && hit.get("phase").is_none());
+    // A spur starting inside node1 hits that plate before the trunk is screened.
+    let mut plan = row["initial"]["plan"].clone();
+    plan["group"]["links"][0]["route"]["beam"] = json!({"branches":[{"at":0.01,"to":"node3"}]});
+    let plan = serde_json::from_value(plan).unwrap();
+    let spur = one(Source::Plan(&plan, None), 2078006, 2);
+    assert_eq!(spur["conflict"]["branch"], 0);
+    assert_eq!(spur["conflict"]["seats"], json!(["node1"]));
     // During closure the bridge and the obstructed plate are at different depths.
     let folded = one(Source::Free(Playback::Lunar), 1, 6);
     let hit = &folded["conflict"];
@@ -96,6 +104,7 @@ fn first_conflict_names_the_real_insert_and_bridge() {
     assert!((hit["distance_in_radii"].as_f64().unwrap() - 0.6796).abs() < 0.001);
     let rejected = one(FREE, 2078007, 3);
     assert_eq!(rejected["rejection"], "occluded socket beam");
+    assert_eq!(rejected["conflict"]["link_index"], 1);
     assert_eq!(rejected["conflict"]["seats"], json!(["node0"]));
     assert_eq!(rejected["adjustments"].as_array().unwrap().len(), 2);
 }
@@ -120,6 +129,8 @@ fn withdrawn_choices_survive_and_replaying_the_input_cannot_silently_drop_them()
     assert_eq!(step["boundaries"][0]["boundary"], "inherited");
     assert_eq!(step["boundaries"][1]["boundary"], "locked_tip");
     assert_eq!(step["removed"]["inherit"]["south"]["etch"]["budget"], 12);
+    assert_eq!(row["fitted"], step["trial"]);
+    assert_eq!(row["fitted"]["projection"], row["final"]["projection"]);
     assert_eq!(
         at(&row["choices"], "north/south/south")["withdrawn_by"],
         "north/south"
@@ -153,8 +164,21 @@ fn recovered_tip_and_late_pruning_have_separate_histories() -> Result<()> {
     let steps = &recovered["adjustments"];
     assert!((radius(&recovered["initial"]["projection"]) - 46.23).abs() < 0.01);
     assert!((radius(&steps[0]["trial"]["projection"]) - 48.99).abs() < 0.01);
-    assert!((radius(&steps[1]["swept_trial"]) - 44.12).abs() < 0.01);
-    assert!((radius(&steps[2]["swept_trial"]) - 52.24).abs() < 0.01);
+    for (step, px, x, y) in [
+        (&steps[1], 44.12, 172.72, 51.75),
+        (&steps[2], 52.24, 71.72, 102.33),
+    ] {
+        let sweep = &step["swept_trial"];
+        let center = &at(&sweep["seats"], "north/north")["center_px"];
+        assert!((radius(sweep) - px).abs() < 0.01);
+        assert!((center[0].as_f64().unwrap() - x).abs() < 0.01);
+        assert!((center[1].as_f64().unwrap() - y).abs() < 0.01);
+    }
+    assert_eq!(recovered["fitted"], steps[2]["trial"]);
+    assert_eq!(
+        recovered["fitted"]["projection"],
+        recovered["final"]["projection"]
+    );
     assert!((radius(&recovered["final"]["projection"]) - 61.46).abs() < 0.01);
     let moving = one(Source::Free(Playback::Lunar), 91, 0);
     assert_eq!(moving["rejection"], "clipped seat");

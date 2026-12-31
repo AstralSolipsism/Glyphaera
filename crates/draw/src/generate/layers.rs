@@ -756,12 +756,12 @@ pub(super) fn fit(
         reservations,
         record.as_deref_mut(),
     )?;
+    let mut pose = wire.initial_pose();
     if let Some(r) = &mut record {
-        r.initial = Some(decisions::snapshot(&wire.initial_pose(), Some(current)));
+        r.initial = Some(decisions::snapshot(&pose, Some(current)));
     }
     let log = &mut trace.adjustments;
     'fit: loop {
-        let mut pose = wire.initial_pose();
         if let Err(missing) = quality::readable(&pose, Camera::new(&pose, POSTER_SIZE)) {
             let source = original.get_or_insert_with(|| current.clone());
             let mut step = record.as_deref_mut().map(|r| r.request(&missing, "static"));
@@ -775,16 +775,18 @@ pub(super) fn fit(
                 }
             }
             (_, layout, wire) = static_layout(key, current, None, reservations, None)?;
+            pose = wire.initial_pose();
             if let Some(step) = step {
-                step.trial = Some(decisions::snapshot(&wire.initial_pose(), Some(current)));
+                step.trial = Some(decisions::snapshot(&pose, Some(current)));
             }
             continue;
         }
 
         // Never spend a seat or a candidate on side-view headroom. Trial
         // changes use the same tree and must preserve the other branches.
-        pose.yaw = quality::SIDE_YAW;
-        for missing in demands(&pose, None) {
+        let mut side = pose;
+        side.yaw = quality::SIDE_YAW;
+        for missing in demands(&side, None) {
             let source = original.get_or_insert_with(|| current.clone());
             let mut trial = current.clone();
             let mut step = record
@@ -809,19 +811,22 @@ pub(super) fn fit(
             if let Some(step) = &mut step {
                 step.trial = Some(decisions::snapshot(&projected, Some(&trial)));
             }
-            if let Err(reason) = clearance(
+            pose = match clearance(
                 projected,
-                &pose,
+                &side,
                 &missing,
                 step.as_deref_mut().map(|s| (&candidate, s)),
             ) {
-                if let Some(step) = step {
-                    step.action = "keep_static";
-                    step.reason = Some(reason.clone());
+                Ok(accepted) => accepted,
+                Err(reason) => {
+                    if let Some(step) = step {
+                        step.action = "keep_static";
+                        step.reason = Some(reason.clone());
+                    }
+                    log.push(format!("38°: {change}, {reason}, keep static"));
+                    continue;
                 }
-                log.push(format!("38°: {change}, {reason}, keep static"));
-                continue;
-            }
+            };
             log.push(format!("38°: {change}"));
             *reservations = pending;
             *current = trial;
@@ -830,7 +835,7 @@ pub(super) fn fit(
             continue 'fit;
         }
         if let Some(r) = record {
-            r.fitted = Some(decisions::snapshot(&wire.initial_pose(), Some(current)));
+            r.fitted();
         }
         return Ok((name, layout, wire, None));
     }
@@ -865,7 +870,7 @@ fn clearance(
     rest: &Pose,
     request: &Shortfall<'_>,
     mut record: Option<(&Value, &mut Adjustment)>,
-) -> Result<(), String> {
+) -> Result<Pose, String> {
     quality::readable(&pose, Camera::new(&pose, POSTER_SIZE)).map_err(|m| m.reason())?;
     let mut report = |hit: &quality::Conflict, view: &Pose| {
         if let Some((layout, step)) = &mut record {
@@ -873,6 +878,7 @@ fn clearance(
         }
     };
     quality::check_with(&pose, &mut report)?;
+    let yaw = pose.yaw;
     pose.yaw = quality::SIDE_YAW;
     quality::check_with(&pose, report)?;
     if let Some((_, step)) = record {
@@ -890,7 +896,8 @@ fn clearance(
     }) {
         return Err("no projection gain".into());
     }
-    Ok(())
+    pose.yaw = yaw;
+    Ok(pose)
 }
 
 fn hub_score(n: usize, hub: f32, angle: f32) -> Value {

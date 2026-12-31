@@ -196,14 +196,14 @@ fn detail<'a>(pose: &'a crate::Pose, camera: Camera, view: View<'_>) -> Result<(
 pub(super) struct Conflict {
     pub parents: Vec<usize>,
     pub seats: Vec<(usize, Option<usize>)>,
-    pub bridge: Option<BridgeCursor>,
+    pub bridge: Option<BridgeFailure>,
     pub relation: Option<usize>,
     pub stroke: Option<[usize; 2]>,
     pub distance: Option<f32>,
 }
 
-#[derive(Default)]
-pub(super) struct BridgeCursor {
+pub(super) struct BridgeFailure {
+    reason: &'static str,
     pub index: usize,
     pub branch: Option<usize>,
     blocker: Option<usize>,
@@ -382,8 +382,7 @@ fn screen(
         }
     }
 
-    let mut bridge = BridgeCursor::default();
-    visit_bridges(pose, cam, &mut bridge, |point, sockets| {
+    visit_bridges(pose, cam, |point, sockets| {
         let q = cam.clip(point);
         if q.x.abs().max(q.y.abs()) >= q.w {
             return Err("clipped bridge");
@@ -401,24 +400,31 @@ fn screen(
         }
         Ok(())
     })
-    .inspect_err(|_| {
+    .map_err(|bridge| {
         if let Some(i) = bridge.blocker {
             hit.seats.push((i, None));
         }
+        let reason = bridge.reason;
         hit.bridge = Some(bridge);
+        reason
     })
 }
 
 pub(super) fn visit_bridges(
     pose: &crate::Pose,
     cam: Camera,
-    cursor: &mut BridgeCursor,
-    mut clear: impl FnMut(Vec3, &[Option<usize>]) -> Result<(), &'static str>,
-) -> Result<(), &'static str> {
+    mut visit: impl FnMut(Vec3, &[Option<usize>]) -> Result<(), &'static str>,
+) -> Result<(), BridgeFailure> {
     for (index, ((link, route), (seats, mut waypoints))) in
         pose.routes().zip(pose.formation.link_anchors()).enumerate()
     {
-        cursor.index = index;
+        let failure = |reason| BridgeFailure {
+            reason,
+            index,
+            branch: None,
+            blocker: None,
+        };
+        let mut clear = |p, sockets: &[Option<usize>]| visit(p, sockets).map_err(failure);
         let required = matches!(
             route,
             Route::Beam {
@@ -428,7 +434,7 @@ pub(super) fn visit_bridges(
         );
         if link.weight == 0. {
             if required {
-                return Err("missing socket beam");
+                return Err(failure("missing socket beam"));
             }
             continue;
         }
@@ -453,13 +459,16 @@ pub(super) fn visit_bridges(
                 // Only the spur's own target is a socket. Its root must
                 // clear both end plates, and the trunk must clear the target.
                 for (i, (branch, target)) in branches.into_iter().zip(waypoints).enumerate() {
-                    cursor.branch = Some(i);
                     let root = link.start.center.lerp(link.end.center, branch.at);
                     for t in crate::geometry::rail_steps() {
-                        clear(root.lerp(branch.to.center, t), &[target])?;
+                        clear(root.lerp(branch.to.center, t), &[target]).map_err(|err| {
+                            BridgeFailure {
+                                branch: Some(i),
+                                ..err
+                            }
+                        })?;
                     }
                 }
-                cursor.branch = None;
                 // Center-to-center beams and physical sockets intentionally
                 // enter the attached plates. Rim-trimmed beams stop outside.
                 let sockets = if rim == rig::Rim::Trim(true) {
@@ -475,7 +484,7 @@ pub(super) fn visit_bridges(
                         };
                         let axis = screen(link.end.center) - screen(link.start.center);
                         if (screen(b) - screen(a)).dot(axis) <= 0. {
-                            return Err("reversed socket beam");
+                            return Err(failure("reversed socket beam"));
                         }
                         let seats = &pose.satellites[pose.formation.chains().count()..];
                         for (i, (child, &plate)) in
@@ -484,8 +493,10 @@ pub(super) fn visit_bridges(
                             if let Some(bore) = child.face.bore()
                                 && cam.covers(plate, bore, a.midpoint(b))
                             {
-                                cursor.blocker = Some(i);
-                                return Err("occluded socket beam");
+                                return Err(BridgeFailure {
+                                    blocker: Some(i),
+                                    ..failure("occluded socket beam")
+                                });
                             }
                         }
                     }
@@ -497,7 +508,7 @@ pub(super) fn visit_bridges(
                         clear(p - side, &sockets)?;
                     }
                 } else if required {
-                    return Err("missing socket beam");
+                    return Err(failure("missing socket beam"));
                 }
             }
             Route::Arc { via, .. } => {

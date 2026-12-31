@@ -86,15 +86,10 @@ fn fit(score: &Formation, key: u8) -> Option<Value> {
         .iter()
         .map(|disc| (disc.center.truncate(), disc.radius + 0.025))
         .collect();
-    quality::visit_bridges(
-        &pose,
-        Camera::new(&pose, POSTER_SIZE),
-        &mut Default::default(),
-        |point, _| {
-            obstacles.push((point.truncate(), 0.035));
-            Ok(())
-        },
-    )
+    quality::visit_bridges(&pose, Camera::new(&pose, POSTER_SIZE), |point, _| {
+        obstacles.push((point.truncate(), 0.035));
+        Ok(())
+    })
     .ok()?;
     let mut blocked: Vec<_> = obstacles
         .iter()

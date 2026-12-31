@@ -5,9 +5,10 @@ use super::{
     quality::{Conflict, Shortfall},
 };
 use crate::{Camera, POSTER_SIZE, Pose, mesh::MIN_INSTANCE_RADIUS_PX};
-use bevy::math::Vec2;
+use bevy::math::{Vec2, Vec3};
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 /// Serialize even after a failed selection to retain the rejected attempts.
 #[derive(Default, Serialize)]
@@ -26,9 +27,9 @@ pub(super) struct Attempt {
     pub origin: &'static str,
     pub distribution: Option<&'static str>,
     choices: Vec<Choice>,
-    pub initial: Option<Value>,
+    pub initial: Option<Snapshot>,
     adjustments: Vec<Adjustment>,
-    pub fitted: Option<Value>,
+    fitted: Option<Snapshot>,
     pub conflict: Option<Value>,
     pub pruned: Vec<Value>,
     pub rejection: Option<String>,
@@ -118,6 +119,17 @@ impl Attempt {
         self.rejection = Some(reason);
     }
 
+    pub(super) fn fitted(&mut self) {
+        self.fitted = self
+            .adjustments
+            .iter()
+            .rev()
+            .filter(|step| step.action != "keep_static")
+            .find_map(|step| step.trial.as_ref())
+            .or(self.initial.as_ref())
+            .cloned();
+    }
+
     pub(super) fn observe(&mut self, adjustments: &[String], regions: &[Region]) {
         adjustments.clone_into(&mut self.changes);
         self.ink.extend(
@@ -170,7 +182,7 @@ pub(super) fn projection(pose: &Pose, swept: bool) -> Value {
             };
             let path = child_path(parent, &seat.id);
             let size = Vec2::from(POSTER_SIZE.map(|n| n as f32));
-            let q = camera.clip(disc.center);
+            let q = mounted.clip(Vec3::ZERO);
             seats.push(json!({
                 "path": path, "instance": seat.instance.is_some(), "scale": seat.scale,
                 "px": mounted.pixel_radius(size),
@@ -186,8 +198,20 @@ pub(super) fn projection(pose: &Pose, swept: bool) -> Value {
     json!({"yaw":pose.yaw,"seats":seats})
 }
 
-pub(super) fn snapshot(pose: &Pose, plan: Option<&Composition>) -> Value {
-    json!({"plan": plan, "projection": projection(pose, false)})
+// The fitted stage shares the accepted plan and projection, even after failed trials.
+#[derive(Clone)]
+pub(super) struct Snapshot(Arc<Value>);
+
+impl Serialize for Snapshot {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+pub(super) fn snapshot(pose: &Pose, plan: Option<&Composition>) -> Snapshot {
+    Snapshot(Arc::new(
+        json!({"plan": plan, "projection": projection(pose, false)}),
+    ))
 }
 
 #[derive(Serialize)]
@@ -199,7 +223,7 @@ pub(super) struct Adjustment {
     pub boundaries: Vec<Value>,
     pub action: &'static str,
     pub removed: Option<Box<Composition>>,
-    pub trial: Option<Value>,
+    pub trial: Option<Snapshot>,
     pub swept_trial: Option<Value>,
     pub conflict: Option<Value>,
     pub reason: Option<String>,
