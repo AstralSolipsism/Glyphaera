@@ -542,6 +542,29 @@ target/debug/native target/space --show --spatial "$s/spatial.json" "$s/formatio
 - **卸下形态**时调用 `clear_forms()?`。原构图能单独自转时，卸图后沿用当前相位。若单独自转会越界或遮挡，调用返回错误，保留原图、目标、在途动作和自转相位。要一并停用两者，可先 `set_rotation(None)?` 再卸图。
 - **适配范围**只检查从初态可达的动作。自动图遇到裁切或遮挡时，仅对关联区域或挂点最多减半三次，仍冲突则保留原位。无可动分支时返回错误。显式图原样检查，失败保留原播放。中途改向继承当前速度，按实际曲线和自转相位复检。路径至少分 24 段，自转加密采样最多取一周期的采样数，偏航步长至多 1°。采样间仍可能有短暂冲突。
 
+### 展开与收束实验
+
+原生示例 `unfold` 读取两份独立成品。先烘焙图集，在空的出样目录按同一原号取回七瓣绳结与七座冠环。
+
+```sh
+cargo run --locked -p bake
+cargo build --locked --release -p native --bin native --example unfold
+dir=target/glyphaera
+echo '{"yaw_deg":[0,38]}' > "$dir/turn.json"
+target/release/native "$dir" --samples 2078010 1 --planar 1344 960 --variant 2
+target/release/native "$dir" --samples 2078010 1 --spatial "$dir/turn.json" --variant 2
+p="$dir/samples/planar/2078010-2/planar.json"
+s="$dir/samples/spatial/2078010-2"
+show=apps/native/examples/unfold.json
+target/release/examples/unfold "$p" "$s" "$show" 14 frames 2>target/poses.jsonl |
+  ffmpeg -f rawvideo -pixel_format rgba -video_size 1344x960 -framerate 24 -i - -pix_fmt yuv420p target/unfold.mp4
+```
+
+- 最后两项为整秒时长和模式。`trace` 只输出逐帧记录，`frames` 同时向标准输出写每秒 24 帧的 RGBA，`live` 按实际经过时间采样，编码时须按记录中的 `t` 定时。三者均用原生渲染器准备图层。记录在标准错误流中，含展开量 `u`、偏航角、图层与座位、三维位姿及以左上角为原点的归一化屏幕位置。
+- 改示例里的 `after_ms` 可复验中途改向。每段用时两秒。`space` 和 `side` 对应空间请求的首末角，`print` 回到原图。示例在 11.5 秒处改向，继承当时的速度。每次改向先沿实际曲线分 48 步检查空间连接、遮挡和相交，失败保留原动作。离散检查不能排除步间冲突。
+- 实验只配对居中、1344×960、单层级的平面区域与基环直挂座。中心对极点，其余在基环局部坐标内取方向最接近的区域。对应必须一一成立。数量不符、嵌套、方向重合或路径冲突会报告失败。可在模式后追加 JSON 文件，按 `formation.json` 的 `children` 顺序给出图层地址。例如 `2092402/3` 的螺线需指定 `["eye","0","1","2","3","4","5","6"]`。
+- 平面轮廓随基环，交织缺口保留在原笔画上。两端各自拟合的 `rise` 姿态提供盘心路径的两个控制点。区域脱离原轮廓，纹样随盘移动并向盘心收拢，接梁按运动中的盘缘重算。经圈、接梁和子阵取自空间档。返回依赖原始图层和对应关系，单靠空间档无法推回交织和留白。此实验不参与任一维度的选号或存档。
+
 ### 独立静态法阵
 
 烘焙并构建原生程序后，以下命令在空目录中生成 30 号，保存后重新装包出图。批量复跑可将 `30 1` 换成 `0 100`。静态与四态请使用不同的输出目录。

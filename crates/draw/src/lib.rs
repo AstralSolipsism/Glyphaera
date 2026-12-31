@@ -18,6 +18,7 @@ pub use generate::{
     studies, wireframes,
 };
 pub use geometry::{Bridge, Camera, GAUGE};
+pub use mesh::Unfold;
 pub use renderer::Renderer;
 pub use rig::Style;
 pub type Formation = rig::Formation;

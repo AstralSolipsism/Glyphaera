@@ -10,6 +10,8 @@ mod drawing;
 mod instances;
 mod lights;
 mod ornaments;
+mod unfold;
+pub use unfold::Unfold;
 #[cfg(test)]
 mod routes;
 #[cfg(test)]
@@ -518,6 +520,11 @@ impl Batch {
     }
 
     pub fn planar(&mut self, asset: &crate::Planar, wire: bool) -> &[Vertex] {
+        self.print_layers(asset, wire, |_| {});
+        &self.vertices
+    }
+
+    fn print_layers(&mut self, asset: &crate::Planar, wire: bool, mut end: impl FnMut(usize)) {
         // One paint list, in document order. No spatial partitions or depth sort.
         self.planes.clear();
         self.layers.resize_with(1, Vec::new);
@@ -551,16 +558,20 @@ impl Batch {
                 );
             }
             pen.drawing(d, &layer.drawing, None, wire);
+            end(pen.layers[0].len());
         }
         self.vertices.clear();
         self.vertices.append(&mut self.layers[0]);
-        &self.vertices
     }
 
     pub fn build(&mut self, pose: &Pose, size: [u32; 2]) -> &[Vertex] {
         for view in self.views(pose, size) {
             self.paint(view, size);
         }
+        self.finish()
+    }
+
+    fn finish(&mut self) -> &[Vertex] {
         self.vertices.clear();
         for layer in &mut self.layers {
             self.vertices.append(layer);
