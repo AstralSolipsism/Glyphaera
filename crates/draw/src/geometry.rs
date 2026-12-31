@@ -209,6 +209,14 @@ pub struct Camera {
 }
 
 impl Camera {
+    // Pixel coordinates relative to the centre of a 2D target. No view or lens.
+    pub(crate) fn pixels(size: [u32; 2]) -> Self {
+        let scale = 2. / Vec2::from(size.map(|n| n as f32));
+        Self {
+            projection: Mat4::from_scale(scale.extend(1.)),
+        }
+    }
+
     pub fn new(pose: &Pose, [width, height]: [u32; 2]) -> Self {
         let turn = Quat::from_rotation_y(pose.yaw) * Quat::from_rotation_x(pose.tilt);
         let aspect = width as f32 / height as f32;

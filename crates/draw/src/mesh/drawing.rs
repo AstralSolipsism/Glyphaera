@@ -1,7 +1,7 @@
 mod ink;
 pub(crate) use ink::Ink;
 
-use super::{Parent, Pen, detail_weight, fade_in, polar};
+use super::{Corner, Parent, Pen, Splitter, detail_weight, fade_in, polar};
 use bevy::math::{Vec2, Vec4, Vec4Swizzles};
 use rig::{Circle, Disc, Drawing, Path, Pose, Shape};
 use std::f32::consts::{PI, TAU};
@@ -11,6 +11,15 @@ const REVERSE: f32 = 22.;
 const CARVED: f32 = 23.;
 const TRACK: f32 = 24.;
 pub(crate) const BORDER_SCALE: f32 = 0.8;
+
+pub(crate) fn interior(radius: f32, border: bool) -> f32 {
+    if border {
+        radius * BORDER_SCALE
+    } else {
+        radius
+    }
+}
+
 // Full script height and clearance through the longest graduation.
 const RIM_HEIGHT: f32 = 0.062;
 const RIM_MARGIN: f32 = 2.2;
@@ -22,6 +31,28 @@ const LOBE_STEPS: usize = 48;
 const BORDER_SLOT: f32 = 0.125;
 pub(crate) const MIN_SEAL_PX: f32 = 8.;
 
+// Only animated drawings sample channels and a clock. A printed drawing
+// takes its authored values directly, with no scene or pose to construct.
+#[derive(Clone, Copy)]
+struct Input<'a>(Option<&'a Pose>);
+
+impl<'a> From<&'a Pose> for Input<'a> {
+    fn from(pose: &'a Pose) -> Self {
+        Self(Some(pose))
+    }
+}
+
+impl Input<'_> {
+    fn radius(self, values: [f32; 4]) -> f32 {
+        self.0.map_or(values[0], |pose| pose.radius(values))
+    }
+
+    fn value(self, values: [f32; 4]) -> f32 {
+        self.0
+            .map_or(values[0], |pose| pose.layout.dot(values.into()))
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Disk {
     center: Vec2,
@@ -29,11 +60,11 @@ struct Disk {
 }
 
 impl Disk {
-    fn sample(c: &Circle, pose: &Pose) -> Self {
-        let mix = |v: [f32; 4]| pose.layout.dot(v.into());
+    fn sample<'a>(c: &Circle, input: impl Into<Input<'a>>) -> Self {
+        let input = input.into();
         Self {
-            center: Vec2::new(mix(c.x), mix(c.y)),
-            radius: pose.radius(c.radius),
+            center: Vec2::new(input.value(c.x), input.value(c.y)),
+            radius: input.radius(c.radius),
         }
     }
 
@@ -60,6 +91,72 @@ struct Area {
     cut: Option<Disk>,
 }
 
+// Clip the full planar stroke, including its round joins. Each disc is
+// bounded by chords with at most a quarter pixel of sag under its rim.
+pub(super) struct Mask {
+    outer: Vec<Vec4>,
+    hole: Option<Vec<Vec4>>,
+}
+
+impl Mask {
+    fn new(area: Area, d: Disc, size: Vec2) -> Self {
+        let planes = |disk: Disk| {
+            let r = disk.radius * d.radius;
+            let center = d.point(disk.center * d.radius).truncate();
+            // A larger cutting disc can reach the mask only on its near arc.
+            // Bound the tessellation by the visible disc, even for a huge cut.
+            let (angle, half) = if disk.radius > area.outer.radius {
+                (
+                    (area.outer.center - disk.center).to_angle(),
+                    (area.outer.radius / disk.radius).asin(),
+                )
+            } else {
+                (0., PI)
+            };
+            let n = (PI * (2. * r.min(area.outer.radius * d.radius)).sqrt())
+                .ceil()
+                .max(3.);
+            let offset = r * (half / n).cos();
+            (0..n as usize)
+                .map(|i| {
+                    let normal = Vec2::from_angle(angle + half * ((2 * i + 1) as f32 / n - 1.));
+                    (normal * size * 0.5)
+                        .extend(0.)
+                        .extend(-normal.dot(center) - offset)
+                })
+                .collect()
+        };
+        Self {
+            outer: planes(area.outer),
+            hole: area.cut.map(planes),
+        }
+    }
+
+    pub(super) fn clip(face: [Corner; 4], masks: &[Self], mut paint: impl FnMut(&[Corner])) {
+        if masks.is_empty() {
+            return paint(&face);
+        }
+        let mut pieces = vec![face.to_vec()];
+        let mut next = Vec::new();
+        let mut split = Splitter::default();
+        for mask in masks {
+            for piece in pieces.drain(..) {
+                // Keep the outside. Of the interior, only the bore survives.
+                let inside = split.intersect(piece, &mask.outer, |p| next.push(p.to_vec()));
+                if let (Some(inside), Some(hole)) = (inside, &mask.hole)
+                    && let Some(bore) = split.intersect(inside, hole, |_| {})
+                {
+                    next.push(bore);
+                }
+            }
+            std::mem::swap(&mut pieces, &mut next);
+        }
+        for piece in pieces {
+            paint(&piece);
+        }
+    }
+}
+
 impl Area {
     fn masks(path: &Path, areas: &[Self], holes: &[Self]) -> Vec<Self> {
         path.behind
@@ -69,10 +166,11 @@ impl Area {
             .collect()
     }
 
-    fn sample(region: &rig::Region, pose: &Pose) -> Self {
+    fn sample<'a>(region: &rig::Region, input: impl Into<Input<'a>>) -> Self {
+        let input = input.into();
         Self {
-            outer: Disk::sample(&region.outer, pose),
-            cut: region.cut.as_ref().map(|c| Disk::sample(c, pose)),
+            outer: Disk::sample(&region.outer, input),
+            cut: region.cut.as_ref().map(|c| Disk::sample(c, input)),
         }
     }
 
@@ -114,6 +212,102 @@ impl Area {
     }
 }
 
+// Inspect the actual 2D chords, not a projected bounding sphere. Nothing
+// here checks the distance between independent paths or stacked layers.
+pub(crate) fn validate_planar(
+    drawing: &Drawing,
+    radius: f32,
+    center: Vec2,
+    half: Vec2,
+) -> anyhow::Result<()> {
+    use anyhow::ensure;
+    drawing.validate()?;
+    super::validate_drawing(drawing)?;
+    ensure!(
+        drawing.sockets.is_empty() && !drawing.wireframe,
+        "expected planar ink"
+    );
+    if drawing.border {
+        ensure!(
+            radius + 1. <= (half - center.abs()).min_element(),
+            "clipped border"
+        );
+    }
+    let pixels = interior(radius, drawing.border);
+    let fits = |p: Vec2, pad: f32| {
+        ((center + p * pixels).abs() + Vec2::splat(pad))
+            .cmple(half)
+            .all()
+    };
+    for region in &drawing.regions {
+        let area = Area::sample(region, Input(None));
+        ensure!(
+            fits(area.outer.center, area.outer.radius * pixels + 1.),
+            "clipped region"
+        );
+        let seats = area.seats(region.seals.len());
+        ensure!(
+            seats.len() == region.seals.len()
+                && seats.iter().all(|s| s.radius * pixels > MIN_SEAL_PX),
+            "seal does not fit region"
+        );
+    }
+    let mut strokes: Vec<Stroke> = Vec::with_capacity(drawing.paths.len());
+    for (i, path) in drawing.paths.iter().enumerate() {
+        let stroke = Stroke::sample(path, Input(None));
+        ensure!(
+            stroke.segments().next().is_some()
+                && stroke
+                    .edges
+                    .iter()
+                    .flatten()
+                    .all(|&p| fits(p, path.width * 0.5 + 0.5))
+                && stroke
+                    .anchors
+                    .iter()
+                    .all(|s| fits(s.center, s.radius * pixels + 1.)),
+            "empty or clipped stroke {i}"
+        );
+        // The two radii include the half-pixel fringe of each ROUND stroke.
+        let clearance = |other_width| (0.5 * (path.width + other_width) + 1.) / pixels;
+        if let Some(w) = &path.weave {
+            let other = &strokes[w.with];
+            let partner = &drawing.paths[w.with];
+            let gap = w.gap * detail_weight(pixels, path.min_radius_px.max(partner.min_radius_px));
+            if gap > 0. {
+                for (first, at) in stroke.crossings(other) {
+                    let (under, over) = if first {
+                        (&stroke, other)
+                    } else {
+                        (other, &stroke)
+                    };
+                    ensure!(
+                        under.clears(at, gap, &over.edges, clearance(partner.width)),
+                        "closed underpass at stroke {i}"
+                    );
+                }
+            }
+        }
+        if let Shape::Knot { gap, .. } = path.shape {
+            // Every underpass is a rotation of the seam. Its other visit
+            // is half a circuit away, between the two adjacent crossings.
+            let mid = stroke.edges.len() / 2;
+            let half = LOBE_STEPS / 2;
+            let over = &stroke.edges[mid - half..mid + half];
+            ensure!(
+                gap < arc_length(&over[..half]).min(arc_length(&over[half..])),
+                "knot underpasses would merge at stroke {i}"
+            );
+            ensure!(
+                stroke.clears(0., gap, over, clearance(path.width)),
+                "closed knot at stroke {i}"
+            );
+        }
+        strokes.push(stroke);
+    }
+    Ok(())
+}
+
 // Reserve complete seats on the broad side. A shorter row reflows around
 // the pole, so test its actual footprints against the same projected rails.
 pub(crate) fn seal_count(
@@ -127,6 +321,14 @@ pub(crate) fn seal_count(
     let pixels = camera.mounted(d).pixel_radius(size);
     let area = Area::sample(region, pose);
     let clear = clearance(camera, size, pose, d, false, parent);
+    fit_seals(area, pixels, clear)
+}
+
+pub(crate) fn planar_seal_count(region: &rig::Region, pixels: f32) -> usize {
+    fit_seals(Area::sample(region, Input(None)), pixels, |_, _| 1.)
+}
+
+fn fit_seals(area: Area, pixels: f32, clear: impl Fn(Vec2, f32) -> f32) -> usize {
     (1..=4)
         .rev()
         .find(|&n| {
@@ -191,8 +393,13 @@ struct Stroke {
     gaps: Vec<(f32, f32)>,
 }
 
+fn arc_length(edges: &[[Vec2; 2]]) -> f32 {
+    edges.iter().map(|[a, b]| a.distance(*b)).sum()
+}
+
 impl Stroke {
-    fn trace(drawing: &Drawing, pose: &Pose, pixels: f32) -> Vec<Self> {
+    fn trace<'a>(drawing: &Drawing, input: impl Into<Input<'a>>, pixels: f32) -> Vec<Self> {
+        let input = input.into();
         let mut strokes: Vec<_> = drawing
             .paths
             .iter()
@@ -203,7 +410,7 @@ impl Stroke {
                 } else {
                     Self {
                         weight,
-                        ..Self::sample(p, pose)
+                        ..Self::sample(p, input)
                     }
                 }
             })
@@ -219,9 +426,10 @@ impl Stroke {
         strokes
     }
 
-    fn sample(path: &Path, pose: &Pose) -> Self {
-        let scale = pose.radius(path.scale);
-        let degrees = pose.layout.dot(path.angle_deg.into());
+    fn sample<'a>(path: &Path, input: impl Into<Input<'a>>) -> Self {
+        let input = input.into();
+        let scale = input.radius(path.scale);
+        let degrees = input.value(path.angle_deg);
         let angle = degrees.to_radians();
         let mut anchors = Vec::new();
         let mut edges = Vec::new();
@@ -260,7 +468,7 @@ impl Stroke {
                 }
             }
             Shape::Knot { lobes, inner, .. } => {
-                let inner = pose.radius(*inner);
+                let inner = input.radius(*inner);
                 let n = *lobes as usize * LOBE_STEPS;
                 closed(n, &|i| {
                     let wave = (TAU * (i % LOBE_STEPS) as f32 / LOBE_STEPS as f32).sin();
@@ -279,7 +487,7 @@ impl Stroke {
                 let (a, b) = (*driver as f32, *follower as f32);
                 let module = scale * 2. / (a + b);
                 let axis = polar(angle, module * 0.5);
-                let turn = pose.seconds * speed;
+                let turn = input.0.map_or(0., |pose| pose.seconds * speed);
                 // At the pitch point a tooth faces a half-step (slot).
                 for (center, teeth, phase) in [
                     (-axis * b, *driver, turn),
@@ -404,7 +612,7 @@ impl Stroke {
         if let Shape::Knot { gap, .. } = path.shape {
             // Two turns meet at every half wave. Odd lobe count puts the
             // second visit on the opposite parity, including at the seam.
-            let length = stroke.segments().map(|(_, _, _, len)| len).sum();
+            let length = arc_length(&stroke.edges);
             let mut at = 0.;
             for i in 0..stroke.edges.len() {
                 if i % LOBE_STEPS == 0 {
@@ -473,9 +681,13 @@ impl Stroke {
         });
     }
 
+    fn closed(&self) -> bool {
+        self.edges[0][0] == self.edges[self.edges.len() - 1][1]
+    }
+
     fn interrupt(&mut self, at: f32, gap: f32, length: f32) {
         self.gaps.push((at - gap, at + gap));
-        if self.edges.first().unwrap()[0] == self.edges.last().unwrap()[1] {
+        if self.closed() {
             if at < gap {
                 self.gaps.push((length + at - gap, length));
             }
@@ -487,7 +699,7 @@ impl Stroke {
 
     // Sort along the first strand, including multiple crossings on one
     // edge. Half-open parameters count shared vertices only once.
-    fn weave(&mut self, other: &mut Self, gap: f32) {
+    fn crossings(&self, other: &Self) -> impl Iterator<Item = (bool, f32)> + use<> {
         let mut hits = Vec::new();
         for (a, b, offset, len) in self.segments() {
             // Subtract in f64 too: rounding a near-vertex hit to t=1 on
@@ -509,13 +721,46 @@ impl Stroke {
             }
         }
         hits.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-        let length = |p: &Self| p.segments().map(|(_, _, _, len)| len).sum();
-        let (a_len, b_len) = (length(self), length(other));
-        for (i, (a, b)) in hits.into_iter().enumerate() {
-            if i % 2 == 0 {
-                self.interrupt(a, gap, a_len);
+        hits.into_iter().enumerate().map(
+            |(i, (a, b))| {
+                if i % 2 == 0 { (true, a) } else { (false, b) }
+            },
+        )
+    }
+
+    // Measure each actual round tip against the overpass chords. For straight
+    // lines this is gap * sin(angle), but a cut can straddle a bend or seam.
+    fn clears(&self, at: f32, gap: f32, over: &[[Vec2; 2]], clearance: f32) -> bool {
+        let length = arc_length(&self.edges);
+        if 2. * gap >= length {
+            return false;
+        }
+        [at - gap, at + gap].into_iter().all(|s| {
+            let s = if self.closed() {
+                s.rem_euclid(length)
             } else {
-                other.interrupt(b, gap, b_len);
+                s
+            };
+            self.segments().any(|(a, b, start, len)| {
+                if s < start || s > start + len {
+                    return false;
+                }
+                let cap = Disk {
+                    center: a.lerp(b, (s - start) / len),
+                    radius: clearance,
+                };
+                over.iter().all(|&[p, q]| cap.chord(p, q).is_none())
+            })
+        })
+    }
+
+    fn weave(&mut self, other: &mut Self, gap: f32) {
+        let (a_len, b_len) = (arc_length(&self.edges), arc_length(&other.edges));
+        for (first, at) in self.crossings(other) {
+            if first {
+                self.interrupt(at, gap, a_len);
+            } else {
+                other.interrupt(at, gap, b_len);
             }
         }
     }
@@ -616,7 +861,7 @@ fn clearance(
             let rig::Motif::Drawing(frame) = motif else {
                 continue;
             };
-            let radius = ring.radius * if frame.border { BORDER_SCALE } else { 1. };
+            let radius = interior(ring.radius, frame.border);
             for path in &frame.paths {
                 if !matches!(path.shape, Shape::Polygon { opening, .. } if opening > 0.) {
                     continue;
@@ -816,7 +1061,7 @@ impl Pen<'_> {
     fn edging(
         &mut self,
         d: Disc,
-        pose: &Pose,
+        pose: Option<&Pose>,
         strokes: &[Stroke],
         drawing: &Drawing,
         pixels: f32,
@@ -825,7 +1070,7 @@ impl Pen<'_> {
         if drawing.edging.is_none() && !drawing.paths.iter().any(|p| p.seal.is_some()) {
             return;
         }
-        let clear = clearance(self.camera, self.size, pose, d, false, self.parent);
+        let clear = self.clearance(pose, d, false);
         for (path, stroke) in drawing.paths.iter().zip(strokes) {
             if let Some(key) = drawing.engraving(path)
                 && let Shape::Star { center, .. } = path.shape
@@ -937,7 +1182,9 @@ impl Pen<'_> {
                 stroke.rim(|length, height, at| band(key, true, stroke.weight, length, height, at));
             }
         }
-        let Some(key) = &drawing.edging else { return };
+        let (Some(key), Some(pose)) = (&drawing.edging, pose) else {
+            return;
+        };
         for rule in pose.formation.relations() {
             match rule {
                 rig::Relation::OnArc {
@@ -1002,10 +1249,21 @@ impl Pen<'_> {
         }
     }
 
+    // Planar overlap is controlled by masks and paint order alone.
+    fn clearance(
+        &self,
+        pose: Option<&Pose>,
+        d: Disc,
+        corners: bool,
+    ) -> impl Fn(Vec2, f32) -> f32 + use<> {
+        let mask = pose.map(|p| clearance(self.camera, self.size, p, d, corners, self.parent));
+        move |point, radius| mask.as_ref().map_or(1., |clear| clear(point, radius))
+    }
+
     fn channel(
         &mut self,
         mut d: Disc,
-        pose: &Pose,
+        pose: Option<&Pose>,
         outer: f32,
         ticks: f32,
         slot: f32,
@@ -1016,7 +1274,7 @@ impl Pen<'_> {
         let width = slot / outer;
         let radius = 1. - ticks / outer - width * 0.5;
         let pixels = self.camera.mounted(d).pixel_radius(self.size);
-        let clear = clearance(self.camera, self.size, pose, d, true, self.parent);
+        let clear = self.clearance(pose, d, true);
         // Withdraw whole glyphs before the opaque cut reaches their strokes.
         let clear = |p, pad: f32| {
             sockets.iter().fold(clear(p, pad), |a, socket| {
@@ -1105,15 +1363,28 @@ impl Pen<'_> {
         );
     }
 
-    pub(super) fn drawing(&mut self, mut d: Disc, drawing: &Drawing, pose: &Pose) {
-        let sockets: Vec<_> = pose.sockets(d, drawing).collect();
-        let holes = hinges(pose, d);
+    pub(super) fn drawing(
+        &mut self,
+        mut d: Disc,
+        drawing: &Drawing,
+        pose: Option<&Pose>,
+        wire: bool,
+    ) {
+        // Intensity belongs to this drawing, never to wire or the next cover.
+        if !wire {
+            self.intensity = drawing.intensity.unwrap_or(1.);
+        }
+        let sockets: Vec<_> = pose
+            .into_iter()
+            .flat_map(|p| p.sockets(d, drawing))
+            .collect();
+        let holes = pose.map_or_else(Vec::new, |p| hinges(p, d));
         let mut pixels = self.camera.mounted(d).pixel_radius(self.size);
-        let assemble = self.assembled && self.style.is_some() && !drawing.wireframe;
+        let assemble = self.assembled && self.style.is_some() && !wire;
         if drawing.border {
             if assemble {
                 self.channel(d, pose, 0.99, 0.055, BORDER_SLOT, &sockets);
-            } else if !drawing.wireframe && pixels > 80. {
+            } else if !wire && pixels > 80. {
                 let border = detail_weight(pixels, 80.);
                 match self.style {
                     Some(rig::Style::Frost) => {
@@ -1142,12 +1413,15 @@ impl Pen<'_> {
         let areas: Vec<_> = drawing
             .regions
             .iter()
-            .map(|r| Area::sample(r, pose))
+            .map(|r| Area::sample(r, Input(pose)))
             .collect();
-        if assemble && let Some([outer, ticks, slot]) = rail_channel(drawing, &areas) {
+        if assemble
+            && pose.is_some()
+            && let Some([outer, ticks, slot]) = rail_channel(drawing, &areas)
+        {
             self.channel(Disc { spin: 0., ..d }, pose, outer, ticks, slot, &sockets);
         }
-        let strokes = Stroke::trace(drawing, pose, pixels);
+        let strokes = Stroke::trace(drawing, Input(pose), pixels);
         if assemble {
             self.edging(d, pose, &strokes, drawing, pixels, &holes);
         }
@@ -1156,27 +1430,43 @@ impl Pen<'_> {
         for (stroke, path) in strokes.iter().zip(&drawing.paths) {
             self.visibility = visibility.scaled(stroke.weight);
             let masks = Area::masks(path, &areas, &holes);
-            let width = stroke_width(path, pixels, self.style.is_some() && !drawing.wireframe);
+            let width = stroke_width(
+                path,
+                pixels,
+                pose.is_some() && self.style.is_some() && !wire,
+            );
+            // Perspective: cut chords in the drawing plane. Planar: cut the
+            // ink quad itself, so the pen cannot reach back into the mask.
+            let (masks, clips) = if pose.is_some() {
+                (masks, Vec::new())
+            } else {
+                let clips = masks
+                    .into_iter()
+                    .map(|area| Mask::new(area, d, self.size))
+                    .collect();
+                (Vec::new(), clips)
+            };
             stroke.visible(&masks, |a, b| {
                 // Cover the subpixel wedges between consecutive chords of a curve.
-                let fringe = if !matches!(
-                    path.shape,
-                    Shape::Ticks { .. }
-                        | Shape::Fold(_)
-                        | Shape::Polygon { .. }
-                        | Shape::Star { .. }
-                ) {
+                let fringe = if pose.is_some()
+                    && !matches!(
+                        path.shape,
+                        Shape::Ticks { .. }
+                            | Shape::Fold(_)
+                            | Shape::Polygon { .. }
+                            | Shape::Star { .. }
+                    ) {
                     (b - a).normalize_or_zero() / (d.radius * self.size.y)
                 } else {
                     Vec2::ZERO
                 };
-                self.line(point(a - fringe), point(b + fringe), 1., width)
+                self.segment(point(a - fringe), point(b + fringe), 1., width, &clips)
             });
             if assemble
                 && let Shape::Polygon { opening, sides, .. } = path.shape
                 && opening > 0.
             {
-                let clear = clearance(self.camera, self.size, pose, d, false, self.parent);
+                let clear = self.clearance(pose, d, false);
                 // Keep the open edge free. Point each ornament along the bisector.
                 for &[tip, _] in stroke.edges.iter().skip(1) {
                     let size = tip.length() * (PI / sides as f32).sin() * 0.14;
@@ -1194,7 +1484,7 @@ impl Pen<'_> {
             }
             for &anchor in &stroke.anchors {
                 self.area(d, anchor, None, 0., false);
-                if !drawing.wireframe {
+                if !wire {
                     let axis = anchor.center.to_angle();
                     if self.style == Some(rig::Style::Amber)
                         && matches!(path.shape, Shape::Gears { .. })
@@ -1232,13 +1522,14 @@ impl Pen<'_> {
                 d,
                 area.outer,
                 area.cut,
-                if drawing.wireframe { 0. } else { region.fill },
-                region.reverse && !drawing.wireframe,
+                if wire { 0. } else { region.fill },
+                region.reverse && !wire,
             );
+            if region.seals.is_empty() || (pose.is_none() && wire) {
+                continue;
+            }
             let seats = area.seats(region.seals.len());
-            let mask = (assemble && !seats.is_empty())
-                .then(|| clearance(self.camera, self.size, pose, d, false, self.parent));
-            let opacity = |p, r| mask.as_ref().map_or(1., |clear| clear(p, r));
+            let opacity = self.clearance(pose.filter(|_| assemble), d, false);
             if assemble
                 && region.reverse
                 && let Some(hole) = area.cut
@@ -1271,7 +1562,7 @@ impl Pen<'_> {
                 } else {
                     1.
                 };
-                if drawing.wireframe || weight == 0. {
+                if wire || weight == 0. {
                     continue;
                 }
                 let center = seat.center * d.radius;
@@ -1299,16 +1590,17 @@ impl Pen<'_> {
         for socket in sockets {
             self.dial(socket, [super::PLATE, 0., 0., 0.]);
         }
+        self.intensity = 1.;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::{
-        Batch, INTAGLIO, RUNES, fixture_batch, fixture_pack as load, sprite_params,
+        Batch, INTAGLIO, PLATE, ROUND, RUNES, fixture_batch, fixture_pack as load, sprite_params,
     };
     use super::*;
-    use crate::{Camera, Composition, Emphasis, POSTER_SIZE};
+    use crate::{Camera, Composition, Emphasis, POSTER_SIZE, Planar};
     use rig::{Formation, Motif, Phase, Rig};
     use serde_json::{Value, json};
 
@@ -2610,6 +2902,95 @@ mod tests {
             });
             assert_eq!(crossings, vec![-x]);
         }
+    }
+
+    #[test]
+    fn planar_intensity_applies_only_to_the_current_drawing() -> anyhow::Result<()> {
+        let line = json!({"shape":{"fold":[[-1,0],[1,0]]},"scale":0.75,"width":4});
+        let print = Planar::parse(&serde_json::to_vec(&json!({
+            "size":[512,256],"index":0,"style":"frost","layers":[
+                {"address":"","center":[-112,0],"radius":96,"cover":false,
+                 "drawing":{"intensity":0.1,"paths":[line]}},
+                {"address":"next","center":[112,0],"radius":80,"cover":true,
+                 "detail":{"intensity":0.5,"paths":[line]},
+                 "drawing":{"paths":[line]}}
+            ]
+        }))?)?;
+        let mut batch = fixture_batch();
+        // Frost and wire both have unit blue before the drawing's intensity.
+        let mut ink = |wire| {
+            batch
+                .planar(&print, wire)
+                .as_chunks::<6>()
+                .0
+                .iter()
+                .map(|q| (q[0].params[0], q[0].ink[2]))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ink(false),
+            [(ROUND, 0.1), (PLATE, 1.), (ROUND, 0.5), (ROUND, 1.)]
+        );
+        assert_eq!(ink(true), [(ROUND, 1.), (PLATE, 1.), (ROUND, 1.)]);
+        Ok(())
+    }
+
+    #[test]
+    fn planar_wire_keeps_each_child_cover_without_its_ornaments() -> anyhow::Result<()> {
+        // An open arc with a nested knot, engraved crescents and a script band.
+        let print = Planar::select(2078000, [1344, 960], Some(0), None)?.winner;
+        let mut batch = fixture_batch();
+        for wire in [false, true] {
+            let vertices = batch.planar(&print, wire);
+            let covers = vertices.iter().filter(|v| v.params[0] == PLATE).count();
+            assert_eq!(covers, 6 * (print.layers().len() - 1));
+            for kind in [TRACK, INTAGLIO, CARVED] {
+                assert_eq!(vertices.iter().any(|v| v.params[0] == kind), !wire);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn planar_wire_preserves_the_hole_and_underpass_in_pixels() -> anyhow::Result<()> {
+        let print = Planar::parse(&serde_json::to_vec(&json!({
+            "size":[512,256],"index":0,"style":"frost","layers":[
+                {"address":"","center":[0,0],"radius":96,"cover":false,"drawing":{
+                    "regions":[
+                        {"outer":{"radius":0.5},"cut":{"radius":0.09375},"reverse":true},
+                        {"outer":{"x":-0.75,"radius":0.125},"cut":{"x":-0.5,"radius":0.25}}
+                    ],
+                    "paths":[
+                        {"shape":{"fold":[[-1,0],[1,0]]},"scale":1,"width":20,"behind":[0,1]},
+                        {"shape":{"fold":[[0.75,-0.5],[0.75,0.5]]},"scale":1,"width":4,
+                         "weave":{"with":0,"gap":0.1875}},
+                        {"shape":{"fold":[[-1,0.5],[1,0.5]]},"scale":1,"width":4,"behind":[0]}
+                    ]
+                }}
+            ]
+        }))?)?;
+        let mut batch = fixture_batch();
+        for wire in [false, true] {
+            // Probe the emitted triangles, including the tips. The 18 px
+            // bore is narrower than the stroke and the tangent grazes the rim.
+            let vertices = batch.planar(&print, wire);
+            let covered = |x, y| {
+                vertices.as_chunks::<3>().0.iter().any(|t| {
+                    if t[0].params[0] != ROUND {
+                        return false;
+                    }
+                    let [a, b, c] = [0, 1, 2].map(|i| {
+                        Vec4::from(t[i].clip).xy() * Vec2::new(256., 128.) - Vec2::new(x, y)
+                    });
+                    a.perp_dot(b) <= 0. && b.perp_dot(c) <= 0. && c.perp_dot(a) <= 0.
+                })
+            };
+            assert!(covered(2., 3.) && covered(2., 49.) && covered(52., 1.));
+            assert!(!covered(42., 1.) && !covered(10., 1.) && !covered(8., 8.));
+            assert!(!covered(-78., 1.) && covered(-66., 1.));
+            assert!(covered(72., 16.) && !covered(72., 14.));
+        }
+        Ok(())
     }
 
     #[test]

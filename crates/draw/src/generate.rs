@@ -4,6 +4,7 @@ mod diagnostics;
 mod intent;
 mod layers;
 mod outline;
+pub(crate) mod planar;
 pub(crate) mod quality;
 pub(crate) mod relations;
 use composition::{
@@ -165,8 +166,8 @@ pub enum Emphasis {
     Echo,
 }
 
-pub struct Selection<T = Rating> {
-    pub winner: Sample,
+pub struct Selection<T = Rating, W = Sample> {
+    pub winner: W,
     /// One result per attempt, in stream order. Only explicit comparisons carry ratings.
     pub trials: Vec<Result<T, String>>,
 }
@@ -193,13 +194,7 @@ fn choose_with<T>(
     if let Some(log) = &mut log {
         log.reset(seed, source);
     }
-    let indices = match variant {
-        Some(index) => {
-            anyhow::ensure!(index < BUDGET, "variant {index} out of range 0..{BUDGET}");
-            index..index + 1
-        }
-        None => 0..BUDGET,
-    };
+    let indices = variants(variant)?;
     let mut trials = Vec::new();
     let mut pool = Vec::new();
     let mut next = search(seed, indices, source, build);
@@ -256,6 +251,29 @@ fn choose_with<T>(
     Ok(Selection { winner, trials })
 }
 
+fn variants(variant: Option<usize>) -> Result<std::ops::Range<usize>> {
+    Ok(match variant {
+        Some(index) => {
+            anyhow::ensure!(index < BUDGET, "variant {index} out of range 0..{BUDGET}");
+            index..index + 1
+        }
+        None => 0..BUDGET,
+    })
+}
+
+// Both drawing surfaces address the same 32 bytes by original variant number.
+fn keys(seed: u64, indices: std::ops::Range<usize>) -> impl Iterator<Item = (usize, [u8; 32])> {
+    let mut stream = blake3::Hasher::new()
+        .update(&seed.to_le_bytes())
+        .finalize_xof();
+    stream.set_position(indices.start as u64 * 32);
+    indices.map(move |index| {
+        let mut key = [0; 32];
+        stream.fill(&mut key);
+        (index, key)
+    })
+}
+
 // A separate seed draw leaves the layout and decoration bytes untouched.
 fn default_slot(seed: u64, count: usize) -> usize {
     let key = blake3::Hasher::new()
@@ -276,7 +294,7 @@ pub fn candidates(seed: u64, playback: Playback) -> impl Iterator<Item = Result<
 // fewer than three compatible candidates exist in the entire budget.
 fn search(
     seed: u64,
-    mut indices: std::ops::Range<usize>,
+    indices: std::ops::Range<usize>,
     source: Source,
     mut build: Build,
 ) -> impl FnMut(&mut Vec<&'static str>, Option<&mut DecisionLog>) -> Result<Option<Sample>> {
@@ -287,12 +305,9 @@ fn search(
         }
         Source::Free(playback) => (playback, None, None, None),
     };
-    let mut stream = blake3::Hasher::new()
-        .update(&seed.to_le_bytes())
-        .finalize_xof();
     let exact = indices.len() == 1;
     let automatic = playback == Playback::Static && requested.is_none();
-    stream.set_position(indices.start as u64 * 32);
+    let mut keys = keys(seed, indices);
     // A cluster can use two unnamed rings and one child per seat in the key.
     // Resolve against the actual mounts both before and after fitting the outline.
     let optional = match requested {
@@ -305,9 +320,7 @@ fn search(
     };
     move |rejected, mut log| {
         let mut first_rejected = None;
-        for index in indices.by_ref() {
-            let mut key = [0; 32];
-            stream.fill(&mut key);
+        for (index, key) in keys.by_ref() {
             // A raw variant owns its entire construction, including the root.
             let mut trace = layers::Trace::default();
             let mut composition = if automatic {

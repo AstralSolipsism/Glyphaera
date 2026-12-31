@@ -694,23 +694,8 @@ impl Composition {
                 north,
                 south,
             } => {
-                let [top, low] = tips(k);
-                let bottom = bottom.map(Vec2::from).unwrap_or(low);
-                ensure!(
-                    bottom.y < 0. && bottom.length_squared() <= 1.,
-                    "split bottom must lie in the lower unit half-disc"
-                );
-                let top = tip.map(Vec2::from).unwrap_or(top);
-                ensure!(
-                    top.y > 0. && top.length_squared() <= 1.,
-                    "split tip must lie in the upper unit half-disc"
-                );
-                let axis = if let Some(degrees) = chord_deg {
-                    axis.rotate(Vec2::from_angle(degrees.to_radians()))
-                } else {
-                    axis
-                };
-                let (name, mut layout) = frame.split(axis, [top, bottom], north, south)?;
+                let (axis, points) = split_frame(k, axis, *chord_deg, *tip, *bottom)?;
+                let (name, mut layout) = frame.split(axis, points, north, south)?;
                 layout["links"] = json!(links);
                 Ok((name, layout))
             }
@@ -728,31 +713,15 @@ impl Composition {
                 relay,
                 end,
             } => {
-                let sweep = sweep.unwrap_or(175. + f32::from(k[7]) * 0.44);
-                ensure!(
-                    sweep.abs() > 0. && sweep.abs() < 360.,
-                    "expected an open arc with 0 < |sweep| < 360 degrees"
-                );
-                let angle = axis.to_angle().to_degrees() + 180. - sweep * 0.5;
-                let radius = 0.61 + f32::from(k[8]) * 0.0004;
-                let at = spiral(Vec2::ZERO, angle, sweep, [radius; 2]);
-                let points: Vec<_> = (0..=120).map(|i| at(i as f32 / 120.)).collect();
+                let (angle, sweep, radius, points) = rail_frame(k, axis, *sweep)?;
                 let mut layout = score(vec![], vec![line(&points, 3.)]);
                 let seats = ["start", "traveller", "relay", "end"];
-                let anchors = [points[0], points[40], points[80], points[120]];
+                let anchors = rail_seats(radius, &points);
                 for (i, plan) in [Some(start), None, Some(relay), Some(end)]
                     .into_iter()
                     .enumerate()
                 {
-                    let point = anchors[i];
-                    // Spend at most half the distance to any neighbor, including
-                    // the other end across the gap, and stay inside the mount.
-                    let room = anchors
-                        .iter()
-                        .enumerate()
-                        .filter(|(j, _)| *j != i)
-                        .map(|(_, q)| point.distance(*q) * 0.5)
-                        .fold(1. - radius, f32::min);
+                    let (point, room) = anchors[i];
                     let bare = room * [0.68, 0.12, 0.58, 0.42][i];
                     if let Some(plan) = plan {
                         frame.place(
@@ -898,6 +867,17 @@ struct Frame<'a> {
     cache: Option<&'a mut Cache>,
 }
 
+pub(super) fn child_key(key: &[u8; 32], id: &str) -> blake3::Hash {
+    blake3::Hasher::new()
+        .update(&key[2..])
+        .update(id.as_bytes())
+        .finalize()
+}
+
+pub(super) fn root_axis(key: &[u8; 32]) -> Vec2 {
+    Vec2::from_angle((f32::from(key[2]) / 255. - 0.5) * 1.2)
+}
+
 fn static_layout(
     key: &[u8; 32],
     plan: &mut Composition,
@@ -906,7 +886,7 @@ fn static_layout(
     record: Option<&mut Attempt>,
     cache: Option<&mut Cache>,
 ) -> Result<(&'static str, Value, Formation)> {
-    let axis = Vec2::from_angle((f32::from(key[2]) / 255. - 0.5) * 1.2);
+    let axis = root_axis(key);
     reservations.clear();
     let frame = Frame {
         reservations,
@@ -1239,6 +1219,65 @@ fn connect_arm(
     }
 }
 
+// Spend at most half the distance to any neighbour, including the other
+// end across the gap. The outer rim limits the remaining room.
+pub(super) fn rail_seats(radius: f32, points: &[Vec2]) -> [(Vec2, f32); 4] {
+    let anchors = [points[0], points[40], points[80], points[120]];
+    std::array::from_fn(|i| {
+        let point = anchors[i];
+        let room = anchors
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .map(|(_, q)| point.distance(*q) * 0.5)
+            .fold(1. - radius, f32::min);
+        (point, room)
+    })
+}
+
+pub(super) fn rail_frame(
+    k: &[u8; 32],
+    axis: Vec2,
+    sweep: Option<f32>,
+) -> Result<(f32, f32, f32, Vec<Vec2>)> {
+    let sweep = sweep.unwrap_or(175. + f32::from(k[7]) * 0.44);
+    ensure!(
+        sweep.abs() > 0. && sweep.abs() < 360.,
+        "expected an open arc with 0 < |sweep| < 360 degrees"
+    );
+    let angle = axis.to_angle().to_degrees() + 180. - sweep * 0.5;
+    let radius = 0.61 + f32::from(k[8]) * 0.0004;
+    let at = spiral(Vec2::ZERO, angle, sweep, [radius; 2]);
+    let points: Vec<_> = (0..=120).map(|i| at(i as f32 / 120.)).collect();
+    Ok((angle, sweep, radius, points))
+}
+
+pub(super) fn split_frame(
+    k: &[u8; 32],
+    axis: Vec2,
+    chord_deg: Option<f32>,
+    tip: Option<[f32; 2]>,
+    bottom: Option<[f32; 2]>,
+) -> Result<(Vec2, [Vec2; 2])> {
+    let [top, low] = tips(k);
+    let bottom = bottom.map(Vec2::from).unwrap_or(low);
+    ensure!(
+        bottom.y < 0. && bottom.length_squared() <= 1.,
+        "split bottom must lie in the lower unit half-disc"
+    );
+    let top = tip.map(Vec2::from).unwrap_or(top);
+    ensure!(
+        top.y > 0. && top.length_squared() <= 1.,
+        "split tip must lie in the upper unit half-disc"
+    );
+    let axis = if let Some(degrees) = chord_deg {
+        axis.rotate(Vec2::from_angle(degrees.to_radians()))
+    } else {
+        axis
+    };
+    Ok((axis, [top, bottom]))
+}
+
 fn tips(k: &[u8; 32]) -> [Vec2; 2] {
     let top = Vec2::new((f32::from(k[5]) / 255. - 0.5) * 1.1, 0.8);
     // A mirrored pair shares the original draw, not subsequent tip edits.
@@ -1250,11 +1289,11 @@ fn tips(k: &[u8; 32]) -> [Vec2; 2] {
     [top, bottom]
 }
 
-fn wall(axis: Vec2, [top, bottom]: [Vec2; 2]) -> [Vec2; 5] {
+pub(super) fn wall(axis: Vec2, [top, bottom]: [Vec2; 2]) -> [Vec2; 5] {
     [-axis, axis.rotate(top), axis, axis.rotate(bottom), -axis]
 }
 
-fn cell(axis: Vec2, tip: Vec2) -> (Vec2, Vec2, f32) {
+pub(super) fn cell(axis: Vec2, tip: Vec2) -> (Vec2, Vec2, f32) {
     let (center, radius) = rig::incircle(tip);
     (
         axis.rotate(center),
@@ -1435,10 +1474,7 @@ impl Frame<'_> {
             Slot::Plate(center, heading, radii) => (center, heading, radii),
         };
         // Draw from the address, independent of edits or draws in other seats.
-        let key = blake3::Hasher::new()
-            .update(&self.key[2..])
-            .update(id.as_bytes())
-            .finalize();
+        let key = child_key(self.key, id);
         let pixels = self.pixels * full;
         let mut child = Frame {
             cache: self.cache.as_deref_mut(),

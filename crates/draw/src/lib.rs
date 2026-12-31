@@ -10,6 +10,7 @@ pub use forms::Forms;
 pub use rotation::Rotation;
 pub use show::Show;
 
+pub use generate::planar::{Planar, PlanarPlan};
 pub use generate::{
     Composition, DecisionLog, Editor, Emphasis, Exploration, Intent, Inversion, Ornament, Rating,
     Region, Sample, Sector, Selection, Source, Structure, candidates, compare, dress, explore,
@@ -57,7 +58,8 @@ impl Pack {
     pub fn with_formation(json: &[u8], png: &[u8], config: &[u8]) -> Result<Self> {
         let formation = Formation::parse(config)?;
         let atlas = Atlas::open(json, png)?;
-        mesh::validate(&atlas.sprites, &formation)?;
+        mesh::validate_catalog(&atlas.sprites)?;
+        mesh::validate_roles(&formation)?;
         let mut hash = blake3::Hasher::new();
         for bytes in [
             atlas.id.as_bytes(),
