@@ -54,14 +54,14 @@ fn release_turns_on_the_arc_without_cutting_a_chord() -> Result<()> {
 
 #[test]
 fn wrong_action_preserves_the_running_form_and_spin() -> Result<()> {
-    for (seed, graph, wrong, reason) in [
-        (1, GLIDE, FOLD, "requires a cell"),
-        (15, FOLD, GLIDE, "requires on_arc"),
-        (4, ONE, FIVE, "unknown seat node0 (0 direct seats)"),
+    for (seed, variant, graph, wrong, reason) in [
+        (1, None, GLIDE, FOLD, "requires a cell"),
+        (15, None, FOLD, GLIDE, "requires on_arc"),
+        (4, Some(1), ONE, FIVE, "unknown seat node0 (0 direct seats)"),
     ] {
         let spin = Some(serde_json::from_str(SPIN)?);
         let forms: draw::Forms = serde_json::from_str(graph)?;
-        let selected = forms.select(seed, spin, None)?.winner;
+        let selected = forms.select(seed, spin, variant)?.winner;
         let saved = Formation::parse(&selected.config)?;
         let mount = || -> Result<Scene> {
             let mut scene = Scene::from_formation(&saved);
@@ -698,8 +698,8 @@ fn auto_cast_keeps_the_static_pick_even_when_its_lift_is_rejected() -> Result<()
     assert!(scene.pose().satellites[0].center.z > original.satellites[0].center.z);
     scene.clear_forms();
     assert_eq!(*scene.pose(), original);
-    assert_eq!(draw::sample_for(24, Playback::Static)?.index, 6);
-    for variant in [None, Some(6)] {
+    assert_eq!(draw::sample_for(24, Playback::Static)?.index, 3);
+    for variant in [None, Some(3), Some(6)] {
         let err = load(24, variant).err().unwrap();
         assert_eq!(err.root_cause().to_string(), "intersecting plates");
     }

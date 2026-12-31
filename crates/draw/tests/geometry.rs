@@ -470,13 +470,13 @@ fn accepted_candidates_replay_independently_of_request_order() -> anyhow::Result
 
 #[test]
 fn static_seeds_build_from_boundaries_paths_and_rims() -> anyhow::Result<()> {
-    for (seed, name, count) in [
-        (15, "split", 2),
-        (29, "rail", 4),
-        (4, "strand", 0),
-        (36, "shell", 1),
+    for (seed, index, name, count) in [
+        (15, 0, "split", 2),
+        (29, 0, "rail", 4),
+        (4, 1, "strand", 0),
+        (36, 1, "shell", 1),
     ] {
-        let sample = draw::sample_for(seed, draw::Playback::Static)?;
+        let sample = draw::select(seed, draw::Playback::Static, Some(index))?.winner;
         assert_eq!(sample.distribution, name);
         let f = draw::Formation::parse(&sample.config)?;
         draw::inspect(&f).unwrap();
@@ -497,7 +497,7 @@ fn static_seeds_build_from_boundaries_paths_and_rims() -> anyhow::Result<()> {
 fn decoration_and_tied_ratings_leave_every_variant_reachable() -> anyhow::Result<()> {
     use draw::{Formation, Rating};
     use rig::Playback::Static;
-    for (seed, indices, selected) in [(12, [0, 1, 3], 3), (13, [0, 4, 5], 4)] {
+    for (seed, indices, selected) in [(9, [1, 2, 3], 2), (10, [2, 3, 4], 4)] {
         let original = draw::select(seed, Static, None)?;
         let report = draw::compare(seed, Static)?;
         assert_eq!(original.winner.index, selected);
@@ -524,7 +524,7 @@ fn decoration_and_tied_ratings_leave_every_variant_reachable() -> anyhow::Result
             plain.push(Rating::measure(&pose, []).points);
         }
         let points = indices.map(|i| report.trials[i].as_ref().unwrap().points);
-        if seed == 12 {
+        if seed == 9 {
             assert_ne!(points[0].cmp(&points[2]), plain[0].cmp(&plain[2]));
         } else {
             assert_eq!(points, [points[0]; 3]);
@@ -552,7 +552,7 @@ fn an_explicit_variant_never_substitutes_a_neighbor() -> anyhow::Result<()> {
 #[test]
 fn a_live_bridge_supports_an_outlying_seal() -> anyhow::Result<()> {
     use draw::{Formation, Playback, Rating};
-    let sample = draw::candidates(0, Playback::Static).nth(1).unwrap()?;
+    let sample = draw::select(0, Playback::Static, Some(3))?.winner;
     let original = Formation::parse(&sample.config)?;
     let isolated = Rating::measure(&original.initial_pose(), []);
     assert!(isolated.detached > 0.);

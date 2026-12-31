@@ -92,7 +92,7 @@ fn free_variants_can_change_roots_and_edit_one_nested_partition() -> Result<()> 
         assert!(seat.available.contains(&"orbit") && !seat.available.contains(&"inherit"));
         assert_eq!(seat.selected, "mixed");
     }
-    assert!(group.adjustments.iter().any(|s| s.starts_with("node6:")));
+    assert!(group.wire.children()[6].instance.is_some());
     let mut plan = json!(group.composition);
     plan["group"]["seats"][2] = json!("blank");
     let edited = serde_json::from_value::<Composition>(plan)?
@@ -121,7 +121,7 @@ fn changing_theme_keeps_the_free_draw_and_its_mounts() -> Result<()> {
     let free = draw::select(12, Playback::Static, None)?;
     let themed = intent.select(12, None)?;
     assert_eq!(themed.trials, free.trials);
-    assert_eq!(themed.winner.index, 3);
+    assert_eq!(themed.winner.index, 2);
     assert_eq!(themed.winner.wire, free.winner.wire);
     let saved = Formation::parse(&themed.winner.config)?;
     assert_eq!(saved.style(), Some(draw::Style::Amber));
@@ -147,7 +147,11 @@ fn intent_checks_fitted_subarrays_and_never_replaces_a_requested_index() -> Resu
     assert!(reject(12, 3).contains("intent mismatch: multi_center"));
     assert!(reject(2078008, 2).contains("intent mismatch: intricate"));
     let selection = intent.select(12, None)?;
-    assert_eq!(selection.trials[2], Err("occluded center".into()));
+    assert_eq!(
+        selection.trials[2],
+        Err("intent mismatch: intricate".into())
+    );
+    assert_eq!(selection.trials[7], Err("bridge through center".into()));
     let sample = selection.winner;
     assert_eq!(sample.index, 21);
     let pose = Formation::parse(&sample.config)?.initial_pose();
@@ -163,15 +167,15 @@ fn intent_checks_fitted_subarrays_and_never_replaces_a_requested_index() -> Resu
 #[test]
 fn exploration_keeps_the_default_repeats_and_failed_raw_indices() -> Result<()> {
     let free = draw::sample_for(12, Playback::Static)?;
-    let page = draw::explore(12, 3)?;
+    let page = draw::explore(12, 6)?;
     assert_eq!(page.initial, free.index);
-    assert_eq!(page.discoveries, [4, 8, 11]);
+    assert_eq!(page.discoveries, [3, 4, 5, 6, 8, 11]);
     assert_eq!(page.trials.len(), 12);
     assert_eq!(page.trials[3], page.trials[9]);
     assert_eq!(page.trials[10], Err("bridge through center"));
     assert_eq!(
         page.samples.iter().map(|s| s.index).collect::<Vec<_>>(),
-        [0, 1, 3, 4, 8, 9, 11]
+        [0, 1, 2, 3, 4, 5, 6, 8, 9, 11]
     );
     assert_eq!(page.samples[2].config, free.config);
     for sample in page.samples.iter().rev() {
@@ -187,20 +191,27 @@ fn exploration_keeps_the_default_repeats_and_failed_raw_indices() -> Result<()> 
 #[test]
 fn exhaustion_reports_unmet_conditions_and_keeps_the_exploration_tail() -> Result<()> {
     let intent: draw::Intent =
-        serde_json::from_value(json!({"multi_center":false,"intricate":true}))?;
+        serde_json::from_value(json!({"multi_center":false,"intricate":true,"eccentric":false}))?;
     let error = intent.select(12, None).err().unwrap().to_string();
-    assert!(error.contains("85 intent mismatches, 43 engineering rejections"));
+    assert!(
+        error.contains("105 intent mismatches, 23 engineering rejections"),
+        "{error}"
+    );
     let page = draw::explore(13, 128)?;
     assert_eq!(page.trials.len(), 128);
     assert_eq!(page.trials[127], Err("clipped seat"));
-    assert_eq!(page.initial, 4);
+    assert_eq!(page.initial, 3);
     Ok(())
 }
 
 #[test]
 fn seeded_layers_replay_from_the_saved_choices() -> Result<()> {
-    for seed in [15, 320, 227, 29, 7, 19, 40, 44, 46, 59, 64, 80, 163, 26, 60] {
-        let auto = draw::sample_for(seed, Playback::Static)?;
+    for (seed, variant) in [15, 320, 227, 29, 7, 19, 40, 44, 46, 59, 64, 80, 26, 60]
+        .into_iter()
+        .map(|s| (s, None))
+        .chain([(163, Some(5))])
+    {
+        let auto = draw::select(seed, Playback::Static, variant)?.winner;
         let plan: Composition = serde_json::from_value(json!(auto.composition))?;
         let exact = draw::select(seed, Playback::Static, Some(auto.index))?.winner;
         assert_eq!(auto.config, exact.config);
@@ -299,16 +310,18 @@ fn a_small_hole_leaves_the_radial_walls_in_control() -> Result<()> {
 }
 
 #[test]
-fn a_tight_band_yields_only_automatic_seats() -> Result<()> {
+fn a_tight_band_expands_only_automatic_boundaries() -> Result<()> {
     let sample = draw::select(60, Playback::Static, Some(2))?.winner;
     assert_eq!(sample.distribution, "tiling");
     let mut plan = json!(sample.composition);
     let seats = &mut plan["band"]["seats"];
     assert_eq!(seats[0][0], "insert");
-    assert_eq!(seats[1][0], "blank");
+    assert_eq!(seats[1][0], "local");
     assert!(seats[6].is_null());
     assert!(sample.adjustments[0].starts_with("2:"));
-    seats[1][0] = json!("insert");
+    // Reapply the original tight edge as an explicit constraint.
+    plan["band"]["rim"][1] = json!(0.853);
+    plan["band"]["rim"][2] = json!(0.754);
     let requested: Composition = serde_json::from_value(plan)?;
     let err = requested.select(60, Some(sample.index)).err().unwrap();
     assert!(
@@ -454,7 +467,7 @@ fn inherited_cells_repeat_the_parent_maps_until_a_mount_is_too_small() -> Result
     let north = &root.instances[0].1;
     let south = &root.instances[1].1;
     assert_eq!(north.instances.len(), 2);
-    assert_eq!(south.instances.len(), 1);
+    assert_eq!(south.instances.len(), 2);
     assert_nested_visible(&root, 0);
     assert_nested_visible(&root, 1);
     // Compare both similarities, including the turn from incenter to vertex.
@@ -483,10 +496,10 @@ fn inherited_cells_repeat_the_parent_maps_until_a_mount_is_too_small() -> Result
         }
     }
     let mut plan = json!(sample.composition);
-    let stop = &mut plan["split"]["south"]["inherit"]["south"];
-    assert_eq!(stop, "blank");
+    assert!(plan["split"]["south"]["inherit"]["south"]["inherit"].is_object());
     assert!(sample.adjustments[0].contains("south/south"));
-    *stop = json!({"inherit":{}});
+    // Restore the original seeded lower vertex, with the upper vertex locked.
+    plan["split"]["bottom"] = Value::Null;
     let locked: Composition = serde_json::from_value(plan)?;
     let err = locked.select(46, Some(sample.index)).err().unwrap();
     assert!(err.to_string().contains("south/south"));
@@ -495,8 +508,17 @@ fn inherited_cells_repeat_the_parent_maps_until_a_mount_is_too_small() -> Result
 
 #[test]
 fn refitting_an_inherited_mount_preserves_the_other_branch() -> Result<()> {
-    let base = draw::select(46, Playback::Static, Some(0))?.winner;
-    let mut plan = json!(base.composition);
+    let mut plan = json!(
+        draw::select(46, Playback::Static, Some(0))?
+            .winner
+            .composition
+    );
+    // Both inputs must inherit the same pair of root vertices.
+    plan["split"]["bottom"] = Value::Null;
+    plan["split"]["south"]["inherit"]["south"] = json!("blank");
+    let base = serde_json::from_value::<Composition>(plan.clone())?
+        .select(46, Some(0))?
+        .winner;
     plan["split"]["south"] = json!({"split":{"north":{"inherit":{}},"south":"blank"}});
     let free: Composition = serde_json::from_value(plan.clone())?;
     let fitted = free.select(46, Some(0))?.winner;
@@ -1283,8 +1305,9 @@ fn mixed_sectors_grow_and_stop_at_their_own_projected_sizes() -> Result<()> {
     let mut plan = json!(b.composition);
     let seats = &mut plan["radial"]["sectors"];
     assert!(seats[2]["tile"][0]["imprint"].is_object());
-    assert_eq!(seats[3]["tile"][0], "blank");
-    seats[3]["tile"][0] = seats[2]["tile"][0].clone();
+    assert_eq!(seats[3]["tile"][0], seats[2]["tile"][0]);
+    plan["radial"]["rim"][3] = json!(0.776);
+    plan["radial"]["rim"][4] = json!(0.6384);
     let locked: Composition = serde_json::from_value(plan)?;
     let err = locked.select(18, Some(0)).err().unwrap();
     assert!(err.to_string().contains("at 6: 45."));
@@ -1610,7 +1633,7 @@ fn inversion_checks_arc_interiors_and_excludes_the_pole_before_projection() -> R
 }
 
 #[test]
-fn seeded_inversion_reaches_nested_bands_and_replays_after_local_fallback() -> Result<()> {
+fn seeded_inversion_reaches_nested_bands_and_replays_after_expansion() -> Result<()> {
     let nested = draw::select(47, Playback::Static, Some(0))?.winner;
     assert!(json!(nested.composition)["split"]["south"]["band"]["inversion"].is_object());
     let sample = draw::select(381, Playback::Static, Some(0))?.winner;
@@ -1624,8 +1647,13 @@ fn seeded_inversion_reaches_nested_bands_and_replays_after_local_fallback() -> R
         }
     ));
     assert!(sample.wire.relations().is_empty());
-    assert_eq!(sample.adjustments.len(), 3);
-    assert_eq!(sample.wire.initial_pose().instances.len(), 1);
+    assert!(
+        sample
+            .adjustments
+            .iter()
+            .any(|s| s.contains("inversion radius"))
+    );
+    assert_eq!(sample.wire.initial_pose().instances.len(), 4);
     assert_eq!(plan.select(381, Some(0))?.winner.config, sample.config);
     Ok(())
 }

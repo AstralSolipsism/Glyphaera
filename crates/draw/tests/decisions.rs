@@ -76,10 +76,95 @@ fn free_prefix_is_identical_in_isolation_and_in_reverse() -> Result<()> {
 }
 
 #[test]
+fn same_variant_moves_the_beam_clear_without_losing_a_single_socket() -> Result<()> {
+    let row = one(FREE, 2078006, 2);
+    let sample = select(2078006, Playback::Static, Some(2))?.winner;
+    let before = &row["initial"]["plan"]["group"];
+    let saved: Value = serde_json::from_slice(&sample.config)?;
+    assert_eq!(saved["links"], before["links"]);
+    assert_eq!(
+        saved["formations"]["node0"]["links"],
+        before["seats"][0]["rail"]["links"]
+    );
+    assert_eq!(row["final"]["structure"]["depth"], 2);
+    assert!(
+        at(&row["final"]["projection"]["seats"], "node0/relay")["px"]
+            .as_f64()
+            .unwrap()
+            >= 48.
+    );
+    assert_eq!(
+        row["initial"]["plan"]["group"]["seats"],
+        row["fitted"]["plan"]["group"]["seats"]
+    );
+    assert_ne!(row["initial"]["projection"], row["final"]["projection"]);
+    assert_eq!(row["fitted"]["projection"], row["final"]["projection"]);
+    assert!(row["rejection"].is_null());
+    draw::inspect(&draw::Formation::parse(&sample.config)?).unwrap();
+    assert_eq!(
+        sample
+            .composition
+            .unwrap()
+            .select(2078006, Some(2))?
+            .winner
+            .config,
+        sample.config
+    );
+    Ok(())
+}
+
+#[test]
+fn pinned_endpoints_leave_only_the_carrier_free() -> Result<()> {
+    let mut input = one(FREE, 2078006, 2)["initial"]["plan"].take();
+    for (sign, radius) in [(1., 0.22), (-1., 0.18)] {
+        input["group"]["mounts"] = json!([
+            [-0.082, 0.028, 0.57],
+            [-1.06 * sign, -0.3, radius],
+            [0.97 * sign, -0.3, radius],
+            [-0.7 * sign, 0.89, 0.13]
+        ]);
+        let locked = serde_json::from_value(input.clone())?;
+        let failed = one(Source::Plan(&locked, None), 2078006, 2);
+        assert_eq!(failed["rejection"], "bridge through center");
+        assert_eq!(failed["placement"][0]["action"], "reset");
+        input["group"]["mounts"][0] = Value::Null;
+        let partial = serde_json::from_value(input.clone())?;
+        let row = one(Source::Plan(&partial, None), 2078006, 2);
+        assert_eq!(row["placement"][0]["reason"], "bridge through center");
+        assert_eq!(row["final"]["structure"]["depth"], 2);
+        let fixed = &row["fitted"]["plan"]["group"];
+        assert_eq!(fixed["links"], row["initial"]["plan"]["group"]["links"]);
+        for i in 1..4 {
+            assert_eq!(
+                fixed["mounts"][i],
+                row["initial"]["plan"]["group"]["mounts"][i]
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_arc_keeps_its_guide_when_clearing_the_frame() {
+    let row = one(FREE, 2092402, 2);
+    let steps = row["placement"].as_array().unwrap();
+    assert!(steps.iter().any(|s| s["reason"] == "clipped bridge"));
+    assert_eq!(steps.last().unwrap()["action"], "accept");
+    assert_eq!(
+        row["fitted"]["plan"]["group"]["links"],
+        row["initial"]["plan"]["group"]["links"]
+    );
+    let node = at(&row["final"]["projection"]["seats"], "node6");
+    assert_eq!(node["instance"], true);
+    assert!(node["px"].as_f64().unwrap() >= 48.);
+}
+
+#[test]
 fn first_conflict_names_the_real_insert_and_bridge() {
     let row = one(FREE, 2078006, 2);
-    assert_eq!(row["rejection"], "bridge through center");
-    let hit = &row["conflict"];
+    let first = &row["placement"][0];
+    assert_eq!(first["reason"], "bridge through center");
+    let hit = &first["conflict"];
     assert_eq!(hit["path"], "");
     assert_eq!(hit["link_index"], 0);
     assert_eq!(hit.get("branch"), Some(&Value::Null));
@@ -102,47 +187,133 @@ fn first_conflict_names_the_real_insert_and_bridge() {
     let hit = &folded["conflict"];
     assert_eq!(hit["seats"], json!(["node3"]));
     assert!((hit["distance_in_radii"].as_f64().unwrap() - 0.6796).abs() < 0.001);
-    let rejected = one(FREE, 2078007, 3);
-    assert_eq!(rejected["rejection"], "occluded socket beam");
-    assert_eq!(rejected["conflict"]["link_index"], 1);
-    assert_eq!(rejected["conflict"]["seats"], json!(["node0"]));
-    assert_eq!(rejected["adjustments"].as_array().unwrap().len(), 2);
+    let fitted = one(FREE, 2078007, 3);
+    let socket = fitted["placement"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|step| step["reason"] == "occluded socket beam")
+        .unwrap();
+    assert_eq!(socket["conflict"]["link_index"], 1);
+    assert_eq!(socket["conflict"]["seats"], json!(["node0"]));
+    for path in ["node0/10", "node0/12"] {
+        let kept = at(&fitted["final"]["projection"]["seats"], path);
+        assert_eq!(kept["instance"], true);
+        assert!(kept["px"].as_f64().unwrap() >= 48.);
+    }
 }
 
 #[test]
-fn withdrawn_choices_survive_and_replaying_the_input_cannot_silently_drop_them() -> Result<()> {
+fn seeded_rim_can_lend_room_but_a_supplied_rim_stays_fixed() -> Result<()> {
+    let row = one(FREE, 2078002, 1);
+    let initial = &row["initial"]["plan"];
+    let fitted = &row["fitted"]["plan"];
+    let old = &initial["radial"];
+    let new = &fitted["radial"];
+    assert_eq!(old["sectors"], new["sectors"]);
+    assert_eq!(old["hole"], new["hole"]);
+    for i in 0..6 {
+        assert_eq!(old["rim"][i] != new["rim"][i], i == 2 || i == 3);
+    }
+    assert!(
+        at(&row["final"]["projection"]["seats"], "4")["px"]
+            .as_f64()
+            .unwrap()
+            >= 48.
+    );
+    let locked = serde_json::from_value(initial.clone())?;
+    let refused = one(Source::Plan(&locked, None), 2078002, 1);
+    assert_eq!(refused["adjustments"][0]["action"], "reject");
+    assert_eq!(refused["adjustments"][0]["path"], "4");
+    Ok(())
+}
+
+#[test]
+fn inherited_shortfall_reaches_the_south_wall_without_unlocking_the_north() {
     let row = one(FREE, 2092403, 4);
     let reserved = at(&row["choices"], "north/south");
     assert_eq!(reserved["source"], "reserved");
-    assert_eq!(reserved["withdrawn_by"], "north/south");
-    for retained in ["north/north", "south"] {
-        assert_eq!(
-            at(&row["choices"], retained).get("withdrawn_by"),
-            Some(&Value::Null)
-        );
-    }
     assert!(reserved["draw_px"].is_null());
     assert!((reserved["budget_px"].as_f64().unwrap() - 51.45).abs() < 0.01);
     let step = &row["adjustments"][0];
     assert_eq!(step["path"], "north/south");
     assert!((step["px"].as_f64().unwrap() - 42.04).abs() < 0.01);
     assert_eq!(step["boundaries"][0]["boundary"], "inherited");
-    assert_eq!(step["boundaries"][1]["boundary"], "locked_tip");
-    assert_eq!(step["removed"]["inherit"]["south"]["etch"]["budget"], 12);
-    assert_eq!(row["fitted"], step["trial"]);
-    assert_eq!(row["fitted"]["projection"], row["final"]["projection"]);
+    assert_eq!(step["boundaries"][1]["boundary"], "bottom");
+    assert_eq!(step["trial"], row["fitted"]);
+    let before = &row["initial"];
+    let after = &row["fitted"];
+    let plan = &after["plan"]["split"];
+    assert_eq!(plan["tip"], before["plan"]["split"]["tip"]);
+    assert_eq!(plan["north"], before["plan"]["split"]["north"]);
+    assert_eq!(plan["south"], "blank");
+    assert!(plan["bottom"].is_array());
+    let seats = &after["projection"]["seats"];
+    for path in ["north", "north/north"] {
+        assert_eq!(at(seats, path), at(&before["projection"]["seats"], path));
+    }
+    assert_eq!(at(seats, "north/south")["instance"], true);
+    assert!(at(seats, "north/south")["px"].as_f64().unwrap() >= 48.);
+    assert_eq!(row["final"]["projection"], after["projection"]);
+    assert!(at(&row["choices"], "north/south/south")["withdrawn_by"].is_null());
+}
+
+#[test]
+fn an_inherited_vertex_can_be_requested_from_either_parent() -> Result<()> {
+    for (outer, inner, x, y) in [
+        ("north", "south", 0.1, -0.72),
+        ("south", "north", -0.1, -0.75),
+    ] {
+        let input = serde_json::from_value(json!({"split":{
+            "bottom":[x,y],outer:{"inherit":{inner:{"inherit":{}}}}
+        }}))?;
+        let row = one(Source::Plan(&input, None), 46, 0);
+        let path = format!("{outer}/{inner}");
+        assert_eq!(row["adjustments"][0]["path"], path);
+        assert!(row["adjustments"][0]["px"].as_f64().unwrap() < 48.);
+        let split = &row["fitted"]["plan"]["split"];
+        assert_eq!(split["bottom"], row["initial"]["plan"]["split"]["bottom"]);
+        assert!(split["tip"].is_array());
+        let seat = at(&row["final"]["projection"]["seats"], &path);
+        assert_eq!(seat["instance"], true);
+        assert!(seat["px"].as_f64().unwrap() >= 48.);
+    }
+    Ok(())
+}
+
+#[test]
+fn withdrawn_choices_survive_and_replaying_the_input_cannot_silently_drop_them() -> Result<()> {
+    let row = one(FREE, 2092403, 4);
+    let fallback = one(FREE, 2078006, 70);
+    let step = &fallback["adjustments"][5];
+    assert_eq!(step["path"], "end/relay");
+    assert_eq!(step["action"], "blank");
+    assert!(step["removed"]["rail"].is_object());
+    assert_eq!(fallback["fitted"], step["trial"]);
+    for path in [
+        "end/relay",
+        "end/relay/end",
+        "end/relay/relay",
+        "end/relay/start",
+    ] {
+        assert_eq!(at(&fallback["choices"], path)["withdrawn_by"], "end/relay");
+    }
     assert_eq!(
-        at(&row["choices"], "north/south/south")["withdrawn_by"],
-        "north/south"
+        at(&fallback["choices"], "end/start").get("withdrawn_by"),
+        Some(&Value::Null)
     );
-    assert_eq!(at(&row["choices"], "north/south/south")["selected"], "etch");
     assert_eq!(
-        at(&row["final"]["projection"]["seats"], "north/south")["instance"],
+        at(&fallback["fitted"]["projection"]["seats"], "end/relay")["instance"],
         false
     );
     let plan: Composition = serde_json::from_value(row["initial"]["plan"].clone())?;
     let fixed = one(Source::Plan(&plan, None), 2092403, 4);
     assert_eq!(fixed["adjustments"][0]["action"], "reject");
+    assert_eq!(
+        fixed["adjustments"][0]["boundaries"][1]["boundary"],
+        "locked_tip"
+    );
+    assert_eq!(fixed["initial"], row["initial"]);
     assert!(fixed["fitted"].is_null() && fixed["final"].is_null());
     let early = one(FREE, 2092403, 0);
     let drawn = at(&early["choices"], "south/start");
@@ -203,7 +374,7 @@ fn recovered_tip_and_late_pruning_have_separate_histories() -> Result<()> {
 }
 
 #[test]
-fn a_failed_side_trial_is_separate_from_the_first_rejection() {
+fn a_failed_side_trial_keeps_the_repaired_static_layout() {
     let row = one(FREE, 2078007, 4);
     let step = &row["adjustments"][0];
     assert_eq!(step["action"], "keep_static");
@@ -211,8 +382,10 @@ fn a_failed_side_trial_is_separate_from_the_first_rejection() {
     assert_eq!(step["conflict"]["seats"], json!(["node1", "node3"]));
     assert!(step["swept_trial"].is_null());
     assert_ne!(step["trial"]["plan"], row["fitted"]["plan"]);
-    assert_eq!(row["initial"], row["fitted"]);
-    assert_eq!(row["rejection"], "occluded center");
+    assert_eq!(row["placement"][0]["reason"], "occluded center");
+    assert_eq!(row["placement"][0]["trial"], row["fitted"]["projection"]);
+    assert_eq!(row["fitted"]["projection"], row["final"]["projection"]);
+    assert!(row["rejection"].is_null());
 }
 
 #[test]
@@ -229,6 +402,7 @@ fn missing_mount_and_intent_mismatch_do_not_invent_a_projection_or_an_error() {
     let group = Composition::Group {
         seats: vec![],
         links: vec![],
+        mounts: vec![],
     };
     let count = one(Source::Plan(&group, None), 2078006, 2);
     assert_eq!(count["rejection"], "group seat count mismatch");

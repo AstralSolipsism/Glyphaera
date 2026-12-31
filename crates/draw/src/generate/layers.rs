@@ -4,6 +4,7 @@ mod band;
 mod etch;
 mod frieze;
 mod gaps;
+mod group;
 mod inversion;
 pub use band::Sector;
 pub use frieze::Ornament;
@@ -40,6 +41,9 @@ pub enum Composition {
     Group {
         links: Vec<Value>,
         seats: Vec<Option<Box<Self>>>,
+        /// Fixed [x, y, radius] in the root plane. Unspecified mounts follow the seed.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mounts: Vec<Option<[f32; 3]>>,
     },
     /// The existing seed-selected dial or strand.
     Insert,
@@ -85,6 +89,9 @@ pub enum Composition {
     Split {
         /// Upper vertex in the chord frame, before rotation.
         tip: Option<[f32; 2]>,
+        /// Lower vertex, shared by all inheriting descendants.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bottom: Option<[f32; 2]>,
         north: Option<Box<Self>>,
         south: Option<Box<Self>>,
     },
@@ -274,31 +281,70 @@ impl Composition {
         original: &mut Self,
         path: &[Mount],
         factor: f32,
+        automatic: bool,
         mut step: Option<&mut Adjustment>,
     ) -> Option<String> {
         let (mount, rest) = path.split_last()?;
         let seat = mount.seat();
         let child = self.child(&seat.id).as_deref_mut().unwrap();
         let source = original.child(&seat.id).as_deref_mut().unwrap();
-        if let Some(change) = child.expand(source, rest, factor, step.as_deref_mut()) {
+        if let Some(change) = child.expand(source, rest, factor, automatic, step.as_deref_mut()) {
             return Some(format!("{}/{}", seat.id, change));
         }
 
         // Locks come from the input. A second child may need to enlarge
         // the same boundary again until it reaches its limit.
-        let needed = seat.scale * factor;
+        // An inherited wall has no local parameter: carry its demand to
+        // the owner of the shared vertices before enlarging the carrier.
+        let inherited = if matches!(child, Self::Inherit { .. }) {
+            rest.last()
+        } else {
+            None
+        };
+        let mut wall = seat;
+        let mut needed = wall.scale * factor;
         let (boundary, change) = match (self, original) {
-            (Self::Split { tip, .. }, Self::Split { tip: None, .. }) if seat.id == "north" => {
-                // A centered vertex yields the greatest inradius for a given
-                // height. Invert r = h / (1 + sqrt(1 + h²)) inside the unit disc.
-                let r = needed.min(std::f32::consts::SQRT_2 - 1.);
-                let h = 2. * r / (1. - r * r);
-                if *tip == Some([0., h]) {
-                    ("tip_limit", None)
+            (
+                Self::Split { tip, bottom, .. },
+                Self::Split {
+                    tip: upper,
+                    bottom: lower,
+                    ..
+                },
+            ) => {
+                // An explicit plan keeps the seeded lower vertex unless supplied.
+                let mut boundary = if seat.id == "south" {
+                    "fixed_south"
                 } else {
-                    *tip = Some([0., h]);
-                    ("tip", Some(format!("tip=[0,{h}]")))
+                    "locked_tip"
+                };
+                let mut change = None;
+                // A repeated wall contributes its radius twice to this path.
+                let repeated = inherited.is_some_and(|m| m.seat().id == seat.id);
+                let growth = if repeated { factor.sqrt() } else { factor };
+                for target in inherited.filter(|_| !repeated).into_iter().chain([mount]) {
+                    let (vertex, sign, name, limit) = match target.seat().id.as_str() {
+                        "north" if upper.is_none() => (&mut *tip, 1., "tip", "tip_limit"),
+                        "south" if automatic && lower.is_none() => {
+                            (&mut *bottom, -1., "bottom", "bottom_limit")
+                        }
+                        _ => continue,
+                    };
+                    wall = target.seat();
+                    needed = wall.scale * growth;
+                    // Invert the largest inradius at height h, r = h / (1 + sqrt(1+h²)).
+                    let r = needed.min(std::f32::consts::SQRT_2 - 1.);
+                    let h = sign * 2. * r / (1. - r * r);
+                    if *vertex == Some([0., h]) {
+                        boundary = limit;
+                        continue;
+                    }
+                    *vertex = Some([0., h]);
+                    boundary = name;
+                    change = Some(format!("{name}=[0,{h}]"));
+                    break;
                 }
+                (boundary, change)
             }
             (Self::Rail { sweep, .. }, Self::Rail { sweep: None, .. }) => {
                 if let Some(fitted) = mount.fit_sweep(rest, needed, sweep.is_some()) {
@@ -308,15 +354,47 @@ impl Composition {
                     ("sweep_limit", None)
                 }
             }
+            (
+                Self::Band {
+                    inversion: Some(inv),
+                    hole,
+                    rim,
+                    ..
+                },
+                _,
+            ) if automatic => {
+                if inv.expand(*hole, rim.len(), factor) {
+                    (
+                        "inversion",
+                        Some(format!("inversion radius={}", inv.radius)),
+                    )
+                } else {
+                    ("inversion_limit", None)
+                }
+            }
+            (Self::Radial { rim, .. } | Self::Band { rim, .. }, _) if automatic => {
+                let i = seat.id.parse::<usize>().unwrap() / 2;
+                let j = (i + 1) % rim.len();
+                if rim[i] == 1. && rim[j] == 1. {
+                    ("rim_limit", None)
+                } else {
+                    for v in [i, j] {
+                        rim[v] = (rim[v] * factor).min(1.);
+                    }
+                    (
+                        "rim",
+                        Some(format!("rim[{i}]={}, rim[{j}]={}", rim[i], rim[j])),
+                    )
+                }
+            }
+            (_, Self::Radial { .. } | Self::Band { .. }) => ("locked_rim", None),
             (_, Self::Inherit { .. }) => ("inherited", None),
-            (_, Self::Split { .. }) if seat.id != "north" => ("fixed_south", None),
-            (_, Self::Split { .. }) => ("locked_tip", None),
             (_, Self::Rail { .. }) => ("locked_sweep", None),
             _ => ("fixed", None),
         };
         if let Some(step) = step {
             step.boundaries.push(json!({
-                "seat": seat.id, "boundary": boundary, "scale": seat.scale, "needed": needed
+                "seat": wall.id, "boundary": boundary, "scale": wall.scale, "needed": needed
             }));
         }
         change
@@ -333,7 +411,13 @@ impl Composition {
         // Leave one pixel for the perspective shift of the moving center.
         // Reproject after each adjustment, even at the geometric limit.
         let growth = (MIN_INSTANCE_RADIUS_PX + 1.) / missing.pixels;
-        if let Some(change) = self.expand(original, &missing.path, growth, step.as_deref_mut()) {
+        if let Some(change) = self.expand(
+            original,
+            &missing.path,
+            growth,
+            automatic,
+            step.as_deref_mut(),
+        ) {
             return Ok(format!("{reason}, try {change}"));
         }
         if !automatic {
@@ -411,6 +495,7 @@ impl Composition {
         }
         let [north, south] = branches;
         Self::Split {
+            bottom: None,
             tip: Some([(f32::from(k[5]) / 255. - 0.5) * 0.68, 0.9]),
             north,
             south,
@@ -435,6 +520,7 @@ impl Composition {
             (0x80..=0xaf, Scope::Root) => Self::Group {
                 links: Vec::new(),
                 seats: vec![None; super::cluster_count(k)],
+                mounts: Vec::new(),
             },
             (0x50..=0x5f, _) => Self::orbit(k),
             (0x68..=0x6f, _) => Self::band(k),
@@ -453,6 +539,7 @@ impl Composition {
             (0x20.., Scope::Root) => return None,
             (byte, _) if byte & 16 == 0 => Self::Split {
                 tip: None,
+                bottom: None,
                 north: None,
                 south: None,
             },
@@ -483,13 +570,25 @@ impl Composition {
         let k = frame.key;
         match self {
             Self::Cluster { .. } => anyhow::bail!("cluster requires the root frame"),
-            Self::Group { links, seats } => {
+            Self::Group {
+                links,
+                seats,
+                mounts,
+            } => {
                 ensure!(
                     matches!(parent, Scope::Root),
                     "group requires the root frame"
                 );
-                let (name, mut layout) =
-                    super::compose(k, Playback::Static, true, Some((&mut frame, seats)))?;
+                ensure!(
+                    mounts.is_empty() || mounts.len() == seats.len(),
+                    "group mount count mismatch"
+                );
+                let group = Group {
+                    frame: &mut frame,
+                    seats,
+                    mounts,
+                };
+                let (name, mut layout) = super::compose(k, Playback::Static, true, Some(group))?;
                 if frame.trace.is_some() {
                     *links = connect(k, &layout)?;
                 }
@@ -559,8 +658,18 @@ impl Composition {
                 };
                 Ok((name, layout))
             }
-            Self::Split { tip, north, south } => {
-                let [top, bottom] = tips(k);
+            Self::Split {
+                tip,
+                bottom,
+                north,
+                south,
+            } => {
+                let [top, low] = tips(k);
+                let bottom = bottom.map(Vec2::from).unwrap_or(low);
+                ensure!(
+                    bottom.y < 0. && bottom.length_squared() <= 1.,
+                    "split bottom must lie in the lower unit half-disc"
+                );
                 let top = tip.map(Vec2::from).unwrap_or(top);
                 ensure!(
                     top.y > 0. && top.length_squared() <= 1.,
@@ -699,7 +808,39 @@ pub(super) enum Reservation {
     Etch(etch::Etch),
 }
 
-pub(super) struct Frame<'a> {
+pub(super) struct Group<'a, 'b> {
+    frame: &'a mut Frame<'b>,
+    seats: &'a mut [Option<Box<Composition>>],
+    mounts: &'a [Option<[f32; 3]>],
+}
+
+impl Group<'_, '_> {
+    pub(super) fn place(
+        &mut self,
+        layout: &mut Value,
+        i: usize,
+        at: Vec2,
+        axis: Vec2,
+        radius: f32,
+    ) -> Result<()> {
+        let [x, y, r] = self
+            .mounts
+            .get(i)
+            .copied()
+            .flatten()
+            .unwrap_or([at.x, at.y, radius]);
+        self.frame.place(
+            layout,
+            &super::node_id(i),
+            Vec2::new(x, y),
+            axis,
+            [r; 2],
+            &mut self.seats[i],
+        )
+    }
+}
+
+struct Frame<'a> {
     key: &'a [u8; 32],
     pixels: f32,
     path: &'a str,
@@ -761,6 +902,26 @@ pub(super) fn fit(
         r.initial = Some(decisions::snapshot(&pose, Some(current)));
     }
     let log = &mut trace.adjustments;
+    if let Composition::Group { mounts, .. } = current {
+        let positions = group::fit(&pose, &layout, mounts, record.as_deref_mut());
+        if let Some(step) = record.as_mut().and_then(|r| r.placement.last_mut()) {
+            step["action"] = if positions.is_some() {
+                "accept"
+            } else {
+                "reset"
+            }
+            .into();
+        }
+        if let Some(positions) = positions {
+            *mounts = positions;
+            (_, layout, wire) = static_layout(key, current, None, reservations, None)?;
+            pose = wire.initial_pose();
+            if let Some(r) = &mut record {
+                r.fitted = Some(decisions::snapshot(&pose, Some(current)));
+            }
+            log.push("refit group mounts and bridge sockets".into());
+        }
+    }
     'fit: loop {
         if let Err(missing) = quality::readable(&pose, Camera::new(&pose, POSTER_SIZE)) {
             let source = original.get_or_insert_with(|| current.clone());
@@ -1078,7 +1239,7 @@ impl Frame<'_> {
         (available, Some(draw_px))
     }
 
-    pub(super) fn place(
+    fn place(
         &mut self,
         layout: &mut Value,
         id: &str,
