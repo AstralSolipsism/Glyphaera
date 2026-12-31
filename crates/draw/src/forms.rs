@@ -565,16 +565,24 @@ impl Forms {
         spin: Option<Rotation>,
         variant: Option<usize>,
     ) -> Result<crate::Selection<()>> {
-        crate::generate::choose(seed, Playback::Static, variant, None, |formation| {
-            self.screen(formation, spin).map(drop)
-        })
+        crate::generate::choose(
+            seed,
+            crate::Source::Free(Playback::Static),
+            variant,
+            None,
+            |formation| self.screen(formation, spin).map(drop),
+        )
     }
 
     /// Also measure the checked front views after selection.
     pub fn compare(&self, seed: u64, spin: Option<Rotation>) -> Result<crate::Selection> {
-        let selected = crate::generate::choose(seed, Playback::Static, None, None, |formation| {
-            self.screen(formation, spin)
-        })?;
+        let selected = crate::generate::choose(
+            seed,
+            crate::Source::Free(Playback::Static),
+            None,
+            None,
+            |formation| self.screen(formation, spin),
+        )?;
         Ok(selected.diagnose(|(first, others)| crate::Rating::measure(&first, others)))
     }
 

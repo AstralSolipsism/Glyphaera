@@ -11,9 +11,9 @@ pub use rotation::Rotation;
 pub use show::Show;
 
 pub use generate::{
-    Composition, Emphasis, Exploration, Intent, Inversion, Ornament, Rating, Region, Sample,
-    Sector, Selection, Structure, candidates, compare, dress, explore, generate, inspect, motions,
-    sample, sample_for, select, studies, wireframes,
+    Composition, DecisionLog, Emphasis, Exploration, Intent, Inversion, Ornament, Rating, Region,
+    Sample, Sector, Selection, Source, Structure, candidates, compare, dress, explore,
+    explore_with_log, generate, inspect, motions, sample, sample_for, select, studies, wireframes,
 };
 pub use geometry::{Bridge, Camera, GAUGE};
 pub use renderer::Renderer;

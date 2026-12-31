@@ -1,6 +1,8 @@
+use super::decisions::{self, Conflict};
 use crate::{Bridge, Camera, Formation, POSTER_SIZE, Phase, Playback};
 use bevy::math::{Mat3, Vec2, Vec3, Vec4Swizzles};
 use rig::{Rig, Route};
+use serde_json::Value;
 
 /// Compare only the large-scale structure. Sorting removes node labels,
 /// reflection and rotation. Links and decoration may differ on similar frames.
@@ -31,11 +33,24 @@ impl Skeleton {
 /// Check the declared spatial requirements and sampled views for this use.
 /// Loading an archive alone does not perform candidate selection.
 pub fn inspect(score: &Formation) -> Result<Skeleton, &'static str> {
+    inspect_with(score, None)
+}
+
+pub(super) fn inspect_with(
+    score: &Formation,
+    mut record: Option<(&Value, &mut Option<Value>)>,
+) -> Result<Skeleton, &'static str> {
     let pose = score.initial_pose();
+    let mut view = |p: &crate::Pose| {
+        check_with(
+            p,
+            record.as_mut().map(|(layout, out)| (*layout, &mut **out)),
+        )
+    };
     if score.playback() == Playback::Static {
-        check(&pose)?;
+        view(&pose)?;
     } else {
-        lunar_views(score, check)?;
+        lunar_views(score, view)?;
     }
     // The signature annotates an admitted composition. Use evaluated geometry
     // so parent transforms and depth survive independently of storage order.
@@ -54,7 +69,7 @@ pub fn inspect(score: &Formation) -> Result<Skeleton, &'static str> {
 
 fn lunar_views(
     score: &Formation,
-    check: impl Fn(&crate::Pose) -> Result<(), &'static str>,
+    mut check: impl FnMut(&crate::Pose) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
     for id in Phase::ALL {
         let mut rig = Rig::with_formation(id, score.clone());
@@ -106,14 +121,17 @@ impl Mount<'_> {
 }
 
 impl Shortfall<'_> {
-    pub(crate) fn reason(&self) -> String {
-        let path = self
-            .path
+    pub(super) fn path(&self) -> String {
+        self.path
             .iter()
             .rev()
             .map(|m| m.seat().id.as_str())
             .collect::<Vec<_>>()
-            .join("/");
+            .join("/")
+    }
+
+    pub(crate) fn reason(&self) -> String {
+        let path = self.path();
         format!(
             "{path}: {} px < {} px",
             self.pixels,
@@ -181,14 +199,33 @@ fn detail<'a>(pose: &'a crate::Pose, camera: Camera, view: View<'_>) -> Result<(
 }
 
 pub(crate) fn check(pose: &crate::Pose) -> Result<(), &'static str> {
+    check_with(pose, None)
+}
+
+pub(super) fn check_with(
+    pose: &crate::Pose,
+    record: Option<(&Value, &mut Option<Value>)>,
+) -> Result<(), &'static str> {
+    let mut hit = Conflict::default();
     check_group(
         pose,
         Camera::new(pose, POSTER_SIZE),
         pose.formation.playback(),
+        &mut hit,
     )
+    .inspect_err(|_| {
+        if let Some((layout, out)) = record {
+            *out = Some(hit.describe(layout, pose));
+        }
+    })
 }
 
-fn check_group(pose: &crate::Pose, cam: Camera, playback: Playback) -> Result<(), &'static str> {
+fn check_group(
+    pose: &crate::Pose,
+    cam: Camera,
+    playback: Playback,
+    hit: &mut Conflict,
+) -> Result<(), &'static str> {
     // A declaration in an unexpanded instance has no evaluated geometry.
     if pose.instances.len()
         != pose
@@ -198,13 +235,21 @@ fn check_group(pose: &crate::Pose, cam: Camera, playback: Playback) -> Result<()
             .filter(|s| s.instance.is_some())
             .count()
     {
+        let first = pose.formation.chains().count();
+        for (i, child) in pose.formation.children().iter().enumerate() {
+            if child.instance.is_some() && !pose.instances.iter().any(|(j, _)| *j == first + i) {
+                hit.seats.push((i, None));
+                break;
+            }
+        }
         return Err("unscreened instance");
     }
-    let covers = super::relations::check(pose, cam)?;
-    screen(pose, cam, playback, &covers)?;
+    let covers = super::relations::check(pose, cam, &mut hit.relation)?;
+    screen(pose, cam, playback, &covers, hit)?;
     // Instances share the root clock, but each owns its links and cover pairs.
     for (i, local) in &pose.instances {
-        check_group(local, cam.mounted(pose.satellites[*i]), playback)?;
+        check_group(local, cam.mounted(pose.satellites[*i]), playback, hit)
+            .inspect_err(|_| hit.parents.push(*i))?;
     }
     // Coplanar plates may share engraving. A ring wall still excludes
     // any material in its radial interval, including on the same plane.
@@ -212,12 +257,13 @@ fn check_group(pose: &crate::Pose, cam: Camera, playback: Playback) -> Result<()
     let children = pose.formation.children();
     for (i, child) in children.iter().enumerate() {
         let Some(a) = child.face.bore() else { continue };
-        for (other, &seat) in children[..i].iter().zip(seats) {
+        for (j, (other, &seat)) in children[..i].iter().zip(seats).enumerate() {
             let Some(b) = other.face.bore() else { continue };
             let ring = a > 0. || b > 0.;
             if (ring || (child.face == rig::Face::Plate && other.face == rig::Face::Plate))
                 && crate::geometry::intersect(seats[i], seat, [a, b], ring)
             {
+                hit.seats.extend([(i, None), (j, None)]);
                 return Err(if ring {
                     "intersecting annulus"
                 } else {
@@ -235,9 +281,10 @@ fn screen(
     cam: Camera,
     playback: Playback,
     covers: &[[usize; 2]],
+    hit: &mut Conflict,
 ) -> Result<(), &'static str> {
     let half = Vec2::from(POSTER_SIZE.map(|v| v as f32)) * 0.5;
-    for (motif, &ring) in pose.motifs().zip(&pose.rings) {
+    for (i, (motif, &ring)) in pose.motifs().zip(&pose.rings).enumerate() {
         if let rig::Motif::Drawing(drawing) = motif {
             let projection = cam.mounted(ring);
             let scale = if drawing.border {
@@ -245,10 +292,11 @@ fn screen(
             } else {
                 1.
             };
-            for path in &drawing.paths {
+            for (j, path) in drawing.paths.iter().enumerate() {
                 for p in crate::mesh::edges(path, pose).into_iter().flatten() {
                     let q = projection.clip((p * scale).extend(0.));
                     if q.x.abs().max(q.y.abs()) >= q.w {
+                        hit.stroke = Some([i, j]);
                         return Err("clipped path");
                     }
                 }
@@ -270,9 +318,9 @@ fn screen(
     for (i, &disc) in pose.satellites.iter().enumerate() {
         // Siblings within an instance are checked in their own frame.
         let prior = footprints.len();
-        let mut mark = |plate: Mat3, seat: Option<usize>| {
+        let mut mark = |plate: Mat3, seat: Option<usize>, inner: Option<usize>| {
             let center = plate.z_axis.truncate() * half / plate.z_axis.z;
-            for &(other, p, previous) in &footprints[..prior] {
+            for &(other, p, previous, address) in &footprints[..prior] {
                 if let (Some(a), Some(b)) = (previous, seat)
                     && covers.contains(&[a, b])
                 {
@@ -280,19 +328,21 @@ fn screen(
                 }
                 let axis: Vec2 = center - other;
                 if axis == Vec2::ZERO || extent(p, axis * half) + extent(plate, -axis * half) > 0. {
+                    hit.seats.extend([address, (i, inner)]);
                     return Err("occluded center");
                 }
             }
-            footprints.push((center, plate, seat));
+            footprints.push((center, plate, seat, (i, inner)));
             Ok(())
         };
         let plate = cam.plate(disc);
         if !crate::geometry::in_frame(plate, POSTER_SIZE) {
+            hit.seats.push((i, None));
             return Err("clipped seat");
         }
         if playback != Playback::Static || !hollow(pose, i) {
-            mark(plate, Some(i))?;
-            centers.push((plate.inverse(), Some(i)));
+            mark(plate, Some(i), None)?;
+            centers.push((plate.inverse(), Some(i), (i, None)));
         }
         let Some((_, local)) = pose.instances.iter().find(|(index, _)| *index == i) else {
             continue;
@@ -304,10 +354,10 @@ fn screen(
                     continue;
                 }
                 let plate = mounted.plate(insert);
-                mark(plate, None)?;
+                mark(plate, None, Some(j))?;
                 // A raised concentric ornament shares the center socket.
                 let concentric = insert.center.truncate().length() <= crate::geometry::COPLANAR;
-                centers.push((plate.inverse(), concentric.then_some(i)));
+                centers.push((plate.inverse(), concentric.then_some(i), (i, Some(j))));
             }
         } else if let Some(reach) = local
             .satellites
@@ -317,35 +367,51 @@ fn screen(
         {
             // The rotating inserts sweep concentric discs. Their union is
             // protected independently even inside the parent's own ink.
-            mark(plate * Mat3::from_scale(Vec2::splat(reach / INK)), None)?;
+            mark(
+                plate * Mat3::from_scale(Vec2::splat(reach / INK)),
+                None,
+                None,
+            )?;
         }
     }
 
-    visit_bridges(pose, cam, |point, sockets| {
+    let mut bridge = decisions::Bridge::default();
+    visit_bridges(pose, cam, &mut bridge, |point, sockets| {
         let q = cam.clip(point);
         if q.x.abs().max(q.y.abs()) >= q.w {
             return Err("clipped bridge");
         }
-        for &(inverse, endpoint) in &centers {
+        for &(inverse, endpoint, address) in &centers {
             if endpoint.is_some() && sockets.contains(&endpoint) {
                 continue;
             }
             let local = inverse * q.xyw();
             if local.truncate().length_squared() < (local.z * INK).powi(2) {
+                hit.seats.push(address);
+                hit.distance = Some(local.truncate().length() / local.z.abs());
                 return Err("bridge through center");
             }
         }
         Ok(())
+    })
+    .inspect_err(|_| {
+        if let Some(i) = bridge.blocker {
+            hit.seats.push((i, None));
+        }
+        hit.bridge = Some(bridge);
     })
 }
 
 pub(super) fn visit_bridges(
     pose: &crate::Pose,
     cam: Camera,
+    cursor: &mut decisions::Bridge,
     mut clear: impl FnMut(Vec3, &[Option<usize>]) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
-    for ((link, route), (seats, mut waypoints)) in pose.routes().zip(pose.formation.link_anchors())
+    for (index, ((link, route), (seats, mut waypoints))) in
+        pose.routes().zip(pose.formation.link_anchors()).enumerate()
     {
+        cursor.index = index;
         let required = matches!(
             route,
             Route::Beam {
@@ -379,12 +445,14 @@ pub(super) fn visit_bridges(
             } => {
                 // Only the spur's own target is a socket. Its root must
                 // clear both end plates, and the trunk must clear the target.
-                for (branch, target) in branches.into_iter().zip(waypoints) {
+                for (i, (branch, target)) in branches.into_iter().zip(waypoints).enumerate() {
+                    cursor.branch = Some(i);
                     let root = link.start.center.lerp(link.end.center, branch.at);
                     for t in crate::geometry::rail_steps() {
                         clear(root.lerp(branch.to.center, t), &[target])?;
                     }
                 }
+                cursor.branch = None;
                 // Center-to-center beams and physical sockets intentionally
                 // enter the attached plates. Rim-trimmed beams stop outside.
                 let sockets = if rim == rig::Rim::Trim(true) {
@@ -403,10 +471,13 @@ pub(super) fn visit_bridges(
                             return Err("reversed socket beam");
                         }
                         let seats = &pose.satellites[pose.formation.chains().count()..];
-                        for (child, &plate) in pose.formation.children().iter().zip(seats) {
+                        for (i, (child, &plate)) in
+                            pose.formation.children().iter().zip(seats).enumerate()
+                        {
                             if let Some(bore) = child.face.bore()
                                 && cam.covers(plate, bore, a.midpoint(b))
                             {
+                                cursor.blocker = Some(i);
                                 return Err("occluded socket beam");
                             }
                         }
@@ -502,8 +573,15 @@ fn inspect_original_candidates_even_when_an_earlier_pick_now_passes() {
         (15, 42, None),
     ] {
         let (_, score) = cluster(seed, index, Playback::Lunar);
-        let projected =
-            |pose: &crate::Pose| screen(pose, Camera::new(pose, POSTER_SIZE), Playback::Lunar, &[]);
+        let projected = |pose: &crate::Pose| {
+            screen(
+                pose,
+                Camera::new(pose, POSTER_SIZE),
+                Playback::Lunar,
+                &[],
+                &mut Conflict::default(),
+            )
+        };
         assert_eq!(lunar_views(&score, projected).err(), expected, "{seed}");
         // In 98 the plates cross before the clipping view is reached.
         assert_eq!(

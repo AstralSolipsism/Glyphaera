@@ -69,6 +69,6 @@ impl<T> Selection<T> {
 
 /// Explicit visual diagnostics for the default selection.
 pub fn compare(seed: u64, playback: Playback) -> Result<Selection> {
-    let selected = choose(seed, playback, None, None, Ok)?;
+    let selected = choose(seed, super::Source::Free(playback), None, None, Ok)?;
     Ok(selected.diagnose(|formation| Rating::of(&formation)))
 }
