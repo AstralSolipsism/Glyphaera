@@ -140,3 +140,69 @@ fn turning_checks_interior_angles_and_keeps_physical_sockets() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn cast_holds_only_obstructed_seats_and_rechecks_the_selected_interval() -> Result<()> {
+    let turn = view(0., 38.);
+    let sample = Source::Spatial(turn).select(2078001, Some(4), None)?.winner;
+    let asset = Formation::parse(&sample.config)?;
+    let mut front = view(0., 0.).scene(&asset)?;
+    let front_cast = front.set_cast()?;
+    let mut side = view(38., 38.).scene(&asset)?;
+    assert!(side.set_forms(front_cast).is_err());
+    assert_eq!(side.form_target(), None);
+    let still = side.pose().clone();
+    let fitted = side.set_cast()?;
+    side.select_form("rise")?;
+    side.advance(0.5);
+    let now = side.pose().clone();
+    assert_eq!(now.yaw, 38_f32.to_radians());
+    assert_eq!(now.satellites[0], still.satellites[0]);
+    assert_ne!(now.satellites, still.satellites);
+    side.select_form("fan")?;
+    assert_eq!(*side.pose(), now);
+    let mut replay = view(38., 38.).scene(&asset)?;
+    replay.set_forms(serde_json::from_slice(&serde_json::to_vec(&fitted)?)?)?;
+    replay.select_form("rise")?;
+    replay.advance(0.5);
+    replay.select_form("fan")?;
+    replay.advance(0.3);
+    side.advance(0.3);
+    assert_eq!(side.pose(), replay.pose());
+    side.clear_forms();
+    assert_eq!(*side.pose(), still);
+    Ok(())
+}
+
+#[test]
+fn a_plate_can_pass_through_the_bore_but_cannot_sweep_through_the_wall() -> Result<()> {
+    let front = view(0., 0.);
+    let sample = Source::Spatial(front)
+        .select(2078000, Some(0), None)?
+        .winner;
+    let mut asset: Value = serde_json::from_slice(&sample.config)?;
+    asset["links"] = json!([]);
+    asset["children"] = json!([
+        {"id":"outer","parent":"base","offset":[0,0,0],"scale":0.55,"face":{"annulus":{"inner":0.75}}},
+        {"id":"inset","parent":"base","offset":[0,0,-0.3],"scale":0.18,"face":"plate"}
+    ]);
+    let mut scene = front.scene(&Formation::parse(&serde_json::to_vec(&asset)?)?)?;
+    let graph = |x: f32| {
+        serde_json::from_value(json!({
+            "initial":"a","seconds":1.,"redirect":"target",
+            "forms":{"a":{"to":["b"]},"b":{"offsets":{"inset":[x,0,0.6,0]}}}
+        }))
+    };
+    scene.set_forms(graph(0.)?)?;
+    scene.select_form("b")?;
+    scene.advance(0.5);
+    let before = scene.pose().clone();
+    let err = scene.set_forms(graph(0.70)?).unwrap_err();
+    let why = format!("{err:#}");
+    assert!(
+        why.contains("a -> b at 12/24") && why.contains("intersecting annulus"),
+        "{why}"
+    );
+    assert_eq!(scene.pose(), &before);
+    Ok(())
+}

@@ -1,5 +1,5 @@
-use crate::{Camera, Frame, POSTER_SIZE, Playback, Pose, Scene, generate::quality};
-use anyhow::{Result, ensure};
+use crate::{Camera, Frame, POSTER_SIZE, Playback, Pose, Scene, Spatial, generate::quality};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 /// Signed turns per cycle on the first seat and all remaining direct seats.
@@ -21,6 +21,14 @@ impl Rotation {
             primary: turns(bytes[1]),
             others: turns(bytes[2]),
         }
+    }
+
+    pub(super) fn validate(self) -> Result<()> {
+        ensure!(
+            self.period.is_finite() && self.period > 0.,
+            "expected a positive finite period"
+        );
+        Ok(())
     }
 
     fn turns(self, index: usize) -> i8 {
@@ -46,9 +54,11 @@ pub(super) struct Spin {
 
 impl Spin {
     pub fn start(rotation: Rotation, base: &Pose) -> Self {
-        let seats = (0..base.satellites.len())
-            .map(|i| (rotation.turns(i), 0.))
-            .collect();
+        Self::new(rotation, base.satellites.len())
+    }
+
+    pub fn new(rotation: Rotation, count: usize) -> Self {
+        let seats = (0..count).map(|i| (rotation.turns(i), 0.)).collect();
         Self {
             rotation,
             elapsed: 0.,
@@ -69,39 +79,68 @@ impl Spin {
         }
     }
 
-    pub fn apply(&self, pose: &mut Pose, future: f64) {
+    pub fn angle(&self, i: usize, future: f64) -> f32 {
+        let (turns, start) = self.seats[i];
         let period = self.rotation.period;
-        for (seat, &(turns, start)) in pose.satellites.iter_mut().zip(&self.seats) {
-            let cycle = (self.elapsed - start + future) % period / period;
-            seat.spin += ((cycle * f64::from(turns)).fract() * std::f64::consts::TAU) as f32;
+        let cycle = (self.elapsed - start + future) % period / period;
+        ((cycle * f64::from(turns)).fract() * std::f64::consts::TAU) as f32
+    }
+
+    pub fn apply(&self, pose: &mut Pose, future: f64) {
+        for (i, seat) in pose.satellites.iter_mut().enumerate() {
+            seat.spin += self.angle(i, future);
         }
     }
 
-    pub fn validate(&self, base: &Pose) -> Result<()> {
+    pub fn validate(&self, base: &Pose, views: Option<Spatial>) -> Result<()> {
         ensure!(
             base.formation.playback() == Playback::Static,
             "rotation requires static playback"
         );
-        ensure!(
-            self.rotation.period.is_finite() && self.rotation.period > 0.,
-            "expected a positive finite period"
-        );
+        self.rotation.validate()?;
         let mut pose = base.clone();
         // Sample the fastest seat at intervals of at most three degrees.
         let steps = self.rotation.steps();
         for step in 0..steps {
             pose.satellites.clone_from(&base.satellites);
             self.apply(&mut pose, self.rotation.period * step as f64 / steps as f64);
-            check(&pose).map_err(|reason| anyhow::anyhow!("{reason} at {step}/{steps}"))?;
+            let result = check(&mut pose, views, &[]);
+            if views.is_some() {
+                result.with_context(|| format!("rotation at {step}/{steps}"))?;
+            } else {
+                result.map_err(|reason| anyhow::anyhow!("{reason} at {step}/{steps}"))?;
+            }
         }
         Ok(())
     }
 }
 
-pub(super) fn check(pose: &Pose) -> Result<()> {
-    quality::check(pose).map_err(anyhow::Error::msg)?;
-    quality::readable(pose, Camera::new(pose, POSTER_SIZE))
-        .map_err(|missing| anyhow::anyhow!("rotation hides detail on {}", missing.reason()))
+pub(super) fn check(pose: &mut Pose, views: Option<Spatial>, layers: &[[usize; 2]]) -> Result<()> {
+    let inspect = |pose: &Pose| -> Result<()> {
+        let camera = Camera::new(pose, POSTER_SIZE);
+        for &[a, b] in layers {
+            camera
+                .check_layer(pose.satellites[a], pose.satellites[b])
+                .map_err(anyhow::Error::msg)
+                .with_context(|| format!("plate {a} over {b}"))?;
+        }
+
+        if views.is_some() {
+            return quality::motion(pose);
+        }
+        quality::check(pose).map_err(anyhow::Error::msg)?;
+        quality::readable(pose, camera)
+            .map_err(|missing| anyhow::anyhow!("rotation hides detail on {}", missing.reason()))
+    };
+    if let Some(view) = views {
+        for yaw in view.angles() {
+            pose.yaw = yaw;
+            inspect(pose).with_context(|| format!("yaw {}°", yaw.to_degrees()))?;
+        }
+        Ok(())
+    } else {
+        inspect(pose)
+    }
 }
 
 impl Scene {
@@ -109,9 +148,13 @@ impl Scene {
     pub fn set_rotation(&mut self, rotation: Option<Rotation>) -> Result<()> {
         let spin = rotation.map(|r| Spin::start(r, self.pose()));
         if let Some(p) = &self.frame().forms {
-            p.validate(self.0.world().resource::<rig::Rig>(), spin.as_ref())?;
+            p.validate(
+                self.0.world().resource::<rig::Rig>(),
+                spin.as_ref(),
+                self.frame().spatial,
+            )?;
         } else if let Some(r) = &spin {
-            r.validate(&self.pose().formation.initial_pose())?;
+            r.validate(&self.pose().formation.initial_pose(), self.frame().spatial)?;
         }
         self.0.world_mut().resource_mut::<Frame>().rotation = spin;
         self.0.update();

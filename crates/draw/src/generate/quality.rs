@@ -226,6 +226,47 @@ pub(crate) fn check(pose: &crate::Pose) -> Result<(), &'static str> {
     check_with(pose, |_, _| {})
 }
 
+// Carry the actual joint names through the same errors returned to the
+// host. Fitting never infers a cause from the human-readable reason.
+#[derive(Debug)]
+pub(crate) struct Affected(pub Vec<String>);
+
+impl std::fmt::Display for Affected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "motion at {}", self.0.join(", "))
+    }
+}
+
+pub(crate) fn motion(pose: &crate::Pose) -> anyhow::Result<()> {
+    let mut hit = Conflict::default();
+    if let Err(reason) = check_pose(pose, &mut hit) {
+        let mut seats = Vec::new();
+        if let Some(&carrier) = hit.parents.last() {
+            seats.push(carrier);
+        } else {
+            seats.extend(hit.seats.iter().map(|s| s.0));
+            if let Some(beam) = hit.bridge {
+                let (ends, via) = pose.formation.link_anchors().nth(beam.index).unwrap();
+                seats.extend(ends.into_iter().chain(via).flatten());
+            }
+        }
+        seats.sort_unstable();
+        seats.dedup();
+        let first = pose.formation.chains().count();
+        let ids = seats
+            .into_iter()
+            .filter_map(|i| i.checked_sub(first))
+            .map(|i| pose.formation.children()[i].id.clone())
+            .collect();
+        return Err(anyhow::Error::msg(reason).context(Affected(ids)));
+    }
+    if let Err(missing) = readable(pose, Camera::new(pose, POSTER_SIZE)) {
+        let id = missing.path.last().unwrap().seat().id.clone();
+        return Err(anyhow::Error::msg(missing.reason()).context(Affected(vec![id])));
+    }
+    Ok(())
+}
+
 pub(super) fn check_with(
     pose: &crate::Pose,
     on_conflict: impl FnOnce(&Conflict, &crate::Pose),

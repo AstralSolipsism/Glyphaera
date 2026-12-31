@@ -8,7 +8,7 @@ mod rotation;
 mod show;
 pub use forms::Forms;
 pub use rotation::Rotation;
-pub use show::Show;
+pub use show::{Show, Stage};
 
 pub use generate::planar::{Planar, PlanarPlan};
 pub use generate::{
@@ -92,6 +92,7 @@ impl Pack {
 struct Frame {
     seconds: f64,
     pose: Pose,
+    spatial: Option<Spatial>,
     rotation: Option<rotation::Spin>,
     forms: Option<forms::Player>,
 }
@@ -102,6 +103,9 @@ fn animate(rig: Res<Rig>, mut frame: ResMut<Frame>) {
         .forms
         .as_ref()
         .map_or_else(|| rig.pose(frame.seconds), |p| p.pose(&rig));
+    if let Some(view) = frame.spatial {
+        frame.pose.yaw = view.yaw_deg[0].to_radians();
+    }
     if let Some(spin) = &frame.rotation {
         spin.apply(&mut frame.pose, 0.);
     }
@@ -126,6 +130,7 @@ impl Scene {
         app.insert_resource(Frame {
             seconds,
             pose: rig.pose(seconds),
+            spatial: None,
             rotation: None,
             forms: None,
         })

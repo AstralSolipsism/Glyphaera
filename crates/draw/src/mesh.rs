@@ -528,10 +528,10 @@ impl Batch {
         if !wire {
             pen.palette(asset.style());
         }
-        for layer in asset.layers() {
+        for (layer, (_, center, angle)) in asset.layers().iter().zip(asset.placements()) {
             let d = Disc {
-                center: Vec2::from(layer.center).extend(0.),
-                rotation: bevy::math::Quat::IDENTITY,
+                center: Vec2::from(center).extend(0.),
+                rotation: bevy::math::Quat::from_rotation_z(angle),
                 radius: layer.radius,
                 spin: 0.,
                 opacity: 1.,

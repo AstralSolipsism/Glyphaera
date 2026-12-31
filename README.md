@@ -508,6 +508,39 @@ target/debug/native "$dir" --export
 - `Source::Spatial(request).select` 沿用原号 0 至 127、前三个合格项和种子抽取规则。`--variant` 只验指定原号。输出在 `samples/spatial/<种子>`，指定原号时追加 `-<原号>`。换机位或骨架请另备目录。`spatial.json` 保存请求，`quality.json` 记录原号，`--diagnostics` 在 `decisions.json` 记录各次骨架、分配和拒绝位置。失败保留 `failure.txt`。
 - 同版图集与 `formation.json` 即可重放。用 `Spatial::inspect` 按给定机位复核已加载的静态阵，不重排或换号。`--spatial` 独立于 `--planar`、旧 `--static` 和 `--cast`。旧档省略 `yaw_deg` 时仍取原时钟机位。
 
+### 给原生平面和空间成品挂动作
+
+沿用上面两个批次的静态成品和图集。两边可分别看静止、只自转、手选形态、按事件演出。同号在两个生成器中独立选号。
+
+```sh
+p=target/print/samples/planar/2078000/planar.json
+s=target/space/samples/spatial/2078000
+spin=apps/native/examples/spin.json
+show=apps/native/examples/cast.json
+target/debug/native target/print --forms --planar "$p" --none
+target/debug/native target/print --forms --planar "$p" --none "$spin"
+target/debug/native target/print --forms --planar "$p" --auto
+target/debug/native target/print --show --planar "$p" --auto "$show"
+target/debug/native target/space --forms --spatial "$s/spatial.json" "$s/formation.json" --none
+target/debug/native target/space --forms --spatial "$s/spatial.json" "$s/formation.json" --none "$spin"
+target/debug/native target/space --forms --spatial "$s/spatial.json" "$s/formation.json" --auto
+target/debug/native target/space --show --spatial "$s/spatial.json" "$s/formation.json" --auto "$show"
+```
+
+用 ← → 选目标，Enter 依次进入 `rise → fan → lean`。事件模式按 C 蓄力，可在途中按 R 释放，两秒后回收。Esc 退出。任一 `--auto` 可换成形态文件，命令末尾可追加自转文件。下面的双向两态图可直接用于 2078000 平面成品，试着在进入 `open` 后立即切回 `rest`。
+
+```json
+{"initial":"rest","redirect":"target","seconds":1.2,"forms":{
+  "rest":{"to":["open"]},
+  "open":{"regions":{"relay":[0,0,36,20],"start":[42,55,0,30]},"to":["rest"]}
+}}
+```
+
+- **平面**用 `Planar::parse` 或 `Planar::select` 的成品。每个 `regions` 键是图层地址，空串为根。四值依次为父层坐标内的水平、垂直位移（像素）、绕父心公转和本层自转（度）。下层沿斜杠地址继承变换，遮罩、印章和编织缺口随图层移动，绘制顺序固定。自动动作按相对半径和距离收拢、绕行。用 `placements()` 读当前地址、像素中心和弧度。持续自转的 `primary` 作用于首层，`others` 作用于其余各层，父子转角叠加。
+- **空间**用 `Spatial::scene(&formation)` 按请求的首角显示，并沿整个偏航区间检查后续动作。形态沿用下文的 `offsets` 等挂点语法。自动动作依据座位、轴向高差和接梁关系内收、抬升、反向翻折。仅需正视时传 `{"yaw_deg":[0,0]}`。转视预检通过的动作可以直接交给该区间内的固定机位。
+- **游戏接入**在任一成品上调用 `set_rotation(Some(rotation))` 开启或替换自转，传 `None` 关闭。按需调用 `set_cast()?` 装入自动图，保存其返回的 `Forms` 即可用 `set_forms` 直接重放。手选用 `select_form` 和 `advance`，接事件时由 `Show::tick` 推进时钟。用 `clear_forms` 卸下形态，自转独立保留。静态档不写入播放状态。
+- **适配范围**只检查从初态可达的动作。自动图遇到裁切或遮挡时，仅对关联区域或挂点最多减半三次，仍冲突则保留原位。无可动分支时返回错误。显式图原样检查，失败保留原播放。中途改向继承当前速度，按实际曲线和自转相位复检。路径至少分 24 段，自转加密采样最多取一周期的采样数，偏航步长至多 1°。采样间仍可能有短暂冲突。
+
 ### 独立静态法阵
 
 烘焙并构建原生程序后，以下命令在空目录中生成 30 号，保存后重新装包出图。批量复跑可将 `30 1` 换成 `0 100`。静态与四态请使用不同的输出目录。

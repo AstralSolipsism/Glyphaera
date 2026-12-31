@@ -28,9 +28,11 @@ pub enum PlanarPlan {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Layer {
-    address: String,
+    pub address: String,
     pub center: [f32; 2],
     pub radius: f32,
+    #[serde(skip)]
+    pub reach: f32,
     pub cover: bool,
     pub drawing: Drawing,
     pub detail: Option<Drawing>,
@@ -48,7 +50,12 @@ struct Sheet {
 /// Resolved print. The ordered drawings, not a seed or a generation recipe,
 /// are the replay format. Keep deserialization behind the same admission check.
 #[derive(Serialize)]
-pub struct Planar(Sheet);
+#[serde(transparent)]
+pub struct Planar {
+    sheet: Sheet,
+    #[serde(skip)]
+    pub(crate) motion: crate::forms::planar::Motion,
+}
 
 impl Planar {
     pub fn parse(bytes: &[u8]) -> Result<Self> {
@@ -56,16 +63,16 @@ impl Planar {
     }
 
     pub fn size(&self) -> [u32; 2] {
-        self.0.size
+        self.sheet.size
     }
     pub fn index(&self) -> usize {
-        self.0.index
+        self.sheet.index
     }
     pub(crate) fn style(&self) -> Style {
-        self.0.style
+        self.sheet.style
     }
     pub(crate) fn layers(&self) -> &[Layer] {
-        &self.0.layers
+        &self.sheet.layers
     }
 
     pub(crate) fn check_size(size: [u32; 2]) -> Result<()> {
@@ -73,31 +80,17 @@ impl Planar {
         Ok(())
     }
 
-    fn admit(sheet: Sheet) -> Result<Self> {
+    fn admit(mut sheet: Sheet) -> Result<Self> {
         Self::check_size(sheet.size)?;
         ensure!(!sheet.layers.is_empty(), "empty print");
         let half = Vec2::from(sheet.size.map(|n| n as f32 * 0.5));
-        for layer in &sheet.layers {
-            let center = Vec2::from(layer.center);
-            let radius = layer.radius;
-            ensure!(radius > 0., "invalid radius at /{}", layer.address);
-            if layer.cover {
-                ensure!(
-                    radius + 1. <= (half - center.abs()).min_element(),
-                    "clipped cover at /{}",
-                    layer.address
-                );
-            }
-            let check = |drawing, px| {
-                mesh::validate_planar(drawing, px, center, half)
-                    .with_context(|| format!("layer /{}", layer.address))
-            };
-            check(&layer.drawing, radius)?;
-            if let Some(detail) = &layer.detail {
-                check(detail, mesh::interior(radius, layer.drawing.border))?;
-            }
+        for layer in &mut sheet.layers {
+            layer.reach = layer.check(Vec2::from(layer.center), 0., half)?;
         }
-        Ok(Self(sheet))
+        Ok(Self {
+            sheet,
+            motion: Default::default(),
+        })
     }
 
     /// Same original indices, byte addresses and default lottery as select().
@@ -158,6 +151,32 @@ impl Planar {
     }
 }
 
+impl Layer {
+    pub(crate) fn check(&self, center: Vec2, angle: f32, half: Vec2) -> Result<f32> {
+        let radius = self.radius;
+        ensure!(radius > 0., "invalid radius at /{}", self.address);
+        if self.cover {
+            ensure!(
+                radius + 1. <= (half - center.abs()).min_element(),
+                "clipped cover at /{}",
+                self.address
+            );
+        }
+        let check = |drawing, px| {
+            mesh::validate_planar(drawing, px, center, angle, half)
+                .with_context(|| format!("layer /{}", self.address))
+        };
+        let mut reach = check(&self.drawing, radius)?;
+        if self.cover {
+            reach = reach.max(radius + 1.);
+        }
+        if let Some(detail) = &self.detail {
+            reach = reach.max(check(detail, mesh::interior(radius, self.drawing.border))?);
+        }
+        Ok(reach)
+    }
+}
+
 /// A directed region inside a completed boundary. All positions below are
 /// relative to it. Siblings draw their own bytes from their stable address.
 struct Field {
@@ -206,6 +225,7 @@ impl Field {
             address: self.address.clone(),
             center: self.center.into(),
             radius: self.radius,
+            reach: 0.,
             cover: cover || !self.address.is_empty(),
             drawing,
             detail: detail.map(serde_json::from_value).transpose()?,

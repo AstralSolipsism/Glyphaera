@@ -1,4 +1,4 @@
-use crate::Scene;
+use crate::{Planar, Scene};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::{num::NonZeroU32, time::Duration};
@@ -30,6 +30,30 @@ pub struct Show {
     elapsed: Duration,
 }
 
+/// A show only owns cue timing. The target keeps its own motion and checks.
+pub trait Stage {
+    fn advance(&mut self, delta: f64);
+    fn select_form(&mut self, name: &str) -> Result<()>;
+}
+
+impl Stage for Scene {
+    fn advance(&mut self, delta: f64) {
+        self.advance(delta);
+    }
+    fn select_form(&mut self, name: &str) -> Result<()> {
+        self.select_form(name)
+    }
+}
+
+impl Stage for Planar {
+    fn advance(&mut self, delta: f64) {
+        self.advance(delta);
+    }
+    fn select_form(&mut self, name: &str) -> Result<()> {
+        self.select_form(name)
+    }
+}
+
 impl Show {
     pub fn pending(&self) -> Option<&str> {
         self.cues.get(self.next).map(|cue| cue.target.as_str())
@@ -46,7 +70,7 @@ impl Show {
     /// A rejected transition stops the show and leaves the current flight intact.
     pub fn tick(
         &mut self,
-        scene: &mut Scene,
+        scene: &mut (impl Stage + ?Sized),
         mut delta: Duration,
         mut event: Option<&str>,
     ) -> Result<bool> {

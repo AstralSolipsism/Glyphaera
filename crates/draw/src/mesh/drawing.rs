@@ -107,7 +107,9 @@ impl Mask {
             // Bound the tessellation by the visible disc, even for a huge cut.
             let (angle, half) = if disk.radius > area.outer.radius {
                 (
-                    (area.outer.center - disk.center).to_angle(),
+                    (d.rotation * (area.outer.center - disk.center).extend(0.))
+                        .truncate()
+                        .to_angle(),
                     (area.outer.radius / disk.radius).asin(),
                 )
             } else {
@@ -218,8 +220,9 @@ pub(crate) fn validate_planar(
     drawing: &Drawing,
     radius: f32,
     center: Vec2,
+    angle: f32,
     half: Vec2,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<f32> {
     use anyhow::ensure;
     drawing.validate()?;
     super::validate_drawing(drawing)?;
@@ -234,8 +237,11 @@ pub(crate) fn validate_planar(
         );
     }
     let pixels = interior(radius, drawing.border);
-    let fits = |p: Vec2, pad: f32| {
-        ((center + p * pixels).abs() + Vec2::splat(pad))
+    let axis = Vec2::from_angle(angle);
+    let mut reach = if drawing.border { radius + 1. } else { 0. };
+    let mut fits = |p: Vec2, pad: f32| {
+        reach = reach.max(p.length() * pixels + pad);
+        ((center + axis.rotate(p) * pixels).abs() + Vec2::splat(pad))
             .cmple(half)
             .all()
     };
@@ -305,7 +311,7 @@ pub(crate) fn validate_planar(
         }
         strokes.push(stroke);
     }
-    Ok(())
+    Ok(reach)
 }
 
 // Reserve complete seats on the broad side. A shorter row reflows around
