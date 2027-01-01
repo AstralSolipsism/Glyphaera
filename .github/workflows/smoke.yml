@@ -20,6 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 2
           persist-credentials: false
       - name: Toolchain and software Vulkan
         run: |
@@ -32,9 +33,61 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
           key: native-registry-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Collect Rust contracts
+        if: github.event_name == 'pull_request'
+        env:
+          PR: ${{ github.event.number }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(git show -s --format='%H %P' HEAD)" = "$GITHUB_SHA $BASE $HEAD"
+          out="$RUNNER_TEMP/evidence"
+          mkdir "$out"
+          jq -n --arg toolchain "$(rustc -V)" --arg target "$(rustc --print host-tuple)" '{
+            run_id: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT, pr: env.PR,
+            commit_sha: env.GITHUB_SHA, base_sha: env.BASE, head_sha: env.HEAD,
+            environment: {toolchain: $toolchain, target: $target}
+          }' > "$out/cases.json"
+
+          curl -fsSL https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.155/cargo-nextest-0.9.155-x86_64-unknown-linux-gnu.tar.gz -o "$RUNNER_TEMP/nextest.tar.gz"
+          echo "57a03a92e0777006803c182d1008645f63970ee1a6ccba205f06ae9971d3ded3  $RUNNER_TEMP/nextest.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/nextest.tar.gz" -C "$RUNNER_TEMP" cargo-nextest
+
+          # Build scripts and tests get the runner's stable toolchain but no
+          # Actions environment, uploader or access to the report directory.
+          docker build -t contracts - <<'EOF'
+          FROM ubuntu:24.04
+          RUN apt-get update && apt-get install -y --no-install-recommends \
+              build-essential ca-certificates pkg-config libvulkan1 mesa-vulkan-drivers
+          EOF
+          # Start with a fresh build directory. The inner pipe gives nextest
+          # a user-owned /dev/stdout, independent of the Docker log driver.
+          mkdir target
+          mkdir -p ~/.cargo/registry
+          rust=$(rustc --print sysroot)
+          docker run --rm --user "$(id -u):$(id -g)" \
+            -v "$PWD:$PWD:ro" -w "$PWD" -v "$PWD/target:$PWD/target" \
+            -v "$rust:$rust:ro" -e PATH="$rust/bin:/usr/local/bin:/usr/bin:/bin" \
+            -v "$RUNNER_TEMP/cargo-nextest:/usr/local/bin/cargo-nextest:ro" \
+            -v "$HOME/.cargo/registry:/tmp/registry" -e CARGO_HOME=/tmp -e HOME=/tmp \
+            contracts bash -eo pipefail -c 'cargo nextest run --locked --config-file .github/nextest.toml | cat' \
+            > "$out/junit.xml"
+          test -s "$out/junit.xml"
+      - name: Publish test evidence
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-cases-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence/
+          if-no-files-found: error
+          retention-days: 7
       - name: Contracts
         run: |
-          cargo test --locked
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            cargo test --locked --doc
+          else
+            cargo test --locked
+          fi
           node --test web/tests/handoff.test.mjs
       - name: Bake and render all four poses
         run: |

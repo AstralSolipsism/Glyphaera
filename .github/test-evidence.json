@@ -1,0 +1,10 @@
+{
+  "native": {
+    "workflow": ".github/workflows/smoke.yml",
+    "artifact": "native-cases",
+    "format": "nextest",
+    "target": "x86_64-unknown-linux-gnu",
+    "files": [".github/nextest.toml"],
+    "prefixes": ["native::forms/", "draw::live/"]
+  }
+}
